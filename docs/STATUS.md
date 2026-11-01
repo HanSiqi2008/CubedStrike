@@ -1,6 +1,6 @@
 # Development status
 
-Last updated: 2026-11-02
+Last updated: 2026-11-02 02:00
 
 Read `SESSION.md` for the detailed handoff, exact checkpoint, unresolved risks
 and resume checklist.
@@ -23,30 +23,35 @@ and resume checklist.
 
 ## Verified
 
-- Fresh offline `clean test jar` build succeeded on 2026-11-02
-- Both current automated tests passed
-- SpongeNeo discovers and loads the plugin
+- Fresh offline `clean test jar` build succeeded on 2026-11-02（00:50 与 01:47
+  两次；后者在权限修复后的沙箱内完成，2/2 测试通过）
+- 源码重建产物与 00:50 构建的 61 个 JAR 条目逐条 SHA-256 一致
+- SpongeNeo discovers and loads the plugin（1 个竞技场、0 个商品）
 - Generated `config/cs-sponge/config.toml`
-- `/cs` help and console `/cs reload main|shop|arena|all` execute
+- `/cs` help and `/cs reload main|shop|arena|all` execute（RCON）
+- RCON 发送者可执行 `cs.*` 管理命令（权限回退修复后实机验证）
+- 控制台/RCON 执行仅玩家命令时返回“该命令只能由玩家执行。”
 - Basic test-arena save/cache operation through MultiWorldPlatform
 - Startup force-restore of a cached, enabled test arena
 - External import conflict rejection without overwriting the external ZIP
 - Owned `.failed` residue cleanup and successful restore retry
 - No CubedStrike stack trace during these smoke tests
+- Git 基线已建立（`f060cb2`），此后改动按提交记录可追溯
 
 ## Checkpoint limitations
 
-The latest source build has not yet been copied into the test server or tested
-at runtime. The current `output/` artifacts also predate the latest fixes.
+最新源码已部署到测试服并完成一轮控制台/RCON 冒烟（见 `SESSION.md`）；仍缺
+客户端参与的功能验证。`output/` 下的两个产物仍是 00:21 旧快照，需在验收前
+重新生成。
 
 The outline's human-play acceptance criterion is not yet satisfied. Still
 required:
 
 - Real arena map and complete human match
-- Shop purchase/pickup with a connected client
+- Shop purchase/pickup with a connected client（当前 `shop/` 为空）
 - Actual TACZ/LRTactical item configuration
 - LuckPerms-specific permission behavior
-- Final runtime smoke test of the latest JAR
+- 玩家侧 OP 等级判定（需要真人客户端）
 
 These require a client, usable arena assets and preferably the optional mods
 used by the production item configuration.

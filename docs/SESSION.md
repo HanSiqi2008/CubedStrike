@@ -1,6 +1,6 @@
 # CubedStrike handoff and session checkpoint
 
-Last updated: 2026-11-02 (Asia/Shanghai)
+Last updated: 2026-11-02 02:00 (Asia/Shanghai)
 
 This file is the first document to read when resuming in a new DeepSeek Harness
 session. The controlling product requirements remain the outline:
@@ -160,34 +160,77 @@ Previously verified against the local SpongeNeo server:
 - Controlled cleanup/retry using a `.failed` marker
 - No CubedStrike stack trace during those smoke tests
 
+### 2026-11-02 01:30–02:00 接手会话的复验
+
+工作区权限修复后（详见 `docs/INCIDENTS.md`），本轮重新构建、部署并实机复验：
+
+- 沙箱内 `clean test jar --no-daemon --offline` 成功，2/2 测试通过；就地构建
+  产物与 00:50 构建的 61 个 JAR 条目逐条 SHA-256 相同（源码未被后续改动）。
+- 部署的 `run-test-server/mods/plugins/CubedStrike-0.0.1.jar` 为 01:51 构建，
+  149,217 字节，SHA-256 `96AE302F…FEBFE3B2A`。
+- 启动日志：`CubedStrike ready with 1 arena definitions and 0 shop entries`，
+  无插件堆栈。
+- RCON（本机 25575）修复后可用：`/cs reload main|shop|arena|all` 均输出
+  "配置重载完成。"。
+- `/cs enablearena test`：完整执行卸载→导入→加载→清理流程，日志末尾
+  "竞技场已启用。"，`test.toml` 写回 `enabled = true`。
+- 重启服务器：启动时强制还原生效，日志
+  `Arena 'test' restored for this server session`。
+- 外部导入冲突：`config/multiworldplatform/import/test.zip` 已存在时执行
+  `/cs enablearena test`，报"导入目录存在外部同名文件，拒绝覆盖"，外部
+  ZIP 哈希不变，竞技场保持停用。
+- `.failed` 残留：写入 `test.zip.failed` 后重试，插件按约定清理 ZIP 与标记
+  并还原成功，`enabled` 回到 `true`。
+- `/cs join`、`/cs leave`、`/cs forcestart`、`/cs setuparena` 由 RCON 执行时
+  均返回"该命令只能由玩家执行。"，无异常。
+- 期间未出现 CubedStrike 相关 ERROR/堆栈（仅 SpongeNeo 的 oshi WMI 警告）。
+
+本轮还修复了一个实机发现的缺陷：`CommandPermissionGate` 只把 `SystemSubject`
+（服务器控制台）当作系统权限，而 RCON 的控制台源并不实现该接口，导致 RCON
+执行 `cs.*` 管理命令被判无权限。现改为无外部权限插件时非玩家发送者按控制台
+授权，玩家仍按 OP 等级 ≥3 判定（提交 `08eaf69`）。
+
 Current local test data:
 
 - Arena config: `run-test-server/config/cs-sponge/arena/test.toml`
 - Cache: `run-test-server/config/cs-sponge/arena/cache/test.zip`
-- The arena currently has `enabled = false`.
+- The arena currently has `enabled = true`（本轮冲突测试后重新启用）。
+- `config/cs-sponge/shop/` 为空，插件报告 0 个商品；购买流程仍待配置和客户端。
 - RCON is enabled only on the local test server at port 25575.
+
+## 版本控制
+
+`CubedStrike` 已初始化 Git（`main`）：
+
+- `f060cb2` 接手基线：源码、文档与需求原文快照，与 00:50 构建逐条一致。
+- `08eaf69` 修复 RCON/控制台权限回退并附实机验证记录。
+
+约定：每次经实机或测试验证的改动都单独提交；`build/`、Gradle 缓存、日志与
+测试服数据不进版本库（见 `.gitignore`）。
 
 ## Important state at handoff
 
-- No server process is listening on ports 25565 or 25575.
-- The latest source build is
-  `CubedStrike/build/libs/CubedStrike-0.0.1.jar` from 00:50.
-- The test-server plugin JAR is older, from 00:46, and does not include the
-  latest documented fixes. It must be replaced before resuming runtime tests.
-- `output/CubedStrike-0.0.1.jar` and `output/CSS.zip` are older snapshot
-  artifacts from 00:21. Do not present them as current builds.
-- A subagent previously modified shared Java files despite a read-only audit
-  assignment. It was stopped. A separately corrupted test-server Adventure JAR
-  caused a false package-compilation cascade; a clean offline build now passes.
-  See `docs/INCIDENTS.md` for the affected files, recovery evidence and the
-  limits of the current verification. The workspace is reconciled at known
-  edit sites but is not formally certified contamination-free.
+- 测试服正在运行（Java PID 36564，01:52 启动，端口 25565/25575 监听中）。
+- 已部署的插件 JAR 为 01:51 构建（149,217 字节，SHA-256
+  `96AE302F…FEBFE3B2A`），包含 00:50 全部修复与 RCON 权限修复。
+- `output/CubedStrike-0.0.1.jar` 与 `output/CSS.zip` 仍是 00:21 的旧快照，
+  不要当作当前交付物；本轮尚未重新生成。
+- 工作区权限已修复（见 `docs/INCIDENTS.md`）：本会话可在工程、测试服与
+  `output/` 内正常写入、构建和用 Git 提交。
+- 污染事件本身仍不能"正式证明无污染"：没有事件前的 Git 历史。不过
+  `output/CSS.zip`（00:21）早于审计子代理首次改动（00:33），Codex 会话记录
+  保存了它全部 5 处改动的 diff，当前源码又与 00:50 构建逐条一致，因此源码
+  范围的可追溯性已明显好于事件记录当时的判断。
 
 ## Not yet verified and remaining risks
 
-- The latest JAR has not been redeployed or server-smoke-tested.
+- 本轮只覆盖控制台/RCON 路径；玩家侧的 OP 判定与 LuckPerms 授权都没有客户端
+  可测。
+- 无外部权限插件时，非玩家发送者一律按控制台授权，这意味着命令方块/函数
+  也能执行 `cs.*` 管理命令；若认为过宽，需要按纲要 2.5 再确认收紧方式。
 - No human client has played a complete match.
 - No real arena map asset has been visually/physically tested.
+- `shop/` 为空（0 个商品），商店菜单、购买与拾取流程尚未验证。
 - Shop component equivalence and purchases have not been tested with TACZ or
   LRTactical.
 - LuckPerms-specific authorization has not been tested.
@@ -200,7 +243,7 @@ Current local test data:
 ## Next session checklist
 
 1. Read the outline and this file; check ports and process IDs before starting.
-2. Inspect shared-file timestamps/diffs if any subagent has worked in parallel.
+2. Inspect `git log`/`git status`; every verified change must be committed.
 3. Run the clean offline build above.
 4. Copy `CubedStrike/build/libs/CubedStrike-0.0.1.jar` to
    `run-test-server/mods/plugins/CubedStrike-0.0.1.jar`.

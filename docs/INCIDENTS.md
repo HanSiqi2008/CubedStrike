@@ -82,3 +82,33 @@ against the original outline".
    test evidence and user/server data, not disposable build output.
 6. Do not ship the stale `output/` artifacts. Regenerate them only after the
    current source and runtime checks pass.
+
+## 2026-11-02 接手核查：第二类残留（Windows 权限）
+
+接手时发现污染还有与源码无关的副作用：上一会话的 Codex 沙箱改写了工作区
+目录的 Windows 安全信息。
+
+- `CubedStrike`、`run-test-server`、`output`、`build-output` 的所有者是
+  `CodexSandboxOffline`，DACL 中没有当前账户与 DSH 沙箱的写入授权，完整性
+  标签为 Medium，而本会话沙箱进程为 Low，因此这些目录及其子项的写入一律被拒。
+- 直接后果：首次就地 `clean build` 因 `gradle-8.14.4-bin.zip.lck` 拒绝访问
+  失败，部署与改源码同样不可能。
+- 处置过程：DSH 权限修复脚本首次因缺少 WRITE_DAC 被拒绝（`changes: []`，
+  未做任何更改）；用户恢复工作区所有者后脚本判定“NOT_THIS_CLASS”而跳过；
+  最后用 `icacls` 把上述四个目录（含子项）的完整性标签设为 Low，并以单条
+  提权命令把所有者改回 `<user-account>`。文件内容未改动。
+- 结果：沙箱内写入、Git、构建、部署恢复正常；就地 `clean test jar` 成功。
+- 结论：这是“外部沙箱残留的权限状态”，不是源码损坏；修复可逆且不影响数据。
+
+## 可追溯性补强（同轮核查）
+
+- `output/CSS.zip`（00:21:41）包含完整源码，早于审计子代理的首次改动
+  （00:33:12），可作为污染前的 src 参照——修正了本文开头“没有污染前快照”
+  对源码部分的表述（文档与测试数据仍无事件前快照）。
+- `~/.codex/sessions` 的会话记录保存了该子代理全部 5 处文件改动（1 个
+  `test.toml` + 4 处 Java 修改）的 unified diff；另外两个审计子代理没有改动
+  任何文件。
+- 当前源码重建的 61 个 JAR 条目与 00:50 构建逐条 SHA-256 一致，可确认
+  00:50 之后没有未记录的源码变化。
+- `CubedStrike` 已初始化 Git：`f060cb2` 为接手基线，`08eaf69` 为 RCON
+  权限回退修复。此后任何已实机验证的改动都应单独提交。
