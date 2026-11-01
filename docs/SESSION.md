@@ -228,6 +228,8 @@ Previously verified against the local SpongeNeo server:
 - `95d4559`：竞技场/商店重载按文件容错——单个坏文件只报错并保留其上次
   配置，其它合法配置继续生效（实机验证：坏文件存在时 test 竞技场仍可
   启停）。
+- `056f1ef`：计分板每位玩家只挂载一次侧栏（之后每秒仅更新分数）；
+  `/cs save` 失败同时写控制台日志（竞技场名 + 原因）。
 
 已知限制：NightConfig 重写路径不保留管理员手写注释（实测复用已解析文档后
 注释仍丢失），`/cs save`、`/cs enablearena` 会重写成标准格式。属已知限制，
