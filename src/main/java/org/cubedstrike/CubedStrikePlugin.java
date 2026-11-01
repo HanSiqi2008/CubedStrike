@@ -51,6 +51,11 @@ public final class CubedStrikePlugin {
             this.configs.initialize();
         } catch (final IOException error) {
             throw new IllegalStateException("Could not initialize CubedStrike config", error);
+        } catch (final RuntimeException error) {
+            // 主配置写错时只报错并用内置默认值继续加载，便于管理员进服修改。
+            plugin.logger().error(
+                    "CubedStrike 主配置无效，暂用内置默认值运行: {}", error.getMessage());
+            this.configs.useBuiltInDefaults();
         }
         this.items = new ItemFactory(plugin);
         this.inventories = new InventoryService(this.items);

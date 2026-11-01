@@ -68,6 +68,16 @@ public final class CubedStrikeConfigStore {
         this.reloadArenas(Set.of());
     }
 
+    /**
+     * Falls back to the built-in defaults when the main config is invalid, so a
+     * typo disables gameplay instead of preventing the plugin from loading.
+     */
+    public void useBuiltInDefaults() {
+        this.main = defaultMainConfig();
+        this.shops = Map.of();
+        this.arenas = Map.of();
+    }
+
     public Path directory() {
         return this.directory;
     }
@@ -142,21 +152,21 @@ public final class CubedStrikeConfigStore {
                 errors.add(fileName + ": " + error.getMessage());
             }
         }
+        final Map<String, ShopDefinition> result = new LinkedHashMap<>();
         if (errors.isEmpty()) {
-            final Map<String, ShopDefinition> sorted = new LinkedHashMap<>();
             loaded.values().stream()
                     .sorted(Comparator.comparingInt(ShopDefinition::menuSlot))
-                    .forEach(shop -> sorted.put(shop.fileName(), shop));
-            this.shops = Map.copyOf(sorted);
+                    .forEach(shop -> result.put(shop.fileName(), shop));
         } else {
-            // 单个坏文件不应让其它合法商店配置全部失效。
+            // 单个坏文件不应让其它合法商店配置全部失效；坏文件保留上一次
+            // 成功加载的定义，而不是从在售目录里消失。
             errors.forEach(error -> this.logger.error("Invalid shop config: {}", error));
-            final Map<String, ShopDefinition> sorted = new LinkedHashMap<>();
+            result.putAll(this.shops);
             loaded.values().stream()
                     .sorted(Comparator.comparingInt(ShopDefinition::menuSlot))
-                    .forEach(shop -> sorted.put(shop.fileName(), shop));
-            this.shops = Map.copyOf(sorted);
+                    .forEach(shop -> result.put(shop.fileName(), shop));
         }
+        this.shops = Map.copyOf(result);
         return new ReloadReport(errors.isEmpty(), loaded.size(), List.copyOf(errors));
     }
 

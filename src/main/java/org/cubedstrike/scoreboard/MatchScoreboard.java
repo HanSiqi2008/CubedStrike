@@ -27,7 +27,6 @@ public final class MatchScoreboard {
 
     private final Map<UUID, Scoreboard> original = new HashMap<>();
     private final Map<UUID, Scoreboard> boards = new HashMap<>();
-    private final java.util.Set<UUID> applied = new java.util.HashSet<>();
 
     public void update(final ServerPlayer player, final ArenaRuntime arena,
             final MainConfig main) {
@@ -56,15 +55,13 @@ public final class MatchScoreboard {
             score.setDisplay(Component.text(text.isEmpty() ? " " : text));
             score.setNumberFormat(ScoreFormat.blank());
         }
-        if (this.applied.add(playerId)) {
-            // 只在首次挂上侧栏；之后每秒只更新分数，避免重复 setScoreboard。
-            player.setScoreboard(scoreboard);
-        }
+        // 每次更新都重新挂载：断线回调可能跳过 clear，单次挂载会让侧栏
+        // 在重连后永远不显示。
+        player.setScoreboard(scoreboard);
     }
 
     public void clear(final ServerPlayer player) {
         final UUID playerId = player.uniqueId();
-        this.applied.remove(playerId);
         final Scoreboard previous = this.original.remove(playerId);
         final Scoreboard board = this.boards.remove(playerId);
         if (!player.isOnline()) {

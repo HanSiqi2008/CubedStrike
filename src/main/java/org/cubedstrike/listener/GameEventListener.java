@@ -69,7 +69,11 @@ public final class GameEventListener {
                         .filter(ServerPlayer.class::isInstance)
                         .map(ServerPlayer.class::cast)
                         .orElse(null));
-        if (!this.games.damageAllowed(victim, attacker)) {
+        final boolean explosion = source != null
+                && source.type().equals(
+                        org.spongepowered.api.event.cause.entity.damage.DamageTypes
+                                .EXPLOSION.get());
+        if (!this.games.damageAllowed(victim, attacker, explosion)) {
             event.setCancelled(true);
             return;
         }

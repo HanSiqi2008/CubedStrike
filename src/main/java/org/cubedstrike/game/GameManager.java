@@ -272,11 +272,10 @@ public final class GameManager {
         if (state != null) {
             state.connected(false);
             state.alive(false);
-            if (arena.phase() == GamePhase.LOBBY) {
-                arena.removePlayer(playerId);
-                if (arena.players().size() < arena.config().rule().minPlayer()) {
-                    arena.countdown(this.configs.main().time().lobbyWaitingTime());
-                }
+            arena.removePlayer(playerId);
+            if (arena.phase() == GamePhase.LOBBY
+                    && arena.players().size() < arena.config().rule().minPlayer()) {
+                arena.countdown(this.configs.main().time().lobbyWaitingTime());
             }
         }
         if (arena.carrier().filter(playerId::equals).isPresent()) {
@@ -389,7 +388,7 @@ public final class GameManager {
     }
 
     public boolean damageAllowed(final ServerPlayer victim,
-            final ServerPlayer attacker) {
+            final ServerPlayer attacker, final boolean explosion) {
         final ArenaRuntime arena = this.arenaFor(victim).orElse(null);
         if (arena == null) {
             return true;
@@ -403,8 +402,8 @@ public final class GameManager {
             return false;
         }
         if (arena.phase() == GamePhase.FINAL) {
-            // 终局阶段不再结算玩家互伤，只保留 C4 爆炸这类环境伤害。
-            return attacker == null;
+            // 终局只保留 C4 爆炸伤害，其它伤害（互伤/摔落/火焰）不再生效。
+            return explosion;
         }
         if (attacker == null) {
             return true;
@@ -771,9 +770,8 @@ public final class GameManager {
                 .allOf(teleports.toArray(new java.util.concurrent.CompletableFuture[0]))
                 .handle((ignored, teleportError) -> {
                     if (teleportError != null) {
-                        this.plugin.logger().warn(
-                                "Arena '{}' teleport-out failed before restore: {}",
-                                arena.name(), rootMessage(teleportError));
+                        // 传送失败时不能继续删/重建世界，否则玩家可能还在里面。
+                        throw new java.util.concurrent.CompletionException(teleportError);
                     }
                     return null;
                 })
@@ -788,7 +786,8 @@ public final class GameManager {
                     } else {
                         arena.status(ArenaStatus.RESTORE_FAILED);
                         arena.restrictionReason(rootMessage(error));
-                        this.plugin.logger().error("Arena '{}' post-match restore failed: {}",
+                        this.plugin.logger().error(
+                                "Arena '{}' post-match cleanup failed: {}",
                                 arena.name(), rootMessage(error));
                     }
                 }));

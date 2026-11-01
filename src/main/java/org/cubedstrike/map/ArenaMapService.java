@@ -37,7 +37,8 @@ public final class ArenaMapService {
     private final PluginContainer plugin;
     private final CubedStrikeConfigStore configs;
     private final Path importDirectory;
-    private final Set<String> restoring = ConcurrentHashMap.newKeySet();
+    private final java.util.Map<String, CompletableFuture<Void>> inFlight =
+            new ConcurrentHashMap<>();
     private final Object lock = new Object();
     private CompletableFuture<Void> tail = CompletableFuture.completedFuture(null);
 
@@ -54,8 +55,14 @@ public final class ArenaMapService {
                 .thenCompose(source -> CompletableFuture.runAsync(() -> {
                     try {
                         this.installCache(source, this.configs.arenaCache(arenaName));
-                        // 导出目录里的中间产物不再保留，避免与缓存不一致。
-                        Files.deleteIfExists(source);
+                        try {
+                            // 导出目录里的中间产物不再保留；删除失败不影响保存结果。
+                            Files.deleteIfExists(source);
+                        } catch (final IOException cleanupError) {
+                            this.plugin.logger().warn(
+                                    "Could not delete export residue {}: {}",
+                                    source, cleanupError.getMessage());
+                        }
                     } catch (final IOException error) {
                         throw new CompletionException(error);
                     }
@@ -63,12 +70,17 @@ public final class ArenaMapService {
     }
 
     public CompletableFuture<Void> restore(final String arenaName) {
-        if (!this.restoring.add(arenaName)) {
-            return CompletableFuture.failedFuture(new IllegalStateException(
-                    "竞技场 " + arenaName + " 正在还原，请等待本次流程结束。"));
+        final CompletableFuture<Void> running = this.inFlight.get(arenaName);
+        if (running != null) {
+            // 同一竞技场只跑一个还原流程；重复调用等待同一个结果，而不是
+            // 立刻失败把健康竞技场标成 RESTORE_FAILED。
+            return running;
         }
-        return this.serialized(() -> this.restoreInternal(arenaName))
-                .whenComplete((ignored, error) -> this.restoring.remove(arenaName));
+        final CompletableFuture<Void> started = this.serialized(
+                () -> this.restoreInternal(arenaName));
+        this.inFlight.put(arenaName, started);
+        started.whenComplete((ignored, error) -> this.inFlight.remove(arenaName, started));
+        return started;
     }
 
     public CompletableFuture<Void> setupWorld(final ServerPlayer player,
