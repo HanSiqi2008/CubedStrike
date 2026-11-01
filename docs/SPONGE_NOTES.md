@@ -6,16 +6,28 @@ SpongeAPI documents `CommandCause.subject()` as the subject selected for command
 permission checks. The root of the cause is not necessarily that subject: for
 console and other system invocations, `root()` may be a server object.
 
-服务器控制台（stdin）的主体是 `SystemSubject`；RCON 不是。Sponge 的
-`RconConsoleSourceMixin` 让 RCON 控制台源实现 `SubjectBridge`：
+服务器控制台（stdin）的主体是 `SystemSubject`；RCON 不是。源码核对
+（Sponge-12.0.4-SNAPSHOT，只读）结论如下：
 
-- `bridge$getSubjectCollectionIdentifier()` 返回
-  `PermissionService.SUBJECTS_SYSTEM`（`RconConsoleSourceMixin.java:65-68`）；
-- `bridge$permDefault(String)` 恒为 `Tristate.TRUE`（同文件 `:60-63`）。
+- RCON 命令的主体是原版 `RconConsoleSource` 实例，Sponge 用 mixin 给它附加
+  `SubjectBridge`，主体引用为 `("system", "Recon")`
+  （`RconConsoleSourceMixin_API.java:46,56-59`；注意官方代码里 "Recon" 的拼写）。
+  全仓库没有任何代码把 RCON 包装成 `SystemSubject`。
+- `RconConsoleSourceMixin` 自己的 `bridge$permDefault` 返回 `TRUE`
+  （`src/mixins/.../core/server/rcon/RconConsoleSourceMixin.java:60-63`），但该
+  方法被优先级更高的 `SubjectMixin`（`priority = 1001`）覆盖为 `FALSE`
+  （`src/mixins/.../core/service/permission/SubjectMixin.java:48,78-81`）；
+  优先级 1000 的先合并、1001 的后合并并替换，所以运行时生效的是 `FALSE`。
+- RCON 主体属于系统主体集合，但集合数据里没有 `cs.reload` 这类节点，解析为
+  UNDEFINED 后回落到 `permDefault`，即 false。因此**不能**用
+  `cause.hasPermission(node)` 判断 RCON 是否被授权。
+- 服务器控制台 stdin 走 `SpongeGame.systemSubject()`
+  （`SpongeGame.java:101-107`），是真正的 `ServerConsoleSystemSubject`
+  （`ServerConsoleSystemSubject.java:46-51`，identifier "console"），默认值为
+  TRUE。两者行为不同，这一点旧文档没有区分。
 
-也就是说 RCON 属于系统主体集合、权限默认放行，但它并不是
-`SystemSubject` 的实现类。旧实现只判断 `instanceof SystemSubject`，于是 RCON
-执行 `cs.*` 管理命令时会落到“玩家 OP 等级”分支并被拒绝。
+旧实现只判断 `instanceof SystemSubject`，于是 RCON 执行 `cs.*` 管理命令时会
+落到“玩家 OP 等级”分支并被拒绝（实机复现见 `SESSION.md`）。
 
 当前策略（`CommandPermissionGate`，提交 `08eaf69`）：
 

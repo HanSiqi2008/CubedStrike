@@ -11,8 +11,9 @@ import java.util.Optional;
 /**
  * Implements CubedStrike's documented permission fallback policy.
  *
- * <p>控制台与 RCON 都不是 {@link SystemSubject}：Sponge 把 RCON 控制台源放在
- * 系统主体集合里，并把权限默认值设为 TRUE。因此无外部权限插件时，非玩家发送者
+ * <p>控制台与 RCON 的主体不同：stdin 控制台是 {@link SystemSubject}，RCON 是
+ * 原版 {@code RconConsoleSource}（属于 system 主体集合，但权限默认值为 FALSE，
+ * 不能用 {@code hasPermission} 判断授权）。因此无外部权限插件时，非玩家发送者
  * 一律按控制台授权处理，只有玩家才走 OP 等级判定。</p>
  */
 final class CommandPermissionGate {
