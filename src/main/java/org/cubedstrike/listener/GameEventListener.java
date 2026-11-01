@@ -19,6 +19,7 @@ import org.spongepowered.api.event.cause.entity.damage.source.DamageSource;
 import org.spongepowered.api.event.entity.DamageEntityEvent;
 import org.spongepowered.api.event.entity.DestructEntityEvent;
 import org.spongepowered.api.event.entity.MoveEntityEvent;
+import org.spongepowered.api.event.entity.living.player.RespawnPlayerEvent;
 import org.spongepowered.api.event.item.inventory.ChangeInventoryEvent;
 import org.spongepowered.api.event.item.inventory.InteractItemEvent;
 import org.spongepowered.api.event.item.inventory.UseItemStackEvent;
@@ -129,6 +130,11 @@ public final class GameEventListener {
         if (!this.games.allowDrop(player, dropped)) {
             event.setCancelled(true);
         }
+    }
+
+    @Listener
+    public void onRespawn(final RespawnPlayerEvent event) {
+        this.games.prepareRespawn(event);
     }
 
     @Listener

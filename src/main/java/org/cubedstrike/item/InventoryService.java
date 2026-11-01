@@ -72,6 +72,7 @@ public final class InventoryService {
     }
 
     public boolean giveShopItem(final ServerPlayer player, final String shopItem) {
+        this.preserveSlot(player, InventoryType.SHOP, ItemMarker.SHOP);
         final boolean placed = this.place(player, shopItem, "", 1,
                 InventoryType.SHOP, true, ItemMarker.SHOP);
         if (placed) {
@@ -94,6 +95,7 @@ public final class InventoryService {
 
     public boolean giveC4(final ServerPlayer player, final boolean inPlantZone) {
         this.removeC4(player);
+        this.preserveSlot(player, InventoryType.SPECIAL, ItemMarker.C4);
         final boolean placed = this.place(player, inPlantZone ? "minecraft:golden_apple"
                         : "minecraft:quartz", "", 1, InventoryType.SPECIAL,
                 true, ItemMarker.C4);
@@ -104,6 +106,23 @@ public final class InventoryService {
             this.items.setSlot(player, InventoryType.SPECIAL.defaultSlot(), stack);
         }
         return placed;
+    }
+
+    /**
+     * Drops foreign items out of a reserved slot before the plugin replaces it,
+     * so giving C4 / the shop item cannot silently delete player belongings.
+     */
+    private void preserveSlot(final ServerPlayer player, final InventoryType type,
+            final ItemMarker keep) {
+        for (final int slot : type.allowedSlots()) {
+            final ItemStack stack = this.peek(player, slot);
+            if (stack.isEmpty() || this.items.marker(stack)
+                    .filter(marker -> marker == keep).isPresent()) {
+                continue;
+            }
+            this.drop(player, stack.copy());
+            this.items.setSlot(player, slot, ItemStack.empty());
+        }
     }
 
     public boolean updateC4(final ServerPlayer player, final boolean inPlantZone) {

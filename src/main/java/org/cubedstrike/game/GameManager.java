@@ -666,6 +666,27 @@ public final class GameManager {
         return Optional.empty();
     }
 
+    /**
+     * Keeps dead arena players in the arena world as spectators after a
+     * vanilla respawn, instead of dropping them at the world spawn in survival.
+     */
+    public void prepareRespawn(final org.spongepowered.api.event.entity.living.player.RespawnPlayerEvent event) {
+        final ServerPlayer player = event.entity();
+        final ArenaRuntime arena = this.arenaFor(player).orElse(null);
+        if (arena == null) {
+            return;
+        }
+        final PlayerMatchState state = arena.player(player.uniqueId());
+        if (state == null || state.alive()) {
+            return;
+        }
+        if (event instanceof org.spongepowered.api.event.entity.living.player
+                .RespawnPlayerEvent.SelectWorld select) {
+            this.arenaWorld(arena).ifPresent(select::setDestinationWorld);
+        }
+        this.onServer(() -> player.gameMode().set(GameModes.SPECTATOR.get()));
+    }
+
     private void tickLobby(final ArenaRuntime arena) {
         final int online = (int) arena.players().keySet().stream()
                 .filter(id -> Sponge.server().player(id).isPresent())
