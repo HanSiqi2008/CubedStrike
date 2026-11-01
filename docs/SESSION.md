@@ -166,8 +166,8 @@ Previously verified against the local SpongeNeo server:
 
 - 沙箱内 `clean test jar --no-daemon --offline` 成功，2/2 测试通过；就地构建
   产物与 00:50 构建的 61 个 JAR 条目逐条 SHA-256 相同（源码未被后续改动）。
-- 部署的 `run-test-server/mods/plugins/CubedStrike-0.0.1.jar` 为 02:05 最终构建，
-  149,218 字节，SHA-256 `B13B8C01…B89D8A2B`。
+- 部署的 `run-test-server/mods/plugins/CubedStrike-0.0.1.jar` 为 02:10 最终构建，
+  149,228 字节，SHA-256 `A9EA0AC0…6B2220`。
 - 启动日志：`CubedStrike ready with 1 arena definitions and 0 shop entries`，
   无插件堆栈。
 - RCON（本机 25575）修复后可用：`/cs reload main|shop|arena|all` 均输出
@@ -190,6 +190,21 @@ Previously verified against the local SpongeNeo server:
 执行 `cs.*` 管理命令被判无权限。现改为无外部权限插件时非玩家发送者按控制台
 授权，玩家仍按 OP 等级 ≥3 判定（提交 `08eaf69`）。
 
+### 污染窗口源码核查（02:10）
+
+以 `output/CSS.zip`（00:21，事件前源码）为基线，对当前 `src` 做了 10 个文件、
+44 个 hunk 的逐 hunk 核对（同时对照 Codex 会话记录里的 FileChange 与本文档
+列出的修复项）。结果：
+
+- 发现并修复 **1 处错误改动**：`GameManager.damageAllowed` 把攻击者条件误写
+  成 `!attacker.uniqueId().equals(victim.uniqueId())`，使 LIVE 阶段的玩家互伤
+  被整体取消（friendly-fire 与队伍判定都执行不到）。修复为“同一竞技场校验 +
+  自杀放行”，提交 `d7ebb14`。
+- 其余差异均能对应到有记录的修复（权限回退、reload 后补还原、enable/disable
+  状态同步、地图还原分步报错、failedMarker 顺序、背包锁定、替换购买记录、
+  占位符渲染等），未再发现错误改动。
+- 互伤规则尚未经真人客户端验证，列在下方风险中。
+
 Current local test data:
 
 - Arena config: `run-test-server/config/cs-sponge/arena/test.toml`
@@ -211,11 +226,11 @@ Current local test data:
 
 ## Important state at handoff
 
-- 测试服正在运行（Java PID 31676，02:05 启动，端口 25565/25575 监听中）。
-- 已部署的插件 JAR 为 02:05 最终构建（149,218 字节，SHA-256
-  `B13B8C01…B89D8A2B`），包含 00:50 全部修复与 RCON 权限修复。
+- 测试服正在运行（Java PID 6948，02:07 启动，端口 25565/25575 监听中）。
+- 已部署的插件 JAR 为 02:10 最终构建（149,228 字节，SHA-256
+  `A9EA0AC0…6B2220`），包含 00:50 全部修复与 RCON 权限修复。
 - `output/` 已重新生成：`CubedStrike-0.0.1.jar` 为最终构建（SHA-256
-  `B13B8C01…B89D8A2B`），`CSS.zip` 为当前源码与文档归档（不含缓存/日志）。
+  `A9EA0AC0…6B2220`），`CSS.zip` 为当前源码与文档归档（不含缓存/日志）。
   这些产物反映当前状态，但仍未满足纲要的真人游玩验收。
 - 工作区权限已修复（见 `docs/INCIDENTS.md`）：本会话可在工程、测试服与
   `output/` 内正常写入、构建和用 Git 提交。
@@ -228,6 +243,8 @@ Current local test data:
 
 - 本轮只覆盖控制台/RCON 路径；玩家侧的 OP 判定与 LuckPerms 授权都没有客户端
   可测。
+- `damageAllowed` 的互伤修复只经过代码核对、编译与服务器加载验证，尚未由真人
+  玩家实测；friendly-fire 与 C4 爆炸伤害都要在客户端复验。
 - 无外部权限插件时，非玩家发送者一律按控制台授权，这意味着命令方块/函数
   也能执行 `cs.*` 管理命令；若认为过宽，需要按纲要 2.5 再确认收紧方式。
 - No human client has played a complete match.
@@ -258,3 +275,5 @@ Current local test data:
 8. Regenerate `output/CubedStrike-0.0.1.jar` and `output/CSS.zip`; keep build
    caches, logs and runtime server data out of `CSS.zip`.
 9. Stop the server cleanly and update this file/`STATUS.md` with actual evidence.
+
+

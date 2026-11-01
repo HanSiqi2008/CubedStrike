@@ -36,6 +36,8 @@ and resume checklist.
 - External import conflict rejection without overwriting the external ZIP
 - Owned `.failed` residue cleanup and successful restore retry
 - No CubedStrike stack trace during these smoke tests
+- 污染窗口内 10 个文件、44 个 hunk 已逐条核对；修复 1 处 PvP 误禁缺陷
+  （`d7ebb14`，仅代码与编译验证，未经真人复验）
 - Git 基线已建立（`f060cb2`），此后改动按提交记录可追溯
 
 ## Checkpoint limitations
