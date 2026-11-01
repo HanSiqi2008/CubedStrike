@@ -26,11 +26,15 @@ public final class MatchScoreboard {
     private static final int MAX_LINES = 15;
 
     private final Map<UUID, Scoreboard> original = new HashMap<>();
+    private final Map<UUID, Scoreboard> boards = new HashMap<>();
 
     public void update(final ServerPlayer player, final ArenaRuntime arena,
             final MainConfig main) {
-        this.original.computeIfAbsent(player.uniqueId(), ignored -> player.scoreboard());
-        Scoreboard scoreboard = player.scoreboard();
+        final UUID playerId = player.uniqueId();
+        final Scoreboard scoreboard = this.boards.computeIfAbsent(playerId, ignored -> {
+            this.original.putIfAbsent(playerId, player.scoreboard());
+            return Scoreboard.builder().build();
+        });
         Objective objective = scoreboard.objective(OBJECTIVE_NAME).orElse(null);
         if (objective == null) {
             objective = Objective.builder()
@@ -39,14 +43,8 @@ public final class MatchScoreboard {
                     .displayName(Component.text("警匪大战"))
                     .build();
             scoreboard.addObjective(objective);
-            scoreboard.updateDisplaySlot(objective, DisplaySlots.SIDEBAR);
-        } else {
-            final Objective current = scoreboard.objective(DisplaySlots.SIDEBAR)
-                    .orElse(null);
-            if (current != objective) {
-                scoreboard.updateDisplaySlot(objective, DisplaySlots.SIDEBAR);
-            }
         }
+        scoreboard.updateDisplaySlot(objective, DisplaySlots.SIDEBAR);
 
         final List<String> lines = this.lines(player, arena, main);
         for (int index = 0; index < MAX_LINES; index++) {
@@ -61,15 +59,18 @@ public final class MatchScoreboard {
     }
 
     public void clear(final ServerPlayer player) {
-        final Scoreboard previous = this.original.remove(player.uniqueId());
-        if (previous != null && player.isOnline()) {
-            player.setScoreboard(previous);
+        final UUID playerId = player.uniqueId();
+        final Scoreboard previous = this.original.remove(playerId);
+        final Scoreboard board = this.boards.remove(playerId);
+        if (!player.isOnline()) {
             return;
         }
-        if (player.isOnline()) {
-            final Scoreboard scoreboard = player.scoreboard();
-            scoreboard.objective(OBJECTIVE_NAME).ifPresent(scoreboard::removeObjective);
-            scoreboard.clearSlot(DisplaySlots.SIDEBAR);
+        if (previous != null) {
+            player.setScoreboard(previous);
+        }
+        if (board != null) {
+            board.clearSlot(DisplaySlots.SIDEBAR);
+            board.objective(OBJECTIVE_NAME).ifPresent(board::removeObjective);
         }
     }
 

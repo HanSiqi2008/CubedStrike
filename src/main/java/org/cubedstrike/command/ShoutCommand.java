@@ -39,7 +39,10 @@ public final class ShoutCommand implements Command.Raw {
             return CommandResult.error(Component.text(
                     error.getMessage(), NamedTextColor.RED));
         }
-        this.games.shout(player, message);
+        final String problem = this.games.shout(player, message).orElse(null);
+        if (problem != null) {
+            return CommandResult.error(Component.text(problem, NamedTextColor.RED));
+        }
         return CommandResult.success();
     }
 

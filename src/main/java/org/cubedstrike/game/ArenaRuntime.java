@@ -115,6 +115,19 @@ public final class ArenaRuntime {
         }
     }
 
+    /**
+     * Swaps the side-indexed win counters when the teams switch sides, so each
+     * team keeps the rounds it already won（纲要 2.6.2“比分保留”）.
+     */
+    public void swapScores() {
+        final int previousCtWins = this.ctWins;
+        this.ctWins = this.tWins;
+        this.tWins = previousCtWins;
+        final int previousOvertimeCtWins = this.overtimeCtWins;
+        this.overtimeCtWins = this.overtimeTWins;
+        this.overtimeTWins = previousOvertimeCtWins;
+    }
+
     public void resetMatchScores() {
         this.ctWins = 0;
         this.tWins = 0;

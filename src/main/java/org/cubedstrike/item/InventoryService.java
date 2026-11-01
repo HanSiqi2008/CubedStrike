@@ -159,14 +159,14 @@ public final class InventoryService {
         final List<ResolvedStack> resolved = new ArrayList<>();
 
         for (final ShopEntry entry : entries) {
-            final Optional<ItemStack> sample = this.items.create(player, entry.gotItem(),
-                    entry.component(), 1, null);
-            if (sample.isEmpty()) {
-                return PurchasePlan.failure("无法创建商品 " + entry.gotItem());
-            }
             final ItemMarker marker = entry.inventoryType() == InventoryType.SPECIAL
                     ? ItemMarker.DEFUSER
                     : ItemMarker.forInventoryType(entry.inventoryType());
+            final Optional<ItemStack> sample = this.items.create(player, entry.gotItem(),
+                    entry.component(), 1, marker);
+            if (sample.isEmpty()) {
+                return PurchasePlan.failure("无法创建商品 " + entry.gotItem());
+            }
             final Placement placement = this.placeVirtual(player, virtual, originals,
                     entry.gotItem(), entry.component(), entry.count(),
                     entry.inventoryType(), entry.inventoryReplace(), sample.get(), marker);
@@ -198,7 +198,7 @@ public final class InventoryService {
         final Placement placement = this.placeVirtual(player, virtual,
                 new HashMap<>(), "pickup", "", stack.quantity(),
                 type, false, stack, marker);
-        if (!placement.success() && placement.stacks().isEmpty()) {
+        if (placement.stacks().isEmpty()) {
             return new PickupResult(0, stack.quantity());
         }
         int placed = 0;
@@ -350,9 +350,11 @@ public final class InventoryService {
             remaining -= moved;
         }
         if (remaining > 0) {
+            // 购买由调用方整单拒绝；拾取则按纲要 2.3.0 允许部分拾取，
+            // 因此这里保留已经算出的放置计划。
             return Placement.failure(replace
                     ? "对应 " + type.configName() + " 槽位不足"
-                    : "请先丢弃占用 " + type.configName() + " 槽位的物品");
+                    : "请先丢弃占用 " + type.configName() + " 槽位的物品", result);
         }
         return Placement.success(result);
     }
@@ -402,6 +404,11 @@ public final class InventoryService {
 
         static Placement failure(final String error) {
             return new Placement(false, error, List.of());
+        }
+
+        static Placement failure(final String error,
+                final List<ResolvedStack> stacks) {
+            return new Placement(false, error, List.copyOf(stacks));
         }
     }
 }

@@ -18,10 +18,10 @@ public enum InventoryType {
     SPECIAL("special", List.of(7)),
     MAIN_AMMO("main-ammo", List.of(9, 10)),
     SUB_AMMO("sub-ammo", List.of(18, 19)),
-    HELMET("helmet", List.of(36)),
-    CHESTPLATE("chestplate", List.of(37)),
-    LEGGINGS("leggings", List.of(38)),
-    BOOTS("boots", List.of(39)),
+    HELMET("helmet", List.of(39)),
+    CHESTPLATE("chestplate", List.of(38)),
+    LEGGINGS("leggings", List.of(37)),
+    BOOTS("boots", List.of(36)),
     SUB_HAND("sub-hand", List.of(40)),
     SHOP("shop", List.of(8));
 
@@ -61,3 +61,4 @@ public enum InventoryType {
                         "Unknown inventory-type '" + value + "'"));
     }
 }
+

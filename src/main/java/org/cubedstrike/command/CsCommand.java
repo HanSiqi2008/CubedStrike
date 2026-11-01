@@ -111,7 +111,10 @@ public final class CsCommand implements Command.Raw {
 
     private CommandResult leave(final CommandCause cause) {
         CommandPermissionGate.requireUser(cause, "cs.leave");
-        this.games.leave(this.player(cause), false);
+        final String problem = this.games.leave(this.player(cause), false).orElse(null);
+        if (problem != null) {
+            cause.sendMessage(Component.text(problem, NamedTextColor.YELLOW));
+        }
         return CommandResult.success();
     }
 
@@ -188,6 +191,13 @@ public final class CsCommand implements Command.Raw {
         config.validatePlayable();
         if (!java.nio.file.Files.isRegularFile(this.configs.arenaCache(name))) {
             throw new IllegalStateException("竞技场缓存不存在，请先执行 /cs save。");
+        }
+        if (config.map().enabled() && runtime != null
+                && (runtime.status() == ArenaStatus.AVAILABLE
+                || runtime.status() == ArenaStatus.IN_GAME
+                || runtime.status() == ArenaStatus.RESTORING)) {
+            // 重复启用会触发“删维度→导入”，对进行中的对局是破坏性的。
+            throw new IllegalStateException("竞技场已启用。");
         }
         this.maps.restore(name).whenComplete((ignored, error) ->
                 this.onServer(() -> {

@@ -16,6 +16,7 @@ import org.spongepowered.api.event.item.inventory.container.InteractContainerEve
 import org.spongepowered.api.item.inventory.ContainerTypes;
 import org.spongepowered.api.item.inventory.Inventory;
 import org.spongepowered.api.item.inventory.ItemStack;
+import org.spongepowered.api.item.inventory.ItemStackComparators;
 import org.spongepowered.api.item.inventory.Slot;
 import org.spongepowered.api.item.inventory.type.ViewableInventory;
 import org.spongepowered.plugin.PluginContainer;
@@ -58,6 +59,7 @@ public final class ShopMenuService {
                 .identity(UUID.randomUUID())
                 .build();
         menu.offer(Keys.DISPLAY_NAME, Component.text("CubedStrike 商店"));
+        final Map<Integer, ItemStack> displays = new HashMap<>();
 
         for (final ShopDefinition shop : this.configs.shops().values()) {
             final Optional<ItemStack> item = this.items.create(player,
@@ -69,9 +71,11 @@ public final class ShopMenuService {
             }
             this.items.setDisplayMetadata(item.get(), shop.name(), shop.lore());
             menu.set(shop.menuSlot(), item.get());
+            displays.put(shop.menuSlot(), item.get().copy());
         }
         final UUID menuId = menu.get(Keys.UNIQUE_ID).orElseGet(UUID::randomUUID);
-        this.sessions.put(menuId, new MenuSession(player.uniqueId(), arena.name(), gate));
+        this.sessions.put(menuId, new MenuSession(player.uniqueId(), arena.name(), gate,
+                Map.copyOf(displays)));
         player.openInventory(menu);
         return Optional.empty();
     }
@@ -99,6 +103,13 @@ public final class ShopMenuService {
                 .filter(shop -> shop.menuSlot() == slotIndex.get())
                 .findFirst().orElse(null);
         if (product == null) {
+            return;
+        }
+        // 点击的槽位必须真的是菜单里的那个商品槽位：玩家背包槽位的
+        // SLOT_INDEX 也在 0-53 内，不能只靠编号匹配就判定购买。
+        final ItemStack displayed = session.displays().get(slotIndex.get());
+        if (displayed == null || ItemStackComparators.IGNORE_SIZE.get()
+                .compare(displayed, clicked.get().peek()) != 0) {
             return;
         }
         this.buy(player, session, product);
@@ -159,6 +170,7 @@ public final class ShopMenuService {
         ArenaRuntime arena(String name);
     }
 
-    private record MenuSession(UUID playerId, String arenaName, PurchaseGate gate) {
+    private record MenuSession(UUID playerId, String arenaName, PurchaseGate gate,
+            Map<Integer, ItemStack> displays) {
     }
 }

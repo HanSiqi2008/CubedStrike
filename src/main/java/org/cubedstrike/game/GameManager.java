@@ -206,9 +206,8 @@ public final class GameManager {
         final String arenaName = this.playerArenas.remove(player.uniqueId());
         if (arenaName == null) {
             this.setupPlayers.remove(player.uniqueId());
-            this.inventories.clear(player);
             this.scoreboards.clear(player);
-            return Optional.empty();
+            return Optional.of("你不在竞技场中。");
         }
         final ArenaRuntime arena = this.arenas.get(arenaName);
         if (arena == null) {
@@ -217,19 +216,21 @@ public final class GameManager {
         final PlayerMatchState state = arena.player(player.uniqueId());
         if (state != null) {
             state.connected(false);
-            if (arena.phase() == GamePhase.LIVE || arena.phase() == GamePhase.CHECK) {
-                state.alive(false);
-                if (arena.carrier().filter(player.uniqueId()::equals).isPresent()) {
-                    arena.c4Carrier(null);
-                    this.removeCarrierItems(arena);
+            state.alive(false);
+            final boolean carried = arena.carrier()
+                    .filter(player.uniqueId()::equals).isPresent();
+            arena.removePlayer(player.uniqueId());
+            if (carried) {
+                arena.c4Carrier(null);
+                this.removeCarrierItems(arena);
+                if (arena.c4() == null) {
+                    // 提前离场也要把 C4 交给留下的 T，否则本回合没有炸弹。
                     this.assignC4(arena);
                 }
             }
-            if (arena.phase() == GamePhase.LOBBY) {
-                arena.removePlayer(player.uniqueId());
-                if (arena.players().size() < arena.config().rule().minPlayer()) {
-                    arena.countdown(this.configs.main().time().lobbyWaitingTime());
-                }
+            if (arena.phase() == GamePhase.LOBBY
+                    && arena.players().size() < arena.config().rule().minPlayer()) {
+                arena.countdown(this.configs.main().time().lobbyWaitingTime());
             }
         }
         if (!this.hasConnectedPlayers(arena)) {
@@ -393,12 +394,13 @@ public final class GameManager {
         if (victimState == null || !victimState.alive()) {
             return false;
         }
-        final boolean c4Explosion = arena.lastResult() != null
-                && arena.lastResult().reason() == RoundEndReason.C4_EXPLODED;
         if (arena.phase() == GamePhase.LOBBY
-                || arena.phase() == GamePhase.PREPARE
-                || (arena.phase() == GamePhase.FINAL && !c4Explosion)) {
+                || arena.phase() == GamePhase.PREPARE) {
             return false;
+        }
+        if (arena.phase() == GamePhase.FINAL) {
+            // 终局阶段不再结算玩家互伤，只保留 C4 爆炸这类环境伤害。
+            return attacker == null;
         }
         if (attacker == null) {
             return true;
@@ -557,7 +559,7 @@ public final class GameManager {
                 && state.team() != GameTeam.CT) {
             return new InventoryService.PickupResult(0, stack.quantity());
         }
-        final InventoryType type = marker.map(value -> InventoryType.SPECIAL)
+        final InventoryType type = marker.flatMap(ItemMarker::inventoryType)
                 .orElseGet(() -> this.inventoryType(stack).orElse(null));
         if (type == null) {
             return new InventoryService.PickupResult(0, stack.quantity());
@@ -643,10 +645,13 @@ public final class GameManager {
                 && senderState.team() == receiverState.team();
     }
 
-    public void shout(final ServerPlayer player, final String message) {
+    public Optional<String> shout(final ServerPlayer player, final String message) {
         final ArenaRuntime arena = this.arenaFor(player).orElse(null);
-        if (arena == null || !this.chatAllowed(player)) {
-            return;
+        if (arena == null) {
+            return Optional.of("你不在竞技场中。");
+        }
+        if (!this.chatAllowed(player)) {
+            return Optional.of("阵亡后不能发言，下一回合重生后恢复。");
         }
         final PlayerMatchState state = arena.player(player.uniqueId());
         final Component text = (state == null
@@ -654,6 +659,7 @@ public final class GameManager {
                 : Component.text(player.name(), state.team().color()))
                 .append(Component.text(" [全体] " + message, NamedTextColor.WHITE));
         this.broadcastComponent(arena, text);
+        return Optional.empty();
     }
 
     private void tickLobby(final ArenaRuntime arena) {
@@ -940,7 +946,7 @@ public final class GameManager {
 
     private void tryPlant(final ServerPlayer player) {
         final ArenaRuntime arena = this.arenaFor(player).orElse(null);
-        if (arena == null || arena.phase() != GamePhase.LIVE) {
+        if (arena == null || arena.phase() != GamePhase.LIVE || arena.c4() != null) {
             return;
         }
         final PlayerMatchState state = arena.player(player.uniqueId());
@@ -1019,6 +1025,10 @@ public final class GameManager {
 
     private void assignC4(final ArenaRuntime arena) {
         if (arena.phase() != GamePhase.PREPARE && arena.phase() != GamePhase.LIVE) {
+            return;
+        }
+        if (arena.c4() != null) {
+            // 炸弹已经安放，不能再给任何人发第二颗。
             return;
         }
         this.removeCarrierItems(arena);
@@ -1116,6 +1126,8 @@ public final class GameManager {
     }
 
     private void swapSides(final ArenaRuntime arena) {
+        // 先交换比分，再交换玩家阵营，保证每支队伍带着自己的胜场换边。
+        arena.swapScores();
         for (final PlayerMatchState state : arena.players().values()) {
             state.team(state.team().opposite());
             state.alive(true);
