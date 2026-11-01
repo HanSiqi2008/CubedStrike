@@ -199,6 +199,13 @@ public final class CsCommand implements Command.Raw {
             // 重复启用会触发“删维度→导入”，对进行中的对局是破坏性的。
             throw new IllegalStateException("竞技场已启用。");
         }
+        if (runtime != null && runtime.status() == ArenaStatus.RESTORING) {
+            throw new IllegalStateException("竞技场正在还原，请稍候。");
+        }
+        if (runtime != null) {
+            runtime.status(ArenaStatus.RESTORING);
+            runtime.restrictionReason(null);
+        }
         this.maps.restore(name).whenComplete((ignored, error) ->
                 this.onServer(() -> {
                     if (error != null) {

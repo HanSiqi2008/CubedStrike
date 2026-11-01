@@ -727,19 +727,33 @@ public final class GameManager {
         if (arena.countdown() > 0) {
             return;
         }
+        final List<java.util.concurrent.CompletableFuture<Void>> teleports =
+                new java.util.ArrayList<>();
         for (final UUID id : List.copyOf(arena.players().keySet())) {
             Sponge.server().player(id).ifPresent(player -> {
                 this.inventories.clear(player);
                 this.scoreboards.clear(player);
                 player.gameMode().set(GameModes.SURVIVAL.get());
                 this.playerArenas.remove(id);
-                this.maps.teleportOut(player);
+                teleports.add(this.maps.teleportOut(player));
             });
         }
         arena.players().clear();
         arena.phase(GamePhase.LOBBY);
         arena.status(ArenaStatus.RESTORING);
-        this.maps.restore(arena.name()).whenComplete((ignored, error) ->
+        // 先等所有玩家真正离开竞技场世界，再还原地图，避免先删世界后传送。
+        java.util.concurrent.CompletableFuture
+                .allOf(teleports.toArray(new java.util.concurrent.CompletableFuture[0]))
+                .handle((ignored, teleportError) -> {
+                    if (teleportError != null) {
+                        this.plugin.logger().warn(
+                                "Arena '{}' teleport-out failed before restore: {}",
+                                arena.name(), rootMessage(teleportError));
+                    }
+                    return null;
+                })
+                .thenCompose(ignored -> this.maps.restore(arena.name()))
+                .whenComplete((ignored, error) ->
                 this.onServer(() -> {
                     if (error == null) {
                         arena.status(arena.config().map().enabled()

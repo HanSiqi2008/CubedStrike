@@ -23,9 +23,12 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
+import java.util.zip.ZipFile;
 
 /**
  * Failure-preserving coordinator around MultiWorldPlatform.
@@ -34,6 +37,7 @@ public final class ArenaMapService {
     private final PluginContainer plugin;
     private final CubedStrikeConfigStore configs;
     private final Path importDirectory;
+    private final Set<String> restoring = ConcurrentHashMap.newKeySet();
     private final Object lock = new Object();
     private CompletableFuture<Void> tail = CompletableFuture.completedFuture(null);
 
@@ -50,6 +54,8 @@ public final class ArenaMapService {
                 .thenCompose(source -> CompletableFuture.runAsync(() -> {
                     try {
                         this.installCache(source, this.configs.arenaCache(arenaName));
+                        // 导出目录里的中间产物不再保留，避免与缓存不一致。
+                        Files.deleteIfExists(source);
                     } catch (final IOException error) {
                         throw new CompletionException(error);
                     }
@@ -57,7 +63,12 @@ public final class ArenaMapService {
     }
 
     public CompletableFuture<Void> restore(final String arenaName) {
-        return this.serialized(() -> this.restoreInternal(arenaName));
+        if (!this.restoring.add(arenaName)) {
+            return CompletableFuture.failedFuture(new IllegalStateException(
+                    "竞技场 " + arenaName + " 正在还原，请等待本次流程结束。"));
+        }
+        return this.serialized(() -> this.restoreInternal(arenaName))
+                .whenComplete((ignored, error) -> this.restoring.remove(arenaName));
     }
 
     public CompletableFuture<Void> setupWorld(final ServerPlayer player,
@@ -77,7 +88,26 @@ public final class ArenaMapService {
                                         .findFirst()
                                         .orElseThrow(() -> new CompletionException(
                                                 new IllegalStateException(
-                                                        "竞技场世界还原后未出现在世界列表中"))));
+                                                        "竞技场世界还原后未出现在世界列表中"))))
+                                // 纲要 2.6.5：缓存无法加载时回退到超平坦世界，
+                                // 让管理员仍能进入地图修复。
+                                .handle((loaded, error) -> {
+                                    if (error == null) {
+                                        return CompletableFuture.completedFuture(loaded);
+                                    }
+                                    this.plugin.logger().warn(
+                                            "Arena '{}' cache could not be loaded, "
+                                                    + "falling back to a flat world: {}",
+                                            arena.name(), rootMessage(error));
+                                    return this.api().createWorld(arena.name(),
+                                            ResourceKey.minecraft("overworld"),
+                                            CreateOptions.builder()
+                                                    .kind(WorldKind.FLAT)
+                                                    .generateStructures(false)
+                                                    .adjustSpawn(false)
+                                                    .build());
+                                })
+                                .thenCompose(java.util.function.Function.identity());
                     }
                     return this.api().createWorld(arena.name(),
                             ResourceKey.minecraft("overworld"),
@@ -156,6 +186,13 @@ public final class ArenaMapService {
                     this.failure(arenaName, "检查竞技场缓存",
                             "缺少竞技场缓存: " + cache));
         }
+        if (!this.cacheLooksComplete(cache, arenaName)) {
+            // 旧维度一旦删除就无法恢复，所以先确认缓存是完整的
+            // MultiWorldPlatform 导出包，再进入删除/导入流程。
+            return CompletableFuture.failedFuture(
+                    this.failure(arenaName, "校验竞技场缓存",
+                            "缓存不是完整的 MultiWorldPlatform 导出: " + cache));
+        }
         final Path importArchive = this.importDirectory.resolve(arenaName + ".zip")
                 .toAbsolutePath().normalize();
         final Path failedMarker = this.importDirectory.resolve(arenaName + ".zip.failed")
@@ -177,8 +214,8 @@ public final class ArenaMapService {
             }
             final Path temporary = Files.createTempFile(this.importDirectory,
                     arenaName + "-", ".zip.tmp");
-            Files.copy(cache, temporary, StandardCopyOption.REPLACE_EXISTING);
             try {
+                Files.copy(cache, temporary, StandardCopyOption.REPLACE_EXISTING);
                 // Claim the import before publishing the archive. If the
                 // process stops during the move, the next attempt recognizes
                 // both files as CubedStrike-owned and can clean them up.
@@ -231,6 +268,35 @@ public final class ArenaMapService {
         return this.api().listWorlds().thenApply(worlds -> worlds.stream()
                 .filter(world -> arenaName.equals(world.name()))
                 .findFirst());
+    }
+
+    private boolean cacheLooksComplete(final Path archive, final String arenaName) {
+        try (ZipFile zip = new ZipFile(archive.toFile())) {
+            final String root = arenaName + "/";
+            boolean level = false;
+            boolean marker = false;
+            boolean definition = false;
+            for (final var entries = zip.entries(); entries.hasMoreElements(); ) {
+                final String name = entries.nextElement().getName();
+                if (!name.startsWith(root)) {
+                    continue;
+                }
+                final String file = name.substring(root.length());
+                if (file.equals("level.dat")) {
+                    level = true;
+                } else if (file.equals(".multiworldplatform-world.properties")) {
+                    marker = true;
+                } else if (file.equals("multiworldplatform-world.conf")) {
+                    definition = true;
+                }
+                if (level && marker && definition) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (final IOException error) {
+            return false;
+        }
     }
 
     private void installCache(final Path source, final Path target) throws IOException {
