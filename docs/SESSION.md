@@ -220,10 +220,12 @@ Previously verified against the local SpongeNeo server:
 - `e4e68f0`：还原前校验缓存完整性（实机用伪造 zip 验证：拒绝且不删除旧世界）；
   还原 in-flight 守卫与 RESTORING 状态；`/cs setuparena` 加载失败回退超平坦；
   `/cs save` 清理 export 残留；终局先传送再还原。
+- `3df4ede`：主/商店/竞技场/kit 配置拒绝未知字段（实机用 bogus-field 验证）；
+  `/cs gui` 加入前检查 `cs.join` 且校验菜单槽位；设置模式与对局互斥；
+  还原前拦截 `world/<arena>.zip` 外部同名包（实机验证冲突与恢复）。
 
-待办（下一轮）：C5 阵亡重生处理、C8 C4/商店物品替换保护、A5/A6 严格配置校验
-与注释保留、B5 设置/对局互斥、B7 `/cs gui` 绕过 join 权限、D3 `world/` 根同名
-zip 冲突。互伤、拾取、计分板等行为仍需真人客户端复验。
+待办（下一轮）：C5 阵亡重生处理、C8 C4/商店物品替换保护、A6 重写竞技场
+配置时保留注释、B2/B3 计分板细节、以及互伤/拾取/计分板的真人客户端复验。
 
 Current local test data:
 
