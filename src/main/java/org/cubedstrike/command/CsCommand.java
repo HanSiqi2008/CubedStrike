@@ -375,6 +375,8 @@ public final class CsCommand implements Command.Raw {
                         this.message(player, "竞技场地图已缓存。",
                                 NamedTextColor.GREEN);
                     } else {
+                        this.plugin.logger().error(
+                                "Arena '{}' 保存缓存失败: {}", name, rootMessage(error));
                         this.message(player, "保存地图失败: " + rootMessage(error),
                                 NamedTextColor.RED);
                     }
