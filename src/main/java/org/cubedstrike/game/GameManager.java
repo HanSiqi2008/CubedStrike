@@ -625,6 +625,27 @@ public final class GameManager {
                 && arena.c4().blockPosition().equals(location.blockPosition());
     }
 
+    /**
+     * Clears the planted-C4 record when the obsidian is broken by a non-player
+     * source (modded gun, explosion, piston), so the timer cannot later explode
+     * an empty block.
+     */
+    public void c4BlockRemoved(final ServerLocation location) {
+        for (final ArenaRuntime arena : this.arenas.values()) {
+            final C4State c4 = arena.c4();
+            if (c4 == null || !c4.blockPosition().equals(location.blockPosition())) {
+                continue;
+            }
+            final boolean sameWorld = this.arenaWorld(arena)
+                    .map(world -> world.key().equals(location.world().key()))
+                    .orElse(false);
+            if (sameWorld) {
+                arena.c4(null);
+                this.broadcast(arena, "C4 方块被破坏，计时停止。", NamedTextColor.RED);
+            }
+        }
+    }
+
     public boolean chatAllowed(final ServerPlayer player) {
         final ArenaRuntime arena = this.arenaFor(player).orElse(null);
         return arena == null || arena.phase() == GamePhase.LOBBY
@@ -683,7 +704,20 @@ public final class GameManager {
                 .RespawnPlayerEvent.SelectWorld select) {
             this.arenaWorld(arena).ifPresent(select::setDestinationWorld);
         }
-        this.onServer(() -> player.gameMode().set(GameModes.SPECTATOR.get()));
+        if (!state.alive()) {
+            this.onServer(() -> player.gameMode().set(GameModes.SPECTATOR.get()));
+            return;
+        }
+        // 缓冲期内没点重生、下一回合已被 beginRound 复活的情况：把玩家送回
+        // 队伍出生点，而不是原版默认出生点。
+        final LocationPoint spawn = this.spawnFor(arena, state);
+        this.onServer(() -> this.maps.teleport(player, arena.config(), spawn)
+                .exceptionally(error -> {
+                    this.plugin.logger().warn(
+                            "Could not move {} to their arena spawn after respawn: {}",
+                            player.name(), rootMessage(error));
+                    return null;
+                }));
     }
 
     private void tickLobby(final ArenaRuntime arena) {
@@ -1247,6 +1281,9 @@ public final class GameManager {
             api.setGameRule(arena.name(), "doDaylightCycle",
                     Boolean.toString(config.rule().doDaylightCycle()));
             api.setGameRule(arena.name(), "doMobSpawning", "false");
+            // 纲要 2.6.3：死亡时除商店物品外全部掉落，不能依赖地图缓存里的
+            // keepInventory 设置。
+            api.setGameRule(arena.name(), "keepInventory", "false");
         });
         this.arenaWorld(arena).ifPresent(world -> world.properties().setDayTime(
                 MinecraftDayTime.of(Sponge.server(), Ticks.of(config.rule().mcTime()))));

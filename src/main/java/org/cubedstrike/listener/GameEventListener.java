@@ -184,7 +184,15 @@ public final class GameEventListener {
             final ServerLocation location = transaction.original().location().get();
             final ServerPlayer player = event.cause().first(ServerPlayer.class)
                     .orElse(null);
-            if (player == null || !this.games.blockIsC4(player, location)) {
+            if (player == null) {
+                // 非玩家来源破坏黑曜石同样视为 C4 被拆除，必须清掉安放记录。
+                if (transaction.operation().equals(
+                        org.spongepowered.api.block.transaction.Operations.BREAK.get())) {
+                    this.games.c4BlockRemoved(location);
+                }
+                continue;
+            }
+            if (!this.games.blockIsC4(player, location)) {
                 continue;
             }
             if (!transaction.operation().equals(
