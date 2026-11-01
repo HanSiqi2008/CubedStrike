@@ -290,7 +290,9 @@ Current local test data:
 
 ## Important state at handoff
 
-- 测试服正在运行（Java PID 6948，02:07 启动，端口 25565/25575 监听中）。
+- 测试服已按用户要求关闭（2026-11-02 03:31，`/stop` 正常保存所有维度后退出；
+  端口 25565/25575 已无监听，无 java 进程残留）。下次用
+  `run-test-server\run.bat` 或直接启动 `jre-21.0.12.1\bin\java.exe` 即可。
 - 已部署的插件 JAR 为 03:08 最终构建（155,944 字节，SHA-256
   `C5A97A19…D1CD1`），包含 00:50 全部修复与 RCON 权限修复。
 - `output/` 已重新生成：`CubedStrike-0.0.1.jar` 为最终构建（SHA-256
