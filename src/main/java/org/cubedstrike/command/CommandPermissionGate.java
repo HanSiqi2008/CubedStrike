@@ -6,8 +6,14 @@ import org.spongepowered.api.command.CommandCause;
 import org.spongepowered.api.entity.living.player.server.ServerPlayer;
 import org.spongepowered.api.service.permission.SubjectData;
 
+import java.util.Optional;
+
 /**
  * Implements CubedStrike's documented permission fallback policy.
+ *
+ * <p>控制台与 RCON 都不是 {@link SystemSubject}：Sponge 把 RCON 控制台源放在
+ * 系统主体集合里，并把权限默认值设为 TRUE。因此无外部权限插件时，非玩家发送者
+ * 一律按控制台授权处理，只有玩家才走 OP 等级判定。</p>
  */
 final class CommandPermissionGate {
     private static final String VANILLA_PERMISSION_SERVICE =
@@ -33,8 +39,12 @@ final class CommandPermissionGate {
             return;
         }
 
-        final ServerPlayer player = cause.first(ServerPlayer.class).orElseThrow(
-                CommandPermissionGate::denied);
+        final Optional<ServerPlayer> sender = cause.first(ServerPlayer.class);
+        if (sender.isEmpty()) {
+            // 控制台、RCON 与命令方块等非玩家发送者视为系统权限。
+            return;
+        }
+        final ServerPlayer player = sender.get();
         final boolean opLevelThree = player
                 .subjectData()
                 .parents(SubjectData.GLOBAL_CONTEXT)
