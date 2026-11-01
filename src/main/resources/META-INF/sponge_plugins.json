@@ -1,0 +1,31 @@
+{
+  "loader": {
+    "name": "java_plain",
+    "version": "1.0"
+  },
+  "license": "MIT",
+  "global": {
+    "version": "${apiVersion}",
+    "dependencies": [
+      {
+        "id": "spongeapi",
+        "version": "${apiVersion}"
+      }
+    ]
+  },
+  "plugins": [
+    {
+      "id": "cubedstrike",
+      "name": "CubedStrike",
+      "entrypoint": "org.cubedstrike.CubedStrikePlugin",
+      "description": "Counter-Strike style bomb-defusal minigame for SpongeNeo.",
+      "dependencies": [
+        {
+          "id": "multiworldplatform",
+          "version": "12.1.0",
+          "load-order": "BEFORE"
+        }
+      ]
+    }
+  ]
+}

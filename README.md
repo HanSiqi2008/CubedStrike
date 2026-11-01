@@ -1,0 +1,80 @@
+# CubedStrike
+
+CubedStrike is a Counter-Strike style bomb-defusal minigame for Minecraft 1.21.1
+on SpongeNeo. It registers as Sponge plugin `cubedstrike` and targets Sponge
+API 12.
+
+## Build
+
+Requirements:
+
+- Java 21
+- This workspace's local Sponge API 12 and test-server libraries
+- `MultiWorldPlatform-1.0.0.jar`
+
+The project uses the local artifacts prepared in this workspace:
+
+```powershell
+$env:GRADLE_USER_HOME='<workspace>\CubedStrike\.gradle-user'
+.\gradlew.bat clean test jar --no-daemon --offline
+```
+
+The output JAR is `build/libs/CubedStrike-0.0.1.jar`.
+
+## Runtime dependencies
+
+- SpongeNeo 12.x on Minecraft 1.21.1
+- MultiWorldPlatform 1.0.0 (declared as a required plugin dependency)
+- Night Config 3.8.3, supplied transitively by SpongeNeo
+- Java 21
+
+Item IDs from optional gun/tactical mods such as `tacz` and `lrtactical` only
+need those mods to be installed. The plugin can load without them and falls
+back to vanilla kit items when so configured.
+
+## Configuration
+
+Configuration is generated below the server's `config/cs-sponge` directory:
+
+- `config.toml`: game, timer, economy, team kit and rule settings
+- `shop/*.toml`: shop catalogs
+- `arena/*.toml`: arena metadata and marked positions
+- `arena/cache/*.zip`: saved arena world snapshots
+
+The loader is strict. Unknown or missing fields and duplicate shop slots cause a
+reload error instead of silently discarding configuration.
+
+## Commands
+
+```text
+/cs gui
+/cs join <arena>
+/cs leave
+/cs setuparena <arena>
+/cs setwaitinglobby
+/cs tspawn
+/cs ctspawn
+/cs c4pos
+/cs save
+/cs enablearena <arena>
+/cs disablearena <arena>
+/cs rmarena <arena>
+/cs forcestart
+/cs reload [main|shop|arena|all]
+/shout <message>
+```
+
+Administrative commands use `cs.*` permission nodes and also accept the
+server's permission-level fallback where available. Console command senders
+are recognized as system subjects.
+
+For a new DeepSeek Harness session, use
+[docs/HARNESS_PROMPT.md](docs/HARNESS_PROMPT.md), then follow
+[docs/SESSION.md](docs/SESSION.md). The verbatim user-supplied outline is
+available at [docs/REQUIREMENTS-ORIGINAL.txt](docs/REQUIREMENTS-ORIGINAL.txt);
+read its relevant original sections whenever implementation rules or acceptance
+criteria are involved. See [docs/STATUS.md](docs/STATUS.md) for the
+implementation and verification matrix, and [docs/INCIDENTS.md](docs/INCIDENTS.md)
+for the subagent workspace-contamination record before deploying a production
+server.
+

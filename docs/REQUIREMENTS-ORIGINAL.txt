@@ -1,0 +1,793 @@
+# CubedStrike 开发纲要
+
+## 1 插件描述
+
+CubedStrike 是一个适用于《我的世界》1.21.1 SpongeNeo 的小游戏插件，其致力于在《我的世界》中还原热门游戏《反恐精英》中爆破模式的玩法框架。比赛开始时，2至10名玩家将被尽可能均匀分为"反恐精英"和"恐怖分子"两个队伍，"恐怖分子"其中一人拥有"C4炸药"，"反恐精英"需要阻止"恐怖分子"安放"C4炸药"。
+
+本插件面向专用小游戏服务器设计，不保存/恢复玩家主世界背包、末影箱、经验等状态；玩家加入竞技场时清空背包，离开或对局结束时保持清空，不恢复加入前物品。
+
+多竞技场使用的多世界，可以使用工作区内的"MultiWorldPlatform"作为多世界前置。
+
+该插件不需要实现枪械这一类比较复杂的功能，只需要实现大体玩法大纲即可。枪械可由其他模组和插件提供，并由玩家自己写入商店配置。（这不是你需要管的部分）
+
+## 2 插件要求
+
+- 适用于《我的世界》1.21.1 SpongeNeo 服务端，并能在该服务端运行该插件
+- 插件使用 Sponge API 12.0，并能在支持 Sponge API 12.0 的 SpongeNeo 服务端运行
+- 验收要求编译通过，实机开服测试且真人游玩测试通过
+- 应当遵循 2.x 的所有规范，如有不合理之处需说明并请求确认
+- 如有可能，遵循 3.x 中的建议（还没写，累死了）
+
+### 2.1 开发时文件目录规范
+
+在工作区创建"CubedStrike"文件夹，项目工程文件存放于此。
+
+在工作区创建"output"文件夹，成品"CubedStrike-0.0.1.jar"文件和压缩为"CSS.zip"的项目源代码文件存放于此。
+
+工作区内存在"run-test-server"目录，为测试服务端，运行run.bat即可开启。
+
+### 2.2 需要知道的一些技巧，工具，等
+
+#### 2.2.1 使用"gradlew.bat"时下载 gradle 的速度太慢
+
+建议切换为华为云的gradle镜像
+
+#### 2.2.2 下载部分文件是速度太慢或者无法下载
+
+我提供了代理用于下载一些难以下载的文件，端口7890
+
+#### 2.2.3 子代理模型调度
+
+在以下情景应尽可能使用子代理模型进行工作：
+- 阅读 JavaDoc 时
+- 不理解 Sponge 项目开发，正在阅读文档进行学习的时候
+- 在某处对 MultiWorldPlatform，SpongeAPI 或 SpongeNeo 的实现存在疑问，需要查阅 MultiWorldPlatform，Sponge 和 SpongeAPI 源码时
+- 需要同时对多个功能/模块的实现进行推进的时候
+- 需要从源码，文档，知识库中提取并筛选大量信息的时候
+- 其他你认为需要使用子代理的情况
+
+#### 2.2.4 SpongeAPI JavaDoc 文档，以及 Sponge 和 MultiWorldPlatform 源码
+
+该链接指向的网络文档，即 Sponge API JavaDoc 可以有效帮助你的开发
+
+https://jd.spongepowered.org/spongeapi/12.0.0/
+
+工作区文件夹内还有"Sponge-12.0.4-SNAPSHOT"文件夹，是 Sponge 项目的源码和构建成品文件夹。需要时可以分析该文件夹内的项目。
+
+工作区文件夹内还有"MultiWorldPlatform"文件夹，是多世界前置 MultiWorldPlatform 插件的源码，内含文档。需要时可以分析该文件夹内的项目。
+
+需要提醒的是，编译的目标是 Sponge 12.0，因此当源码分析结果和 Sponge API JavaDoc 冲突，优先参照 JavaDoc。
+
+#### 2.2.5 会话记录，文档，源码注释与知识库
+
+在任务进行时，在源码中写入注释；在任务完成之后，整理该项目的文档，知识库，会话记录颇为重要。文档记录项目简介，开发进度，经验教训等；知识库用于整理开发时需要使用的 Sponge 知识；会话记录用于保存会话状态。这些有利于后续持续性的开发。
+
+### 2.3 插件配置文件及其目录规范
+
+配置文件在服务端运行目录的 `config` 文件夹下生成"cs-sponge"文件夹，服务端中插件及其配置文件的目录结构大体如下（仅供参考）：
+
+```
+config/
+  cs-sponge/
+    arena/
+      cache/
+        de_dust.zip
+        de_inferno.zip
+        de_nuke.zip
+      de_dust.toml
+      de_inferno.toml
+      de_nuke.toml
+    shop/
+      armor-chestplate.toml
+      armor-helmet.toml
+      gun-awp.toml
+      gun-ak47.toml
+      gun-deserteagle.toml
+      gun-m4a1.toml
+      gun-shotgun.toml
+      gun-ump45.toml
+      throwable-flash.toml
+      throwable-m67.toml
+      throwable-molotov.toml
+      throwable-smoke.toml
+      tool-defuser.toml
+    config.toml
+  multiworldplatform/
+    export/
+    import/
+    worlds/
+    config.conf
+mods/
+  plugins/
+    MultiWorldPlatform-1.0.0.jar
+  CubedStrike-0.0.1.jar
+```
+
+其中，"config.toml"为主配置文件；"arena/"文件夹下的toml配置文件用于定义竞技场；"arena/cache"下的压缩文件是存储的竞技场地图，当一局游戏（不是一个回合）结束后，原来的竞技场世界会被卸载，并从"arena/cache"下的竞技场地图缓存释放地图用于还原竞技场地图（还原原因是因为枪械模组会破坏建筑物的玻璃之类的方块）；"shop/"文件夹下的配置文件用于定义在商店售出的物品。
+
+对于"config/cs-sponge/arena/cache"内的竞技场缓存压缩包，使用 MultiWorldPlatform 的打包格式。具体关于竞技场地图的缓存，卸载恢复等流程，请看 2.6.5
+
+#### 2.3.0 玩家背包槽位及物品类型定义
+
+在解释配置文件之前，我需要先定义玩家背包各槽位对应的数字和关系。这些槽位将被映射为几大类型，以更好的实现槽位占用和换枪，尽可能贴合《反恐精英》的主副武器，近战，投掷物，C4槽位机制，避免出现类似于一个人同时持有两把主武器的情况。这些关系将被映射到**主配置文件**或者**商店配置文件**的"inventory-type"配置。
+
+在这里，快捷栏从左到右为0-8，分别对应快捷栏的九个格子，背包27格先从左到右再从上到下对应9-35，头盔对应36，胸甲37，护腿38，靴子39，副手40
+
+- main: 主武器，如M4A1，对应第0格，也就是快捷栏第一格
+- sub: 副武器，如Glock，对应第1格，也就是快捷栏第二格
+- knife: 近战武器（匕首），对应第2格，快捷栏第三格
+- throwable: 投掷物，对应第3-6格，快捷栏第四，五，六，七格
+- special: 特殊物品，这里指C4和拆弹器的保留槽位第7格，对应快捷栏第八格，按照队伍类型过滤拾取，使得CT方只能拾取special中的拆弹器，而T方只能拾取C4
+- main-ammo: 主武器子弹，对应9-10格，对应背包第一，二格
+- sub-ammo: 副武器子弹，对应18-19格，对应背包第十，十一格
+- helmet: 头盔，对应第36格头盔槽
+- chestplate: 胸甲，对应第37格胸甲槽
+- leggings: 护腿，对应第38格护腿槽
+- boots: 靴子，对应第39格靴子槽
+- sub-hand: 副手，对应第40格副手槽
+- shop: 商店，对应第8格，快捷栏第九格；该物品不掉落、不可拾取、不可移动；商店物品不随死亡掉落，重生时若缺失则补发。
+
+C4、拆弹器、商店物品应当携带插件写入的唯一 NBT 数据标记（由插件在发放时自动写入唯一标记，不依赖 component 配置）；所有相关事件（食用、破坏、右键、拾取）先校验标记，未携带标记的普通物品按普通物品处理，不触发插件逻辑。
+
+在购买时，在 2.3.2 配置文件中若该商品配置中有一个设置为 inventory-replace = false，且玩家购买的武器对应类型的槽位已满，购买的商品内所包含的所有物品（包括该配置文件所定义的子弹和枪械）全都会被拒绝入库进玩家背包，并且不会扣除玩家的金钱。只有当购买的时候，插件检查玩家背包，发现所有入库物品的对应槽位为空（或者入库商品被设置为 inventory-replace = true），并且玩家拥有足够的经济点，才会放行购买，扣除玩家资金并给予玩家对应物品。这个机制是为了确保 2.3.2 的示例下，武器和子弹作为套装同时获得。
+
+对于可堆叠物品，若对应槽位已有同类型物品且剩余堆叠空间足够，视为可用；若空间不足且 inventory-replace=false，整单拒绝；若 inventory-replace=true，按规则替换。不可堆叠物品仍要求对应槽位为空。
+
+拾取机制为玩家靠近自动拾取。拦截Sponge内的拾取事件，按类型槽检查；不匹配则取消拾取。如果对应槽位物品能堆叠，但没法全部拾取，则部分拾取。对于取消拾取的详细描述如下文：
+
+在对应物品类型预留槽位未被完全占用时，玩家被允许捡起物品收入背包对应位置，如果有多个符合的槽位则从左到右检查并放入，比如当玩家第4-5格有两格有投掷物占用，第6格为空，则玩家可以捡起一个类型为投掷物的掉落物补充在第6格；当一个物品对应的槽位已经被全部占用，玩家必须扔掉你对应槽位的物品去换地上的物品，比如当玩家手上有一把AK47，玩家想换M4A1，这两把武器类型都为main，都占用快捷栏第一格，则玩家必须扔掉AK47，确保快捷栏第一格没有类型为main的武器占用，才能捡起M4A1（否则玩家无法拾取该物品）。同时，玩家也不能将一个类型的物品放到另一个不属于这个物品的类型的槽位，比如，玩家不能将M4A1放在快捷栏第六格，因为该槽位是为投掷物预留的，也不能放在例如背包第三格（第11格）这种未定义的槽位（设计如此）。
+
+该设计旨在促进游戏平衡，并且还原《反恐精英》的武器栏机制。《反恐精英》中玩家不能持有两个主武器，不能持有两个副武器，则该插件也需要做到同样的效果。
+
+#### 2.3.1 主配置文件
+
+若主配置文件格式不符合规范，则在控制台报错。
+
+``` toml
+[game]
+
+# 服务器中显示的服务器地址，记作变量${cs-sponge:server-address}
+# 用于计分板底部显示
+server-address = "example.com"
+
+# 商店物品
+# 在游戏中手持并右键指定的物品，就会打开购买武器和道具的商店，也就是由"shop/"文件夹内这一堆配置文件定义的商店。
+# 这里的物品名称要求遵循"命名空间:物品名称"的格式，比如"minecraft:compass","minecraft:clock"
+# 在竞技场内游戏期间，这个一定是要确保所有玩家手上都有的物品，不可丢弃不可移动，默认且保持在快捷栏第九格，即 2.3.0 定义的位置
+# 在玩家手中，物品名称应当显示为"商店"，并且该物品会按照 2.3.0 的约定，归类为shop类型物品
+shop-item = "minecraft:compass"
+
+# 定义阵营出生点外多远范围为购买区域（单位：格，作半径）
+# 距任一己方出生点的水平距离 ≤ range 的范围为购买区域，计算x，z轴水平方位范围，不计算y轴竖直方向范围
+shopping-range = 2
+
+# 队友伤害（默认：true）
+# 若为 true ，则你对队友的攻击可以产生伤害
+# 若为 false ，你对队友的攻击不会产生伤害
+friendly-fire = true
+
+# C4爆炸范围（单位：格）
+# 当C4爆炸之后，在这个范围内的玩家必死（造成20以上的爆炸伤害）
+# 值得一提的是，C4炸弹不会也不应该破坏地图场地，这个配置不是C4炸弹的破坏范围。
+c4-explode-range = 16
+
+# C4 爆炸伤害衰减最大波及范围（格，在此范围外完全无伤）
+c4-damage-falloff-range = 32
+
+# 在指定爆破地点坐标附近安放C4的范围，这里指半径（单位：格）
+c4-plant-range = 2
+
+[time]
+
+# 当人数足够，在等待大厅等待游戏开始的时间
+# 当有人中途退出等待导致人数不足以开始游戏，停止倒计时并重置为配置值
+lobby-waiting-time = 30
+
+# 准备阶段时间（单位：秒）
+# 在此时间内，玩家不能移动，不能攻击，不能开火，允许丢弃物品，允许打开商店
+prepare-time = 10
+
+# 商店开放时间（单位：秒）
+# 从该回合进入准备时间阶段到商店关闭（也就是说准备时间也算在内，不会另外计算）的时间
+# 在此时间内可以打开商店进行购买，时间结束后则拒绝任何玩家打开商店，会在试图在开放时间外打开商店的玩家的聊天栏输出："购买时间已过！"
+# 值得注意，当玩家离开出生点，即购买区一定范围，也不能打开商店，这个和购买时间不冲突，即在购买时间之内的同时也在购买区范围内才能购买物品
+shopping-time = 60
+
+# 回合时间（单位：秒）
+# 在C4炸弹未被安放的情况下，从准备结束该回合正式开始，到回合结束所花的时间
+# T方如果在该时间范围内未能安放炸弹或者击败所有CT方玩家，则判定CT方胜利
+# 注：原版时间为115秒
+round-time = 180
+
+# 炸弹时间（单位：秒）
+# 在无人拆除炸弹的情况下，从C4炸弹被T方安放，到炸弹爆炸T方胜利所需的时间
+# 如果CT方未能在规定时间内拆除C4炸弹，则判T方玩家胜利
+c4-time = 40
+
+# 回合结算缓冲时间（单位：秒）
+# 在当前游戏回合结束之后，进入下一回合准备阶段所需要花费的时间
+# 注：在这一段时间，玩家仍然可以互相伤害
+# 比如，你作为CT方玩家，拆掉了T方炸弹获得胜利，你需要等多长时间进入下一回合的准备阶段
+check-time = 5
+
+# 结束缓冲时间（单位：秒）
+# 当有一个队伍率先打出8胜取得最终胜利的时候，从清除所有玩家物品宣布该阵营的最终胜利到所有玩家返回主世界出生点所需等待的时间
+end-waiting-time = 10
+
+[eco]
+
+# 初始资金
+# 在该场次对局刚开始时，也就是第一回合准备阶段开始的时候获得的资金，默认 800
+start-money = 800
+
+# 个人资金上限
+# 达到这个数字之后个人无法再获得经济点
+max-money = 16000
+
+# 击杀奖励
+# 由于我懒所以这里采用1.6统一的300大洋奖励，不会按照武器类型分类奖励
+# 击杀队友、自杀、坠落、环境死亡不给奖励
+# C4爆炸造成的击杀不算作任何玩家的击杀，算作环境死亡
+kill-reward = 300
+
+# 歼灭敌方/时间耗尽获胜奖励
+# 歼灭敌方对CT方或者T方都生效，胜方获得经济点奖励
+# C4未安装的情况下时间耗尽，则该奖励赠予CT方
+win-reward-default = 3250
+
+# T方引爆/CT方拆除 C4 获胜奖励
+win-reward-c4 = 3500
+
+# 安放/拆除C4的个人奖励
+plant-defuse-bonus = 300
+
+# 连败经济补偿梯度
+# 这是按照连败回合数排列的，比如第一个连败回合，或者第一次回合失利补偿1400；第二次连败补偿1900；第三，四次补偿2400，2900；第五次及以上补偿3400
+# 一旦连败队伍在连败期间获得胜利，则连败数重置，重新计算
+lose-streak-bonuses = [1400, 1900, 2400, 2900, 3400]
+
+# T方超时未下包且存活时，是否剥夺T方阵营中该回合幸存者的本回合战败补偿（保枪惩罚）
+# 连败补偿也拿不到，但是连败数不重置，也就是你第三次连败没下包还活着，拿不到第三次连败的补偿，但不影响第四次连败的补偿。
+# 阵亡 T 正常拿补偿
+t-timeout-survive-no-money = true
+
+# 以下内容用于定义所有T方玩家进入新的竞技场开始游戏，或者阵亡玩家重生进入下一回合时（不包括存活的玩家，存活玩家应保留上回合物品）获得的基本武器装备
+# got-item，component，count 定义详见下文 2.3.2，inventory-type见上文 2.3.0
+[[t-kit]]
+got-item = "tacz:modern_kinetic_gun"
+component = '[minecraft:custom_data={GunId:"mcs2:cs_glock",GunFireMode:"SEMI",GunCurrentAmmoCount:20,HasBulletInBarrel:1b}]'
+count = 1
+inventory-type = "sub"
+
+[[t-kit]]
+got-item = "tacz:ammo"
+component = '[minecraft:custom_data={AmmoId:"tacz:9mm"}]'
+count = 60
+inventory-type = "sub-ammo"
+
+[[t-kit]]
+got-item = "lrtactical:melee"
+component = '[minecraft:custom_data={MeleeWeaponId:"lrtactical:dagger"}]'
+count = 1
+inventory-type = "knife"
+
+# 以下内容用于定义所有CT方玩家进入新的竞技场开始游戏，或者阵亡玩家重生进入下一回合时（不包括存活的玩家）获得的基本武器装备
+# 其中 inventory-type 使用与 2.3.0 中相同的定义
+[[ct-kit]]
+got-item = "tacz:modern_kinetic_gun"
+component = '[minecraft:custom_data={GunId:"mcs2:cs_usp",GunFireMode:"SEMI",GunCurrentAmmoCount:12,HasBulletInBarrel:1b,AttachmentMUZZLE:{id:"tacz:attachment",count:1,components:{"minecraft:custom_data":{AttachmentId:"mcs2:usp_silencer"}}}}]'
+count = 1
+inventory-type = "sub"
+
+[[ct-kit]]
+got-item = "tacz:ammo"
+component = '[minecraft:custom_data={AmmoId:"tacz:45acp"}]'
+count = 60
+inventory-type = "sub-ammo"
+
+[[ct-kit]]
+got-item = "lrtactical:melee"
+component = '[minecraft:custom_data={MeleeWeaponId:"lrtactical:dagger"}]'
+count = 1
+inventory-type = "knife"
+
+# CT阵营特有的初始拆弹器作为初始工具
+# 由于我计划把黑曜石定义为需要被拆除的C4方块，因此初始是钻石镐，拆除c4需9.4秒
+[[ct-kit]]
+got-item = "minecraft:diamond_pickaxe"
+component = '[minecraft:can_break={blocks:["minecraft:obsidian"]}]'
+count = 1
+inventory-type = "special"
+```
+
+#### 2.3.2 商店配置文件
+
+以下文件是位于"config/cs-sponge/shop/"文件夹下，用于定义商店内商品的配置文件，又名商品单元文件。
+
+若商品单元文件格式符合规范，就会被读取并在大型箱子呈现的商店菜单中展示。
+
+若商品单元文件格式不符合规范，则在控制台报错。
+
+以"gun-m4a1.toml"为例：
+
+``` toml
+[info]
+
+# 商品名称
+name = "M4A1"
+
+# 商品介绍
+lore = "花费：$3100"
+
+# 商品花费的经济点
+cost = 3100
+
+# 商品所在的箱子菜单槽位，例如0号槽位在大型箱子第一行第一列，5号槽位在大型箱子的第一行第六列。25号槽位在第三行第八个槽位。值可以为0-53任一数字
+# 与其他商品配置文件重复则报错
+menu-slot = 5
+
+# 在商店里显示的物品
+# 这里使用了tacz的物品，但是实际配置中你可以使用任何模组甚至原版物品
+# 商店菜单中的展示物品必须防止被拿取、拖动、Shift 点击
+display-item = "tacz:modern_kinetic_gun"
+
+# 在商店里显示的物品的NBT数据
+display-component = '[minecraft:custom_data={GunId:"mcs2:cs_m4a1s",GunFireMode:"AUTO"}]'
+
+[[item]]
+
+# 获得物品 tacz:modern_kinetic_gun
+got-item = "tacz:modern_kinetic_gun"
+
+# 获得物品数量
+# 我认为用户应该不会傻到写超出堆叠上限的数字（
+# 若确实超出，控制台输出 warning，并按最大堆叠拆分到同类型槽位；仍放不下则拒绝购买
+count = 1
+
+# 物品 nbt 中 component 的内容
+# 以下示例会使得玩家最终获得的物品等价于通过指令`give @s tacz:modern_kinetic_gun[minecraft:custom_data={GunId:"mcs2:cs_m4a1s",GunFireMode:"AUTO",GunCurrentAmmoCount:20,HasBulletInBarrel:1b,AttachmentMUZZLE:{id:"tacz:attachment",count:1,components:{"minecraft:custom_data":{AttachmentId:"mcs2:m4a1s_silencer"}}}}] 1`获得的物品
+# 可不写，不写就为空
+# 写为 component = '' 和不写此行效果一样，为空
+component = '[minecraft:custom_data={GunId:"mcs2:cs_m4a1s",GunFireMode:"AUTO",GunCurrentAmmoCount:20,HasBulletInBarrel:1b,AttachmentMUZZLE:{id:"tacz:attachment",count:1,components:{"minecraft:custom_data":{AttachmentId:"mcs2:m4a1s_silencer"}}}}]'
+
+# 购买后以什么类型的武器放置在玩家背包对应的位置
+inventory-type = "main"
+
+# 当该物品所需要的放置的背包内位置被占用满了，是否将原来玩家背包有的物品丢弃到地面上，并替换为玩家购买的物品
+# 如果为 false，则聊天栏提示玩家需要先手动扔掉该物品再购买
+inventory-replace = false
+
+[[item]]
+got-item = "tacz:ammo"
+count = 60
+component = '[minecraft:custom_data={AmmoId:"tacz:556x45"}]'
+inventory-type = "main-ammo"
+inventory-replace = true
+```
+
+如果这个配置文件有效，则当你在商店点击这个物品的时候，就会获得对应物品，获得的物品与通过以下指令
+
+`give @s tacz:modern_kinetic_gun[minecraft:custom_data={GunId:"mcs2:cs_m4a1s",GunFireMode:"AUTO",GunCurrentAmmoCount:20,HasBulletInBarrel:1b,AttachmentMUZZLE:{id:"tacz:attachment",count:1,components:{"minecraft:custom_data":{AttachmentId:"mcs2:m4a1s_silencer"}}}}] 1`
+
+`give @s tacz:ammo[minecraft:custom_data={AmmoId:"tacz:556x45"}] 60`
+
+获得的物品相同。并且获得的物品会被放入对应的背包，或者说物品栏的位置。
+
+#### 2.3.3 竞技场配置文件
+
+以下文件是位于"config/cs-sponge/arena/"文件夹下，用于定义一个可游玩的竞技场。
+
+若竞技场配置文件格式符合规范，就会被读取并加载，否则控制台报错。
+
+竞技场名称方面，配置文件名称即为竞技场实际名称<arena_name>。例如"unexist.toml"文件定义的是名为unexist的竞技场，其竞技场地图缓存也应该名为"unexist.zip"
+
+以"unexist.toml"为例，该文件定义了一个名为unexist的竞技场：
+
+``` toml
+[map]
+
+# 在计分板上显示的名称
+# 通过命令`/cs setuparena <arena_name>`创建时显示名称默认与<arena_name>，也和世界名称相同。
+# 不过显示名称与竞技场名称并不绑定。例如，你的<arena_name>可以设为"de_dust2"，然后display-name写成"沙2"
+display-name = "Unexist!"
+
+# 位于哪个世界/维度
+# 多世界由 MultiWorldPlatform 插件管理
+# 理论上，多世界插件的命名空间是"multiworldplatform",定义的维度名叫"unexist",这里就应该写作"multiworldplatform:unexist"
+dimension = "multiworldplatform:unexist"
+
+# 是否启用该竞技场
+# 可以通过指令`/cs enablearena <arena_name>`或者`/cs disablearena <arena_name>`来修改启用状态，对应配置也会变为"enabled = true"或者"enabled = false"
+# 通过`/cs setuparena <arena_name>`创建竞技场时默认禁用，`/cs save` 后仍保持禁用，需 `/cs enablearena` 才可加入。
+enabled = false
+
+[rule]
+
+# 开始游戏所需最少玩家数
+min-player = 2
+
+# 竞技场允许的最大玩家数
+max-player = 10
+
+# 获胜所需回合数（短局：8，CS2标准：13，CS:GO标准：16）
+win-rounds = 8
+
+# 是否启用半场自动换边并重置经济与装备（例如在打满 win-rounds - 1 局时触发，包括初始资金和初始套件的重新发放，连败数也归0）
+halftime-switch = false
+
+# 平局时是否开启加时赛
+# 进入加时赛的时候所有人背包重置为初始套件，C4也会重新随机发放
+# 假设我们设置为8胜局，如果为 true ，则在第14回合打出7:7平时，跳过第15回合进入加时赛。进入加时赛第一回合时，当halftime-switch = true则需要再次换边（false则不用），率先赢下加时赛一定回合数的队伍胜利
+# 如果为 false，即使打出7:7平也仍然进行第15回合，赢下第15回合的队伍胜利
+# 加时赛经济重置为 overtime-start-money 中定义的数字
+overtime-enable = false
+
+# 加时赛第一回合初始资金
+# 仅加时赛第一回合时重置为该数值
+# 加时后续回合沿用常规经济规则，即后一回合延续前一回合剩余经济，连败数从加时第一回合重新计算
+overtime-start-money = 10000
+
+# 加时赛胜局判定的胜场回合数
+# 加时赛不应出现二次加时，即按照下面的默认配置，哪个队伍先打出4胜哪个队伍胜利
+# 计分板显示总比分，即延续常规比赛比分
+overtime-win-rounds = 4
+
+# 是否关闭该竞技场的自然回血（默认false）
+# 对应MC游戏规则 naturalRegeneration
+natural-regeneration = false
+
+# 是否允许玩家饱食度自然消耗（默认false）
+natural-hungry = false
+
+# 是否关闭昼夜更替
+# 对应mc游戏规则 doDaylightCycle
+doDaylightCycle = false
+
+# 游戏进行时，竞技场处于什么时间（决定竞技场天色是白天还是晚上）
+# 按照mc刻计算，例如6000代表正午
+mc-time = 6000
+
+[place]
+
+# 该竞技场的等待大厅位置
+lobby-location = [127,0,255]
+
+# CT阵营出生点
+# 定义五个坐标用于最多五个人的出生点
+# 以下坐标纯属假设
+ct-spawn = [
+  [0,0,0],
+  [1,1,1],
+  [2,2,2],
+  [3,3,3],
+  [4,4,4]
+]
+
+# T阵营出生点
+# 哦对了顺带一提浮点数是允许的
+t-spawn = [
+  [6,6,6],
+  [7,7,7],
+  [8.0,8.0,8.0],
+  [9.5,0.0,8.5],
+  [5,5,5]
+]
+
+# C4安放点
+# 定义两个坐标用于A，B两个C4安放点
+c4-plant-location = [
+  [1023.25565,0,32767.32],
+  [1024.12788,0,32.32767]
+]
+```
+
+### 2.4 插件指令
+
+#### 2.4.1 常规管理员命令（执行者玩家在一个竞技场进行游戏时不允许运行）
+
+(仅玩家可执行)创建并进入指定竞技场地图设置竞技场的命令（竞技场必须是停用状态才能进入编辑，当该竞技场的同名维度维度存在，则直接将执行这个命令的玩家传送到对应维度，其次若"config/cs-sponge/arena/cache"存在同名zip文件则尝试通过MultiWorldPlatform导入方法并将其应用为竞技场地图，无法加载再回退超平坦世界生成）：`/cs setuparena <arena_name>`
+
+启用竞技场（启用后，玩家可通过"/cs join <arena_name>"加入竞技场，校验配置完整比如lobby、至少一个 CT/T 出生点、至少一个包点、cache 存在）：`/cs enablearena <arena_name>`
+
+停用竞技场（停用后玩家就不能加入该竞技场了，正在游戏中的竞技场不能被停用，直到游戏结束才行；竞技场处于等待开始的状态时，竞技场内所有玩家视同执行`/cs leave`退出竞技场回到主世界出生点）：`/cs disablearena <arena_name>`
+
+删除竞技场（前提是竞技场已经被停用，当确认删除竞技场，"config/cs-sponge/arena"中对应竞技场配置和"config/cs-sponge/arena/cache"中对应的竞技场缓存会被一并清除，为了保证数据安全和防止用户犯蠢，不会删除对应的世界维度，仍然可以通过`/cs setuparena`进入对应维度进行设置）：`/cs rmarena <arena_name>`
+
+(仅玩家可执行)当管理员位于某个处于等待开启的竞技场，用于强行开启竞技场的指令（但玩家人数少于min-player时不适用）：`/cs forcestart`
+
+安全的(相对而言)重载插件配置文件（重载主配置和商店配置）：`/cs reload`
+
+重载插件所有配置（不安全！该操作重载主配置文件和商店的同时也会重载所有竞技场配置文件，可能会出问题，详见 2.8.3）：`/cs reload all`
+
+仅重载插件主配置文件：`/cs reload main`
+
+仅重载插件商店配置：`/cs reload shop`
+
+仅重载插件竞技场配置（且正在进行游戏的不会被重载，若配置冲突则在服务器控制台报错）：`/cs reload arena`
+
+#### 2.4.2 常规玩家命令（仅玩家可执行）
+
+打开选择竞技场的箱子菜单（显示启用且等待开始的竞技场）：`/cs gui`
+
+加入某个等待开始状态的竞技场（加入成功后清空玩家背包，若玩家已在其他竞技场或者竞技场满员、游戏中、已停用，拒绝玩家加入该竞技场）：`/cs join <arena_name>`
+
+退出竞技场（等待大厅中退出：移出等待队列，清空背包，回到主世界出生点，不影响存活数；游戏中退出：按 2.6.3 的退出处理，即视为死亡、存活数减一、C4 持有者转移 C4，但身上不掉落任何物品，随后清空背包并回到主世界出生点）：`/cs leave`
+
+在竞技场内全局喊话（如果直接聊天，则是在队伍范围发言；阵亡玩家无法使用，毕竟会被禁止一切发言，直到下一回合重生之后才会恢复发言权，保证游戏公平防止报点）：`/shout`
+
+#### 2.4.3 竞技场设置命令（仅玩家在设置竞技场的情况下才可执行）
+
+以下命令是你运行`/cs setuparena <arena_name>`进入对应维度并进行竞技场设置的时候，会运行的命令。
+
+如果你没有运行过`/cs setuparena`进行竞技场设置，或者已经退出了竞技场设置而未重新加入竞技场设置，则这些命令会被拒绝执行。
+
+以下命令会将对应条目写入竞技场配置文件：
+
+设置等待大厅位置（坐标为玩家所处位置的坐标，下同）：`/cs setwaitinglobby`
+
+设置T方出生点（当已经记录了五个坐标点，则拒绝记录新位置并在聊天栏报错，若任一 T 出生点位于任一 C4 安放点 c4-plant-range 内，控制台输出 warning，提示管理员检查地图配置；不阻止 /cs enablearena，因为正常地图不应出现该情况。）：`/cs tspawn`
+
+设置CT方出生点（当已经记录了五个坐标点，则拒绝记录新位置并在聊天栏报错）：`/cs ctspawn`
+
+设置C4安放点（当已经记录了两个坐标点，则拒绝记录新位置并在聊天栏报错，若任一 T 出生点位于任一 C4 安放点 c4-plant-range 内，控制台输出 warning，提示管理员检查地图配置；不阻止 /cs enablearena，因为正常地图不应出现该情况。）：`/cs c4pos`
+
+保存设置到竞技场配置文件，通过 2.6.5 给出的缓存方法进行竞技场保存，并退出竞技场设置，回到主世界出生点：`/cs save`
+
+### 2.5 插件权限节点
+
+用户权限节点（无权限插件则允许任何用户执行）：
+
+- cs.join
+- cs.leave
+- cs.gui
+- cs.shout
+
+管理权限节点（无权限插件则允许3级以上op运行）：
+
+- cs.setuparena: 这个包含`/cs setuparena`,`/cs setwaitinglobby`,`/cs tspawn`,`/cs ctspawn`,`/cs c4pos`,`/cs save`这些指令的权限
+- cs.enablearena
+- cs.rmarena
+- cs.disablearena
+- cs.forcestart
+- cs.reload
+
+### 2.6 游戏规则，玩法，赛制
+
+部分倒计时有关的配置遵循"config.toml"定义的配置。
+
+#### 2.6.1 两大阵营
+
+- 恐怖分子(T): 该队伍所属的玩家昵称应显示为红色。核心任务是在指定炸弹安放区（包点）成功安放C4炸弹，并保护它直到爆炸。如果消灭了所有CT，也能获胜。
+- 反恐精英(CT): 该队伍所属的玩家昵称应显示为蓝色。核心任务是阻止T安放炸弹，或者在炸弹安放后成功将其拆除。同样，消灭所有T也能获胜。
+
+在游戏开始之后，2-10个玩家会被尽可能平均分配到两个阵营，如果玩家数量为奇数，则该多出来的一名玩家两队被随机分到其中一队。队伍平衡性检查只在最开始的时候进行。
+
+#### 2.6.2 一局游戏的回合数及胜负
+
+按照配置文件的默认值 win-rounds = 8，完整的一局游戏最多15回合（逻辑上败者赢不了8回合，最多是8:7即15回合）。当其中一个阵营率先获得8回合的胜利时，则清空所有人物品栏并宣布该阵营胜利（而不必完成所有15个回合），并在阵营胜利默认10秒后将所有人传送回主世界出生点。前一个回合游戏结束到下一个回合准备阶段开始时间间隔默认为5秒。
+
+当竞技场配置 halftime-switch = true，则在以上示例中打满7回合触发换边。换边仅交换队伍身份，比分保留。
+
+当 overtime-enable = true，在8胜局出现7比7平，则不再进行第15回合并进入加时赛阶段。根据 overtime-win-rounds = 4，双方谁先赢下四回合加时赛谁获得最终胜利，且加时赛比分延续常规赛比分，加时赛不会出现再次加时的情况（即打出3比3平的时候则第7加时回合直接决定胜负）。
+
+#### 2.6.3 机制
+
+/cs join 成功后传送到该竞技场 lobby-location，加入等待队列；在竞技场等待大厅中，玩家禁止伤害、丢弃、拾取、使用物品。人数达到 min-player 后开始 lobby-waiting-time 倒计时（当有人中途退出等待导致人数不足以开始游戏，停止倒计时并重置为配置值。）；倒计时结束分队，传送到各自出生点，再次清空背包（不保存主世界背包），发放初始套件，并发放商店物品到快捷栏第 9 格（slot 8），进入第一回合准备阶段。
+
+一回合默认限时3分钟。在一开始，T方随机一个玩家会获得位于快捷栏第八格(slot为7)的C4炸药(不可移动到其他背包槽位，允许主动丢弃为掉落物，死亡掉落，CT玩家不可拾取而T玩家可拾取，由金苹果和石英替代，石英指代当玩家未进入指定爆破区域时的C4，金苹果指代玩家进入指定爆破区域时的C4，吃下金苹果视同为正在安装C4)，默认情况下玩家有10秒钟准备时间。
+
+10秒钟结束后，该回合游戏正式开始，进行3分钟倒计时。在这3分钟倒计时时间内，T方需要前往指定的爆破点位，安装C4炸弹，在进入爆破点位之前，玩家手中的C4显示为石英，进入爆破点位之后，玩家的手中的C4显示为金苹果。当T方在未安装C4的情况下被全歼，或是耗尽了3分钟，则CT方胜利；若CT方被全歼则T方胜利。
+
+当玩家在指定爆破点位范围通过吃下金苹果来安装C4，金苹果的回血和伤害吸收效果不会生效，而是在金苹果被消耗后在原地（安放者所在位置，必须为空气或者结构空位，不是半砖或者其他不完整方块，安放C4的位置如果不合法则保留金苹果并安放失败）安放一个黑曜石作为已安装的C4炸弹，此时倒计时无论还剩多久，默认重置为40秒。在这40秒中，CT必须通过挖掘破坏黑曜石方块来拆除T安放的C4炸弹，C4(黑曜石)仅钻石镐及以上可挖掘，挖掘时间以 MC 原生为准。如果40秒倒计时结束之前CT方被全歼，或者是40秒倒计时结束时C4仍未被拆除，则T方胜利。如果CT方成功拆除了C4炸弹，则无论是否残存T方玩家，都算CT方胜利。在此期间，T方被全歼不会判CT方胜利，而是继续游戏直到C4爆炸或被拆除为止。
+
+倘若C4爆炸，则清除炸弹安放点的黑曜石，并且制造不破坏任何地形，但是会伤害甚至击杀玩家的爆炸（该击杀不计入奖励）
+
+倘若C4安放后爆炸前CT方被全歼，则停止C4计数，T方获得"win-reward-default"定义的金钱奖励，并等待下一回合。
+
+回合结束后，停止回合计时或者C4计时，进行缓冲期计时，并显示该回合胜负情况。根据主配置文件 check-time = 5 ，玩家还有5秒时间清理战场，换枪等。在此期间造成的击杀不获得任何经济奖励，但被击杀者仍会算作阵亡并掉落物品，下一回合准备阶段开始时，掉落物清理，玩家药水效果清理，血量重置，存活玩家物品保留传回各自重生点，死亡玩家重生在重生点并确保背包清空后重新发放初始套件。T方的C4在下一回合开始时收回（如果有人仍然持有）并重新随机发放。
+
+在游戏期间，击败敌方玩家、安放C4炸弹和拆除C4炸弹、属于个人奖励，按事件即时发放，失败不回收。这些经济点可以用于购买枪械，装甲，道具等。而队伍奖励在回合结束后缓冲期中发放。
+
+游戏应该检查C4及其持有者的所在位置，如果玩家进入了指定安放地点，石英变成金苹果；退出指定安放地点，金苹果变成石英。不应该出现退出指定地点还拿着金苹果的情况。
+
+当玩家受伤之后，根据配置"natural-regeneration = false"不会自然回血，为 true 时允许，除非死亡或到下一个回合之后重置血量。
+
+当玩家被击败，玩家原地变为旁观者模式，死亡时除商店物品外全部掉落；掉落本身不按槽位筛选，其他玩家拾取时按 2.3.0 的类型槽位检查入库，比如当你手上有M4A1，你想换同类型武器的AK47，你得扔掉M4A1换AK47。该机制能更好的还原《反恐精英》的主副武器，近战武器，投掷物，C4(T方)的持有限制和机制（也就是说，持有C4的T方玩家被击败，C4也会掉落，等下一个T方玩家拾取）。
+
+当玩家在游戏过程中退出，视为死亡，死亡非玩家击杀造成，所以不会将击杀奖励发给任何玩家，退出的玩家不会掉落身上物品，该游戏中玩家所属队伍的队员存活数减一。不支持退出重连（容易出bug）。若 C4 持有者退出，C4自动转移给随机存活 T 方玩家
+
+C4安放时记录该黑曜石坐标到回合状态；回合结束/CT 全灭停止计数时清除该方块并移除记录。
+
+由于拆除C4行为本质上是挖掘破坏黑曜石方块，因此当停止挖掘就是中断拆除，破坏掉了黑曜石就是拆除成功。
+
+准备阶段禁止安放 C4：即使 C4 持有者因地图配置错误位于包点范围内，吃金苹果也不触发安放，只保留金苹果。正常地图应保证 T 出生点不在任何包点 c4-plant-range 内。
+
+游戏结束后，在聊天栏公告胜利方信息，该竞技场的玩家会在默认10秒后被全部传送回主世界的世界出生点。随后竞技场在游戏结束后的地图还原流程见 2.6.5，还原完成后恢复原运行时启用状态。然后等待下一轮玩家游玩。
+
+#### 2.6.4 死亡判定
+
+死亡分两种：玩家击杀，环境死亡
+
+玩家击杀，包括敌方和队友误伤带来的击杀。
+
+环境死亡，包括摔伤，C4爆炸等带来的死亡。
+
+玩家死亡的击杀归属以致命伤害来源为准；若致命伤害来源不可识别，则以死亡前最后一次有效伤害来源为准。C4 爆炸造成的伤害来源为环境，若 C4 爆炸为致命来源，则该死亡算作环境死亡，不归属任何玩家，不发放击杀奖励。若玩家在 C4 爆炸前已被其他玩家致命击杀，则击杀归属按该次致命伤害结算，后续 C4 爆炸不改变归属。队友致命击杀在 friendly-fire = true 时成立，但不发放击杀奖励。
+
+#### 2.6.5 竞技场地图的管理
+
+关于竞技场地图的管理，加载，卸载，导入，导出可以交由 MultiWorldPlatform 进行。
+
+该竞技场缓存在玩家执行`/cs save`的时候，通过 MultiWorldPlatform 将包含 level.dat 的对应维度目录打包进该压缩包。
+
+通过 MultiWorldPlatform 的导出方法将对应竞技场世界导出到"config/multiworldplatform/export/"文件夹，然后将导出的zip文件移动到"config/cs-sponge/arena/cache"。这是竞技场地图缓存流程。
+
+需要恢复的时候，首先停用对应竞技场地图，确认"config/cs-sponge/arena/cache"存在对应竞技场缓存，随后卸载并通过插件接口删除对应竞技场维度，随后则从"config/cs-sponge/arena/cache"将对应竞技场文件复制到"config/multiworldplatform/import/"，用该插件的方案进行导入，导入完毕后进行加载（世界刚导入进去的时候是卸载状态而非加载状态），随后清理"config/multiworldplatform/import/"文件夹内对应的竞技场缓存zip文件（不影响其他zip文件），最后启用对应竞技场地图。此处的停用/启用仅为运行时状态锁，不修改竞技场配置文件中的 enabled 字段。这是竞技场恢复流程。
+
+恢复时，CubedStrike 在清理阶段只清理自己复制进去的、文件名与竞技场名精确匹配的 zip 文件；如果发现"config/multiworldplatform/import/<arena>.zip"已存在且不是本次流程创建的，应视为冲突并报错，而不是直接覆盖或删除。冲突时增加失败标记：本插件流程创建后失败残留写 <arena>.zip.failed 或记录失败批次；下次流程开始若发现同名 zip + 失败标记，允许清理后重试。外部同名 zip 冲突不写失败标记，只报错并等待管理员处理；下次流程先检查失败标记，再判断外部冲突。
+
+一次完整的缓存保存/恢复流程中，任一步失败则整体视为失败；失败时不得清理"config/multiworldplatform/import/"中的源文件，不得覆盖"config/cs-sponge/arena/cache"中的已有缓存，并应在控制台输出“竞技场名 + 失败步骤 + 原因”。下一次开服强制还原时重试。
+
+为了预防服务端崩溃或者中途关停带来的脏数据问题，所有在配置文件中启用并且存在缓存文件的竞技场地图在每次开服时都要重新还原一遍（未启用或者无缓存则不还原）。竞技场地图还原失败（文件占用、zip 损坏、世界卸载失败）建议“运行时保持停用、控制台报错、不自动启用”。在还原完成之前拒绝`/cs join`。
+
+当竞技场处于还原失败的运行时状态时，执行 /cs enablearena 先尝试重新执行一次恢复流程；成功后才把运行时状态置为启用；失败则保持停用并输出原因。
+
+### 2.7 各情况下玩家计分板显示内容(计分板每秒刷新一次)
+
+以下内容为备注
+
+玩家退出竞技场，不位于也不参加任何游戏（或者说通过`/cs leave`返回主世界出生点）的时候，应该取消对玩家的计分板显示。
+
+计分板中，⭐为CT，💣为T
+
+### 2.7.0 占位符定义
+
+Sponge的占位符格式由插件自行实现决定。该插件需要实现 ${命名空间:占位符名称} 格式的占位符。其中需要用到的占位符及其定义如下：
+
+- ${cs-sponge:display-name}: 字符串，竞技场地图显示名称，对应竞技场配置的"display-name"
+- ${cs-sponge:arena-player}: 整数，已经加入了该竞技场的玩家数量
+- ${cs-sponge:min-player}: 整数，该竞技场开始游戏所需最小玩家数量
+- ${cs-sponge:max-player}: 整数，该竞技场支持的最多玩家数量
+- ${cs-sponge:server-address}: 字符串，服务器地址，对应主配置文件"server-address"
+- ${cs-sponge:cd_lobby-waiting-time}: 整数，等待游戏开始的倒计时，倒计时所需时间由主配置文件"lobby-waiting-time"决定
+- ${cs-sponge:ct-win}: 整数，CT方获胜场数
+- ${cs-sponge:t-win}: 整数，T方获胜场数
+- ${cs-sponge:cd_prepare-time}: 整数，进入第一或下一回合后准备时间的倒计时，倒计时所需时间由主配置文件"prepare-time"决定
+- ${cs-sponge:ct-live}: 整数，该回合游戏存活的CT方玩家数量
+- ${cs-sponge:t-live}: 整数，该回合游戏存活的T方玩家数量
+- ${cs-sponge:eco}: 整数，该玩家手中可使用的金钱(经济点)的数量
+- ${cs-sponge:player-team}: 字符串（显示⭐或💣），玩家所属队伍
+- ${cs-sponge:cd_round-time}: 整数，该回合所剩时间的倒计时，倒计时所需时间由主配置文件"round-time"决定
+- ${cs-sponge:cd_c4-time}: 整数，距离C4爆炸还剩多长时间，倒计时所需时间由主配置文件"c4-time"决定
+- ${cs-sponge:winner}: 字符串（显示⭐或💣），胜利的队伍是哪一方
+
+#### 2.7.1 竞技场等待大厅（人数不足）
+
+```
+警匪大战
+
+地图: ${cs-sponge:display-name}
+玩家: ${cs-sponge:arena-player}/${cs-sponge:max-player}
+
+需要至少${cs-sponge:min-player}玩家
+
+${cs-sponge:server-address}
+```
+
+#### 2.7.2 竞技场等待大厅（人数足够）
+
+```
+警匪大战
+
+地图: ${cs-sponge:display-name}
+玩家: ${cs-sponge:arena-player}/${cs-sponge:max-player}
+
+游戏在${cs-sponge:cd_lobby-waiting-time}秒后开始
+
+${cs-sponge:server-address}
+```
+
+#### 2.7.3 游戏中（回合内准备期间）
+
+```
+⭐ ${cs-sponge:ct-win} / 💣 ${cs-sponge:t-win}
+
+准备时间: ${cs-sponge:cd_prepare-time}
+
+存活:
+⭐ ${cs-sponge:ct-live}
+💣 ${cs-sponge:t-live}
+
+金钱: ${cs-sponge:eco}
+你是: ${cs-sponge:player-team}
+
+${cs-sponge:server-address}
+```
+
+#### 2.7.4 游戏中（回合内C4安放前）
+
+```
+⭐ ${cs-sponge:ct-win} / 💣 ${cs-sponge:t-win}
+
+回合时间: ${cs-sponge:cd_round-time}
+
+存活:
+⭐ ${cs-sponge:ct-live}
+💣 ${cs-sponge:t-live}
+
+金钱: ${cs-sponge:eco}
+你是: ${cs-sponge:player-team}
+
+${cs-sponge:server-address}
+```
+
+#### 2.7.5 游戏中（回合内C4安放后）
+
+```
+⭐ ${cs-sponge:ct-win} / 💣 ${cs-sponge:t-win}
+
+爆炸时间: ${cs-sponge:cd_c4-time}
+
+存活:
+⭐ ${cs-sponge:ct-live}
+💣 ${cs-sponge:t-live}
+
+金钱: ${cs-sponge:eco}
+你是: ${cs-sponge:player-team}
+
+${cs-sponge:server-address}
+```
+
+#### 2.7.6 回合结算（缓冲期）
+
+```
+⭐ ${cs-sponge:ct-win} / 💣 ${cs-sponge:t-win}
+
+
+
+存活:
+⭐ ${cs-sponge:ct-live}
+💣 ${cs-sponge:t-live}
+
+金钱: ${cs-sponge:eco}
+你是: ${cs-sponge:player-team}
+
+${cs-sponge:server-address}
+```
+
+#### 2.7.7 最终结算
+
+```
+⭐ ${cs-sponge:ct-win} / 💣 ${cs-sponge:t-win}
+
+胜利队伍: ${cs-sponge:winner}
+
+存活:
+⭐ ${cs-sponge:ct-live}
+💣 ${cs-sponge:t-live}
+
+金钱: ${cs-sponge:eco}
+你是: ${cs-sponge:player-team}
+
+${cs-sponge:server-address}
+```
+
+### 2.8 未确认的插件功能和行为（技术预研）
+
+#### 2.8.1 (已确认，忽略项)枪械子弹数重置和背包中备弹数量重置
+
+CS2和CSS有个机制，每到下一个回合，就会重置枪械弹容量内的子弹数和备弹数量。然而MC 1.21.1的NBT数据结构，和期望中的在每次回合开始的时候对玩家枪械的检测以针对性分发子弹的机制使得个人认为不是很好实现这个功能，相比之下CS1.6的子弹另外购买的机制更简单，也能提升游戏的策略性。请确认我该采用CS2/CSS的子弹重置机制好还是采用CS1.6的机制好。
+
+我决定采用CS 1.6的子弹单独由玩家自行购买的机制。
+
+#### 2.8.2 (部分确认，目前决定由MultiWorldPlatform提供支持)多世界实现
+
+CubedStrike 通过 MultiWorldPlatform 提供的 API/命令触发导入/导出，并且当某步骤出现失败则需要尝试获得失败原因。
+
+多世界的实现依赖 MultiWorldPlatform。如果 MultiWorldPlatform 在目标环境上无法满足“导出完整性 / 导入覆盖 / 失败可识别”三项要求，再尝试自实现多世界方案，并且维度命名空间改为"cs-sponge"。
+
+#### 2.8.3 (也许需要边做边看)竞技场配置重载
+
+如果重载整个插件的所有配置文件，竞技场配置的重载过程是否是安全的，会不会影响到正在游戏的竞技场，等其他一系列我可能没注意到的问题。
+
+目前我的计划是，`/cs reload all`作为不安全重载方案，会不顾安全性重载主配置文件，商店配置和所有竞技场配置（尽管会导致损坏）；而`/cs reload`作为相对安全的重载方案，重载主配置和商店配置；`/cs reload arena`则只重载未进行游戏状态的竞技场。

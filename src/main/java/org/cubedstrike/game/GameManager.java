@@ -1,0 +1,1250 @@
+package org.cubedstrike.game;
+
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
+import org.cubedstrike.config.ArenaConfig;
+import org.cubedstrike.config.CubedStrikeConfigStore;
+import org.cubedstrike.config.InventoryType;
+import org.cubedstrike.config.KitItem;
+import org.cubedstrike.config.LocationPoint;
+import org.cubedstrike.config.MainConfig;
+import org.cubedstrike.item.InventoryService;
+import org.cubedstrike.item.ItemFactory;
+import org.cubedstrike.item.ItemMarker;
+import org.cubedstrike.map.ArenaMapService;
+import org.cubedstrike.scoreboard.MatchScoreboard;
+import org.cubedstrike.shop.ShopMenuService;
+import org.spongepowered.api.ResourceKey;
+import org.spongepowered.api.Sponge;
+import org.spongepowered.api.block.BlockTypes;
+import org.spongepowered.api.data.Keys;
+import org.spongepowered.api.entity.Item;
+import org.spongepowered.api.entity.living.player.gamemode.GameModes;
+import org.spongepowered.api.entity.living.player.server.ServerPlayer;
+import org.spongepowered.api.item.ItemTypes;
+import org.spongepowered.api.event.cause.entity.damage.DamageTypes;
+import org.spongepowered.api.event.cause.entity.damage.source.DamageSource;
+import org.spongepowered.api.item.inventory.ItemStack;
+import org.spongepowered.api.item.inventory.ItemStackSnapshot;
+import org.spongepowered.api.scheduler.Task;
+import org.spongepowered.api.util.MinecraftDayTime;
+import org.spongepowered.api.util.Ticks;
+import org.spongepowered.api.world.server.ServerLocation;
+import org.spongepowered.api.world.server.ServerWorld;
+import org.spongepowered.plugin.PluginContainer;
+import org.spongepowered.math.vector.Vector3i;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Random;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
+
+/**
+ * Server-thread owner for matchmaking, rounds, economy and C4 flow.
+ */
+public final class GameManager {
+    private final PluginContainer plugin;
+    private final CubedStrikeConfigStore configs;
+    private final ArenaMapService maps;
+    private final ItemFactory items;
+    private final InventoryService inventories;
+    private final MatchScoreboard scoreboards = new MatchScoreboard();
+    private final ShopMenuService shops;
+    private final Map<String, ArenaRuntime> arenas = new LinkedHashMap<>();
+    private final Map<UUID, String> playerArenas = new HashMap<>();
+    private final Map<UUID, String> setupPlayers = new HashMap<>();
+    private final Set<UUID> teleporting = new HashSet<>();
+
+    public GameManager(final PluginContainer plugin,
+            final CubedStrikeConfigStore configs, final ArenaMapService maps,
+            final ItemFactory items, final InventoryService inventories) {
+        this.plugin = plugin;
+        this.configs = configs;
+        this.maps = maps;
+        this.items = items;
+        this.inventories = inventories;
+        this.shops = new ShopMenuService(plugin, configs, items, inventories);
+        this.reloadRuntimeArenas();
+    }
+
+    public void reloadRuntimeArenas() {
+        for (final ArenaConfig arena : this.configs.arenas().values()) {
+            final ArenaStatus status;
+            if (!arena.map().enabled()) {
+                status = ArenaStatus.DISABLED;
+            } else if (!java.nio.file.Files.isRegularFile(
+                    this.configs.arenaCache(arena.name()))) {
+                status = ArenaStatus.RESTORE_FAILED;
+                this.plugin.logger().error(
+                        "Arena '{}' is enabled but has no cache; it will not accept players",
+                        arena.name());
+            } else {
+                status = ArenaStatus.RESTORING;
+            }
+            final ArenaRuntime existing = this.arenas.get(arena.name());
+            if (existing == null) {
+                this.arenas.put(arena.name(),
+                        new ArenaRuntime(arena, status));
+            } else if (!existing.isPlaying()) {
+                existing.config(arena);
+                if (!arena.map().enabled()) {
+                    existing.status(ArenaStatus.DISABLED);
+                } else if (!java.nio.file.Files.isRegularFile(
+                        this.configs.arenaCache(arena.name()))) {
+                    existing.status(ArenaStatus.RESTORE_FAILED);
+                    this.plugin.logger().error(
+                            "Arena '{}' is enabled but has no cache; "
+                                    + "it will not accept players",
+                            arena.name());
+                } else if (existing.status() != ArenaStatus.AVAILABLE
+                        && existing.status() != ArenaStatus.IN_GAME) {
+                    existing.status(ArenaStatus.RESTORING);
+                }
+            }
+        }
+        this.arenas.keySet().removeIf(name -> !this.configs.arenas().containsKey(name));
+    }
+
+    public void restoreEnabledArenas() {
+        for (final ArenaRuntime arena : this.arenas.values()) {
+            if (arena.status() != ArenaStatus.RESTORING) {
+                continue;
+            }
+            this.maps.restore(arena.name()).whenComplete((ignored, error) ->
+                    this.onServer(() -> {
+                        if (error == null) {
+                            arena.status(ArenaStatus.AVAILABLE);
+                            arena.restrictionReason(null);
+                            this.configureArena(arena);
+                            this.plugin.logger().info(
+                                    "Arena '{}' restored for this server session",
+                                    arena.name());
+                        } else {
+                            arena.status(ArenaStatus.RESTORE_FAILED);
+                            arena.restrictionReason(rootMessage(error));
+                            this.plugin.logger().error(
+                                    "Arena '{}' restore failed: {}",
+                                    arena.name(), rootMessage(error));
+                        }
+                    }));
+        }
+    }
+
+    public void tick() {
+        final Map<UUID, ServerPlayer> online = new HashMap<>();
+        for (final ServerPlayer player : Sponge.server().onlinePlayers()) {
+            online.put(player.uniqueId(), player);
+            this.tickHunger(player);
+        }
+        for (final ArenaRuntime arena : List.copyOf(this.arenas.values())) {
+            switch (arena.phase()) {
+                case LOBBY -> this.tickLobby(arena);
+                case PREPARE -> this.tickPrepare(arena);
+                case LIVE -> this.tickLive(arena);
+                case CHECK -> this.tickCheck(arena);
+                case FINAL -> this.tickFinal(arena);
+            }
+            for (final ServerPlayer player : online.values()) {
+                if (arena.player(player.uniqueId()) != null) {
+                    this.scoreboards.update(player, arena, this.configs.main());
+                }
+            }
+        }
+    }
+
+    public Optional<String> join(final ServerPlayer player, final String arenaName) {
+        final ArenaRuntime arena = this.arenas.get(arenaName);
+        if (arena == null) {
+            return Optional.of("竞技场不存在。");
+        }
+        if (this.playerArenas.containsKey(player.uniqueId())) {
+            return Optional.of("你已在竞技场中。");
+        }
+        if (arena.status() == ArenaStatus.RESTORING) {
+            return Optional.of("竞技场地图正在还原，请稍后。");
+        }
+        if (arena.status() == ArenaStatus.RESTORE_FAILED) {
+            return Optional.of("竞技场地图还原失败。");
+        }
+        if (arena.status() != ArenaStatus.AVAILABLE
+                || arena.phase() != GamePhase.LOBBY) {
+            return Optional.of("该竞技场当前不可加入。");
+        }
+        if (arena.players().size() >= arena.config().rule().maxPlayer()) {
+            return Optional.of("竞技场已满。");
+        }
+        arena.config().validatePlayable();
+        final int money = this.configs.main().economy().startMoney();
+        arena.players().put(player.uniqueId(),
+                new PlayerMatchState(player.uniqueId(), money));
+        this.playerArenas.put(player.uniqueId(), arena.name());
+        this.shops.closeFor(player.uniqueId());
+        this.inventories.clear(player);
+        player.gameMode().set(GameModes.ADVENTURE.get());
+        final LocationPoint lobby = arena.config().place().lobby();
+        this.navigate(player, arena, lobby);
+        if (arena.players().size() >= arena.config().rule().minPlayer()) {
+            if (arena.countdown() <= 0) {
+                arena.countdown(this.configs.main().time().lobbyWaitingTime());
+            }
+        } else {
+            arena.countdown(this.configs.main().time().lobbyWaitingTime());
+        }
+        this.broadcast(arena, player.name() + " 加入了竞技场", NamedTextColor.YELLOW);
+        return Optional.empty();
+    }
+
+    public Optional<String> leave(final ServerPlayer player, final boolean disconnected) {
+        final String arenaName = this.playerArenas.remove(player.uniqueId());
+        if (arenaName == null) {
+            this.setupPlayers.remove(player.uniqueId());
+            this.inventories.clear(player);
+            this.scoreboards.clear(player);
+            return Optional.empty();
+        }
+        final ArenaRuntime arena = this.arenas.get(arenaName);
+        if (arena == null) {
+            return Optional.empty();
+        }
+        final PlayerMatchState state = arena.player(player.uniqueId());
+        if (state != null) {
+            state.connected(false);
+            if (arena.phase() == GamePhase.LIVE || arena.phase() == GamePhase.CHECK) {
+                state.alive(false);
+                if (arena.carrier().filter(player.uniqueId()::equals).isPresent()) {
+                    arena.c4Carrier(null);
+                    this.removeCarrierItems(arena);
+                    this.assignC4(arena);
+                }
+            }
+            if (arena.phase() == GamePhase.LOBBY) {
+                arena.removePlayer(player.uniqueId());
+                if (arena.players().size() < arena.config().rule().minPlayer()) {
+                    arena.countdown(this.configs.main().time().lobbyWaitingTime());
+                }
+            }
+        }
+        if (!this.hasConnectedPlayers(arena)) {
+            this.endEmptyArena(arena);
+        } else {
+            this.evaluateElimination(arena);
+        }
+        this.inventories.clear(player);
+        this.scoreboards.clear(player);
+        this.shops.closeFor(player.uniqueId());
+        player.gameMode().set(GameModes.SURVIVAL.get());
+        player.offer(Keys.DISPLAY_NAME, Component.text(player.name()));
+        if (!disconnected && player.isOnline()) {
+            this.maps.teleportOut(player).exceptionally(error -> {
+                this.plugin.logger().warn("Could not send {} out of arena {}: {}",
+                        player.name(), arena.name(), rootMessage(error));
+                return null;
+            });
+        }
+        return Optional.empty();
+    }
+
+    public void disconnect(final UUID playerId) {
+        final ServerPlayer online = Sponge.server().player(playerId).orElse(null);
+        if (online != null) {
+            this.leave(online, true);
+            return;
+        }
+        final String arenaName = this.playerArenas.remove(playerId);
+        final ArenaRuntime arena = arenaName == null ? null : this.arenas.get(arenaName);
+        if (arena == null) {
+            return;
+        }
+        final PlayerMatchState state = arena.player(playerId);
+        if (state != null) {
+            state.connected(false);
+            state.alive(false);
+            if (arena.phase() == GamePhase.LOBBY) {
+                arena.removePlayer(playerId);
+                if (arena.players().size() < arena.config().rule().minPlayer()) {
+                    arena.countdown(this.configs.main().time().lobbyWaitingTime());
+                }
+            }
+        }
+        if (arena.carrier().filter(playerId::equals).isPresent()) {
+            arena.c4Carrier(null);
+            this.removeCarrierItems(arena);
+            this.assignC4(arena);
+        }
+        if (!this.hasConnectedPlayers(arena)) {
+            this.endEmptyArena(arena);
+        } else {
+            this.evaluateElimination(arena);
+        }
+    }
+
+    public Optional<String> forceStart(final ServerPlayer player) {
+        final String name = this.playerArenas.get(player.uniqueId());
+        final ArenaRuntime arena = name == null ? null : this.arenas.get(name);
+        if (arena == null || arena.phase() != GamePhase.LOBBY) {
+            return Optional.of("你不在等待中的竞技场。");
+        }
+        if (arena.players().size() < arena.config().rule().minPlayer()) {
+            return Optional.of("玩家人数不足。");
+        }
+        arena.status(ArenaStatus.IN_GAME);
+        this.startMatch(arena);
+        return Optional.empty();
+    }
+
+    public Optional<String> openShop(final ServerPlayer player) {
+        final ArenaRuntime arena = this.arenaFor(player).orElse(null);
+        if (arena == null) {
+            return Optional.of("你不在竞技场中。");
+        }
+        return this.shops.open(player, arena, new ShopMenuService.PurchaseGate() {
+            @Override
+            public Optional<String> check(final ServerPlayer target,
+                    final ArenaRuntime targetArena) {
+                return GameManager.this.canShop(target, targetArena);
+            }
+
+            @Override
+            public ArenaRuntime arena(final String name) {
+                return GameManager.this.arenas.get(name);
+            }
+        });
+    }
+
+    public ShopMenuService shopMenus() {
+        return this.shops;
+    }
+
+    public Optional<ArenaRuntime> arenaFor(final ServerPlayer player) {
+        final String name = this.playerArenas.get(player.uniqueId());
+        return Optional.ofNullable(name == null ? null : this.arenas.get(name));
+    }
+
+    public Optional<ArenaRuntime> arena(final String name) {
+        return Optional.ofNullable(this.arenas.get(name));
+    }
+
+    public Map<String, ArenaRuntime> arenas() {
+        return Collections.unmodifiableMap(this.arenas);
+    }
+
+    public boolean isSetup(final ServerPlayer player) {
+        return this.setupPlayers.containsKey(player.uniqueId());
+    }
+
+    public boolean inventoryLocked(final ServerPlayer player) {
+        return this.playerArenas.containsKey(player.uniqueId());
+    }
+
+    public void setupPlayer(final ServerPlayer player, final String arenaName) {
+        this.setupPlayers.put(player.uniqueId(), arenaName);
+    }
+
+    public Optional<String> setupArenaFor(final ServerPlayer player) {
+        return Optional.ofNullable(this.setupPlayers.get(player.uniqueId()));
+    }
+
+    public void leaveSetup(final ServerPlayer player) {
+        this.setupPlayers.remove(player.uniqueId());
+    }
+
+    public boolean handleMove(final ServerPlayer player) {
+        final ArenaRuntime arena = this.arenaFor(player).orElse(null);
+        return arena != null && arena.phase() == GamePhase.PREPARE
+                && !this.teleporting.contains(player.uniqueId());
+    }
+
+    public Optional<String> canShop(final ServerPlayer player,
+            final ArenaRuntime arena) {
+        final PlayerMatchState state = arena.player(player.uniqueId());
+        if (state == null) {
+            return Optional.of("你不属于该竞技场。");
+        }
+        if (arena.phase() != GamePhase.PREPARE && arena.phase() != GamePhase.LIVE) {
+            return Optional.of("购买时间已过！");
+        }
+        if (arena.shoppingRemaining() <= 0) {
+            return Optional.of("购买时间已过！");
+        }
+        if (!this.inTeamSpawnZone(arena, state.team(), player)) {
+            return Optional.of("你必须处于己方购买区。");
+        }
+        if (!state.alive()) {
+            return Optional.of("阵亡玩家不能购买。");
+        }
+        return Optional.empty();
+    }
+
+    public boolean damageAllowed(final ServerPlayer victim,
+            final ServerPlayer attacker) {
+        final ArenaRuntime arena = this.arenaFor(victim).orElse(null);
+        if (arena == null) {
+            return true;
+        }
+        final PlayerMatchState victimState = arena.player(victim.uniqueId());
+        if (victimState == null || !victimState.alive()) {
+            return false;
+        }
+        final boolean c4Explosion = arena.lastResult() != null
+                && arena.lastResult().reason() == RoundEndReason.C4_EXPLODED;
+        if (arena.phase() == GamePhase.LOBBY
+                || arena.phase() == GamePhase.PREPARE
+                || (arena.phase() == GamePhase.FINAL && !c4Explosion)) {
+            return false;
+        }
+        if (attacker == null) {
+            return true;
+        }
+        if (arena != this.arenaFor(attacker).orElse(null)
+                || !attacker.uniqueId().equals(victim.uniqueId())) {
+            return false;
+        }
+        final PlayerMatchState attackerState = arena.player(attacker.uniqueId());
+        return attackerState != null && victimState != null
+                && attackerState.alive() && victimState.alive()
+                && (this.configs.main().game().friendlyFire()
+                || attackerState.team() != victimState.team());
+    }
+
+    public void recordDamage(final ServerPlayer victim, final DamageSource source) {
+        final ArenaRuntime arena = this.arenaFor(victim).orElse(null);
+        if (arena == null) {
+            return;
+        }
+        final PlayerMatchState state = arena.player(victim.uniqueId());
+        if (state == null) {
+            return;
+        }
+        final ServerPlayer attacker = source.source()
+                .filter(ServerPlayer.class::isInstance)
+                .map(ServerPlayer.class::cast)
+                .orElseGet(() -> source.indirectSource()
+                        .filter(ServerPlayer.class::isInstance)
+                        .map(ServerPlayer.class::cast)
+                        .orElse(null));
+        state.lastDamager(attacker == null ? null : attacker.uniqueId());
+    }
+
+    public void handleDeath(final ServerPlayer victim, final DamageSource source) {
+        final ArenaRuntime arena = this.arenaFor(victim).orElse(null);
+        if (arena == null) {
+            return;
+        }
+        final PlayerMatchState state = arena.player(victim.uniqueId());
+        if (state == null || !state.alive()) {
+            return;
+        }
+        this.inventories.removeShopItems(victim);
+        state.alive(false);
+        final ServerPlayer killer = this.killerFor(victim, state, source);
+        if (arena.phase() == GamePhase.LIVE && killer != null
+                && !killer.uniqueId().equals(victim.uniqueId())) {
+            final PlayerMatchState killerState = arena.player(killer.uniqueId());
+            if (killerState != null && killerState.team() != state.team()) {
+                this.addMoney(killer, arena,
+                        this.configs.main().economy().killReward());
+                this.broadcast(arena, killer.name() + " 击杀了 " + victim.name(),
+                        killerState.team().color());
+            }
+        } else {
+            this.broadcast(arena, victim.name() + " 阵亡",
+                    NamedTextColor.GRAY);
+        }
+        this.onServer(() -> victim.gameMode().set(GameModes.SPECTATOR.get()));
+        this.evaluateElimination(arena);
+    }
+
+    public boolean interactItem(final ServerPlayer player, final ItemStack stack) {
+        final ArenaRuntime arena = this.arenaFor(player).orElse(null);
+        if (arena == null) {
+            return false;
+        }
+        final Optional<ItemMarker> marker = this.items.marker(stack);
+        if (arena.phase() == GamePhase.LOBBY) {
+            return true;
+        }
+        if (marker.isEmpty()) {
+            return arena.phase() == GamePhase.PREPARE;
+        }
+        if (marker.get() == ItemMarker.SHOP) {
+            this.openShop(player).ifPresent(message ->
+                    player.sendMessage(Component.text(message, NamedTextColor.RED)));
+            return true;
+        }
+        if (marker.get() == ItemMarker.C4) {
+            // Let a golden apple finish its normal use duration in a live
+            // round; the Finish listener handles the plant and suppresses the
+            // golden-apple healing effect.
+            return arena.phase() != GamePhase.LIVE;
+        }
+        return arena.phase() == GamePhase.PREPARE;
+    }
+
+    /**
+     * Completes a C4 interaction after the item-use duration has elapsed.
+     *
+     * @return whether the vanilla item effect must be suppressed
+     */
+    public boolean finishItemUse(final ServerPlayer player, final ItemStack stack) {
+        if (this.items.marker(stack).filter(marker -> marker == ItemMarker.C4).isEmpty()) {
+            return false;
+        }
+        this.tryPlant(player);
+        return true;
+    }
+
+    public Optional<InventoryType> inventoryType(final ItemStack stack) {
+        final Optional<ItemMarker> marker = this.items.marker(stack);
+        if (marker.isPresent()) {
+            return marker.get().inventoryType();
+        }
+        for (final KitItem kit : this.configs.main().tKit()) {
+            if (this.sameItem(stack, kit.gotItem())) {
+                return Optional.of(kit.inventoryType());
+            }
+        }
+        for (final KitItem kit : this.configs.main().ctKit()) {
+            if (this.sameItem(stack, kit.gotItem())) {
+                return Optional.of(kit.inventoryType());
+            }
+        }
+        for (final org.cubedstrike.config.ShopDefinition shop :
+                this.configs.shops().values()) {
+            for (final org.cubedstrike.config.ShopEntry item : shop.items()) {
+                if (this.sameItem(stack, item.gotItem())) {
+                    return Optional.of(item.inventoryType());
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    public InventoryService.PickupResult pickup(final ServerPlayer player,
+            final ItemStack stack) {
+        final ArenaRuntime arena = this.arenaFor(player).orElse(null);
+        if (arena == null || arena.phase() == GamePhase.LOBBY) {
+            return new InventoryService.PickupResult(0, stack.quantity());
+        }
+        final PlayerMatchState state = arena.player(player.uniqueId());
+        if (state == null) {
+            return new InventoryService.PickupResult(0, stack.quantity());
+        }
+        final Optional<ItemMarker> marker = this.items.marker(stack);
+        if (marker.filter(value -> value == ItemMarker.SHOP).isPresent()) {
+            return new InventoryService.PickupResult(0, stack.quantity());
+        }
+        if (marker.filter(value -> value == ItemMarker.C4).isPresent()
+                && state.team() != GameTeam.T) {
+            return new InventoryService.PickupResult(0, stack.quantity());
+        }
+        if (marker.filter(value -> value == ItemMarker.DEFUSER).isPresent()
+                && state.team() != GameTeam.CT) {
+            return new InventoryService.PickupResult(0, stack.quantity());
+        }
+        final InventoryType type = marker.map(value -> InventoryType.SPECIAL)
+                .orElseGet(() -> this.inventoryType(stack).orElse(null));
+        if (type == null) {
+            return new InventoryService.PickupResult(0, stack.quantity());
+        }
+        final InventoryService.PickupResult result =
+                this.inventories.pickup(player, stack, type);
+        if (result.placed() > 0 && marker.filter(value -> value == ItemMarker.C4)
+                .isPresent()) {
+            arena.c4Carrier(player.uniqueId());
+        }
+        return result;
+    }
+
+    public boolean allowDrop(final ServerPlayer player, final ItemStack stack) {
+        final ArenaRuntime arena = this.arenaFor(player).orElse(null);
+        if (arena == null) {
+            return true;
+        }
+        if (arena.phase() == GamePhase.LOBBY) {
+            return false;
+        }
+        if (this.items.marker(stack).filter(value -> value == ItemMarker.SHOP)
+                .isPresent()) {
+            return false;
+        }
+        if (this.items.marker(stack).filter(value -> value == ItemMarker.C4)
+                .isPresent()) {
+            arena.c4Carrier(null);
+        }
+        return true;
+    }
+
+    public void tickHunger(final ServerPlayer player) {
+        final ArenaRuntime arena = this.arenaFor(player).orElse(null);
+        if (arena != null && !arena.config().rule().naturalHunger()) {
+            player.foodLevel().set(player.maxFoodLevel().get());
+        }
+    }
+
+    public void defuse(final ServerPlayer player) {
+        final ArenaRuntime arena = this.arenaFor(player).orElse(null);
+        if (arena == null || arena.c4() == null || arena.phase() != GamePhase.LIVE) {
+            return;
+        }
+        final PlayerMatchState state = arena.player(player.uniqueId());
+        if (state == null || state.team() != GameTeam.CT || !state.alive()) {
+            return;
+        }
+        this.clearC4Block(arena);
+        this.addMoney(player, arena,
+                this.configs.main().economy().plantDefuseBonus());
+        this.broadcast(arena, player.name() + " 拆除了 C4！", NamedTextColor.BLUE);
+        this.endRound(arena, GameTeam.CT, RoundEndReason.C4_DEFUSED);
+    }
+
+    public boolean blockIsC4(final ServerPlayer player,
+            final ServerLocation location) {
+        final ArenaRuntime arena = this.arenaFor(player).orElse(null);
+        return arena != null && arena.c4() != null
+                && arena.c4().blockPosition().equals(location.blockPosition());
+    }
+
+    public boolean chatAllowed(final ServerPlayer player) {
+        final ArenaRuntime arena = this.arenaFor(player).orElse(null);
+        return arena == null || arena.phase() == GamePhase.LOBBY
+                || Optional.ofNullable(arena.player(player.uniqueId()))
+                        .map(PlayerMatchState::alive).orElse(false);
+    }
+
+    public boolean sameTeamChat(final ServerPlayer sender,
+            final ServerPlayer receiver) {
+        final ArenaRuntime arena = this.arenaFor(sender).orElse(null);
+        if (arena == null || arena != this.arenaFor(receiver).orElse(null)) {
+            return false;
+        }
+        if (arena.phase() == GamePhase.LOBBY) {
+            return true;
+        }
+        final PlayerMatchState senderState = arena.player(sender.uniqueId());
+        final PlayerMatchState receiverState = arena.player(receiver.uniqueId());
+        return senderState != null && receiverState != null
+                && senderState.alive() && receiverState.alive()
+                && senderState.team() == receiverState.team();
+    }
+
+    public void shout(final ServerPlayer player, final String message) {
+        final ArenaRuntime arena = this.arenaFor(player).orElse(null);
+        if (arena == null || !this.chatAllowed(player)) {
+            return;
+        }
+        final PlayerMatchState state = arena.player(player.uniqueId());
+        final Component text = (state == null
+                ? Component.text(player.name())
+                : Component.text(player.name(), state.team().color()))
+                .append(Component.text(" [全体] " + message, NamedTextColor.WHITE));
+        this.broadcastComponent(arena, text);
+    }
+
+    private void tickLobby(final ArenaRuntime arena) {
+        final int online = (int) arena.players().keySet().stream()
+                .filter(id -> Sponge.server().player(id).isPresent())
+                .count();
+        if (online < arena.config().rule().minPlayer()) {
+            arena.countdown(this.configs.main().time().lobbyWaitingTime());
+            return;
+        }
+        if (arena.countdown() <= 0) {
+            this.startMatch(arena);
+            return;
+        }
+        arena.countdown(arena.countdown() - 1);
+        if (arena.countdown() == 0) {
+            this.startMatch(arena);
+        }
+    }
+
+    private void tickPrepare(final ArenaRuntime arena) {
+        if (arena.shoppingRemaining() > 0) {
+            arena.shoppingRemaining(arena.shoppingRemaining() - 1);
+        }
+        arena.countdown(arena.countdown() - 1);
+        this.refreshC4Appearance(arena);
+        if (arena.countdown() <= 0) {
+            arena.phase(GamePhase.LIVE);
+            arena.countdown(this.configs.main().time().roundTime());
+            this.broadcast(arena, "回合开始！", NamedTextColor.GREEN);
+        }
+    }
+
+    private void tickLive(final ArenaRuntime arena) {
+        if (arena.shoppingRemaining() > 0) {
+            arena.shoppingRemaining(arena.shoppingRemaining() - 1);
+        }
+        this.refreshC4Appearance(arena);
+        this.evaluateElimination(arena);
+        if (arena.phase() != GamePhase.LIVE) {
+            return;
+        }
+        arena.countdown(arena.countdown() - 1);
+        if (arena.countdown() > 0) {
+            return;
+        }
+        if (arena.c4() != null) {
+            final Vector3i position = arena.c4().blockPosition();
+            this.endRound(arena, GameTeam.T, RoundEndReason.C4_EXPLODED);
+            this.explodeC4(arena, position);
+        } else {
+            this.endRound(arena, GameTeam.CT, RoundEndReason.TIME_EXPIRED);
+        }
+    }
+
+    private void tickCheck(final ArenaRuntime arena) {
+        arena.countdown(arena.countdown() - 1);
+        if (arena.countdown() <= 0) {
+            this.startNextRound(arena);
+        }
+    }
+
+    private void tickFinal(final ArenaRuntime arena) {
+        arena.countdown(arena.countdown() - 1);
+        if (arena.countdown() > 0) {
+            return;
+        }
+        for (final UUID id : List.copyOf(arena.players().keySet())) {
+            Sponge.server().player(id).ifPresent(player -> {
+                this.inventories.clear(player);
+                this.scoreboards.clear(player);
+                player.gameMode().set(GameModes.SURVIVAL.get());
+                this.playerArenas.remove(id);
+                this.maps.teleportOut(player);
+            });
+        }
+        arena.players().clear();
+        arena.phase(GamePhase.LOBBY);
+        arena.status(ArenaStatus.RESTORING);
+        this.maps.restore(arena.name()).whenComplete((ignored, error) ->
+                this.onServer(() -> {
+                    if (error == null) {
+                        arena.status(arena.config().map().enabled()
+                                ? ArenaStatus.AVAILABLE : ArenaStatus.DISABLED);
+                        arena.restrictionReason(null);
+                        this.configureArena(arena);
+                    } else {
+                        arena.status(ArenaStatus.RESTORE_FAILED);
+                        arena.restrictionReason(rootMessage(error));
+                        this.plugin.logger().error("Arena '{}' post-match restore failed: {}",
+                                arena.name(), rootMessage(error));
+                    }
+                }));
+    }
+
+    private void startMatch(final ArenaRuntime arena) {
+        arena.config().validatePlayable();
+        arena.resetMatchScores();
+        arena.players().entrySet().removeIf(entry ->
+                Sponge.server().player(entry.getKey()).isEmpty());
+        final List<UUID> ids = new ArrayList<>(arena.players().keySet());
+        Collections.shuffle(ids, ThreadLocalRandom.current());
+        final GameTeam first = ThreadLocalRandom.current().nextBoolean()
+                ? GameTeam.CT : GameTeam.T;
+        for (int index = 0; index < ids.size(); index++) {
+            final PlayerMatchState state = arena.player(ids.get(index));
+            state.team(index % 2 == 0 ? first : first.opposite());
+            state.money(this.configs.main().economy().startMoney());
+            state.alive(true);
+            state.connected(true);
+            state.lastDamager(null);
+        }
+        arena.roundNumber(1);
+        arena.status(ArenaStatus.IN_GAME);
+        this.beginRound(arena, true);
+    }
+
+    private void beginRound(final ArenaRuntime arena, final boolean resetAll) {
+        arena.phase(GamePhase.PREPARE);
+        arena.countdown(this.configs.main().time().prepareTime());
+        arena.shoppingRemaining(this.configs.main().time().shoppingTime());
+        arena.c4(null);
+        arena.c4Carrier(null);
+        arena.lastResult(null);
+        this.removeCarrierItems(arena);
+        this.clearDroppedItems(arena);
+        for (final PlayerMatchState state : arena.players().values()) {
+            Sponge.server().player(state.playerId()).ifPresent(player -> {
+                final boolean respawning = !state.alive();
+                if (resetAll || respawning) {
+                    this.inventories.clear(player);
+                }
+                state.alive(true);
+                state.lastDamager(null);
+                player.gameMode().set(GameModes.SURVIVAL.get());
+                player.health().set(player.maxHealth().get());
+                player.foodLevel().set(20);
+                player.offer(Keys.POTION_EFFECTS, List.of());
+                player.offer(Keys.DISPLAY_NAME, Component.text(player.name(),
+                        state.team() == null ? NamedTextColor.WHITE : state.team().color()));
+                this.inventories.giveShopItemIfMissing(player,
+                        this.configs.main().game().shopItem());
+                final List<KitItem> kit = state.team() == GameTeam.CT
+                        ? this.configs.main().ctKit() : this.configs.main().tKit();
+                if (resetAll || respawning) {
+                    this.inventories.giveKit(player, kit);
+                }
+                this.navigate(player, arena, this.spawnFor(arena, state));
+            });
+        }
+        this.assignC4(arena);
+        this.broadcast(arena, "第 " + arena.roundNumber() + " 回合：准备阶段",
+                NamedTextColor.AQUA);
+    }
+
+    private void startNextRound(final ArenaRuntime arena) {
+        if (arena.finalWinner() != null) {
+            return;
+        }
+        final int winRounds = arena.config().rule().winRounds();
+        if (!arena.overtime() && arena.config().rule().overtimeEnable()
+                && arena.ctWins() == winRounds - 1
+                && arena.tWins() == winRounds - 1) {
+            arena.overtime(true);
+            arena.roundNumber(arena.roundNumber() + 1);
+            arena.resetLossStreaks();
+            if (arena.config().rule().halftimeSwitch()) {
+                this.swapSides(arena);
+            }
+            for (final PlayerMatchState state : arena.players().values()) {
+                state.money(arena.config().rule().overtimeStartMoney());
+            }
+            this.beginRound(arena, true);
+            this.broadcast(arena, "进入加时赛！", NamedTextColor.GOLD);
+            return;
+        }
+        if (!arena.halftimeDone() && arena.config().rule().halftimeSwitch()
+                && arena.roundNumber() == winRounds - 1) {
+            this.swapSides(arena);
+            arena.halftimeDone(true);
+            arena.resetLossStreaks();
+            for (final PlayerMatchState state : arena.players().values()) {
+                state.money(this.configs.main().economy().startMoney());
+            }
+            arena.roundNumber(arena.roundNumber() + 1);
+            this.beginRound(arena, true);
+            this.broadcast(arena, "半场交换阵营！", NamedTextColor.GOLD);
+            return;
+        }
+        arena.roundNumber(arena.roundNumber() + 1);
+        this.beginRound(arena, false);
+    }
+
+    private void endRound(final ArenaRuntime arena, final GameTeam winner,
+            final RoundEndReason reason) {
+        if (arena.phase() != GamePhase.LIVE) {
+            return;
+        }
+        arena.phase(GamePhase.CHECK);
+        arena.lastResult(RoundResult.win(winner, reason));
+        arena.score(winner);
+        if (arena.overtime()) {
+            arena.overtimeRoundPlayed();
+        }
+        final GameTeam loser = winner.opposite();
+        arena.recordLoss(loser);
+        final int winReward = reason == RoundEndReason.C4_EXPLODED
+                || reason == RoundEndReason.C4_DEFUSED
+                ? this.configs.main().economy().winRewardC4()
+                : this.configs.main().economy().winRewardDefault();
+        for (final PlayerMatchState state : arena.players().values()) {
+            Sponge.server().player(state.playerId()).ifPresent(player -> {
+                if (state.team() == winner) {
+                    this.addMoney(player, arena, winReward);
+                } else if (!(reason == RoundEndReason.TIME_EXPIRED
+                        && state.team() == GameTeam.T && state.alive()
+                        && this.configs.main().economy()
+                                .tTimeoutSurviveNoMoney())) {
+                    this.addMoney(player, arena,
+                            this.configs.main().economy()
+                                    .loseBonus(arena.lossStreak(state.team())));
+                }
+            });
+        }
+        this.clearC4Block(arena);
+        this.broadcastComponent(arena, winner.label()
+                .append(Component.text(" 赢得本回合", NamedTextColor.GREEN)));
+        final GameTeam matchWinner = this.matchWinner(arena);
+        if (matchWinner != null) {
+            arena.finalWinner(matchWinner);
+            arena.phase(GamePhase.FINAL);
+            arena.countdown(this.configs.main().time().endWaitingTime());
+            this.broadcastComponent(arena, Component.text("最终胜利：",
+                    NamedTextColor.GOLD).append(matchWinner.label()));
+            for (final PlayerMatchState state : arena.players().values()) {
+                Sponge.server().player(state.playerId())
+                        .ifPresent(this.inventories::clear);
+            }
+        } else {
+            arena.countdown(this.configs.main().time().checkTime());
+        }
+    }
+
+    private GameTeam matchWinner(final ArenaRuntime arena) {
+        final int target = arena.config().rule().winRounds();
+        if (!arena.overtime()) {
+            if (arena.ctWins() >= target) {
+                return GameTeam.CT;
+            }
+            if (arena.tWins() >= target) {
+                return GameTeam.T;
+            }
+            return null;
+        }
+        final int overtimeTarget = arena.config().rule().overtimeWinRounds();
+        if (arena.overtimeCtWins() >= overtimeTarget
+                && arena.overtimeCtWins() - arena.overtimeTWins() >= 1) {
+            return GameTeam.CT;
+        }
+        if (arena.overtimeTWins() >= overtimeTarget
+                && arena.overtimeTWins() - arena.overtimeCtWins() >= 1) {
+            return GameTeam.T;
+        }
+        if (arena.overtimeRoundsPlayed() >= overtimeTarget * 2 - 1) {
+            return arena.ctWins() > arena.tWins() ? GameTeam.CT : GameTeam.T;
+        }
+        return null;
+    }
+
+    private void evaluateElimination(final ArenaRuntime arena) {
+        if (arena.phase() != GamePhase.LIVE) {
+            return;
+        }
+        final int ctAlive = arena.aliveCount(GameTeam.CT);
+        final int tAlive = arena.aliveCount(GameTeam.T);
+        if (ctAlive == 0) {
+            this.endRound(arena, GameTeam.T, arena.c4() == null
+                    ? RoundEndReason.ELIMINATION
+                    : RoundEndReason.CT_ELIMINATED_AFTER_PLANT);
+        } else if (tAlive == 0 && arena.c4() == null) {
+            this.endRound(arena, GameTeam.CT, RoundEndReason.ELIMINATION);
+        }
+    }
+
+    private void tryPlant(final ServerPlayer player) {
+        final ArenaRuntime arena = this.arenaFor(player).orElse(null);
+        if (arena == null || arena.phase() != GamePhase.LIVE) {
+            return;
+        }
+        final PlayerMatchState state = arena.player(player.uniqueId());
+        if (state == null || state.team() != GameTeam.T || !state.alive()
+                || !this.inPlantZone(arena, player)
+                || !this.inventories.peek(player,
+                        InventoryType.SPECIAL.defaultSlot()).type()
+                        .equals(ItemTypes.GOLDEN_APPLE.get())
+                || this.inventories.findCarrierSlot(player).isEmpty()) {
+            return;
+        }
+        final Vector3i position = player.blockPosition();
+        final ServerWorld world = player.world();
+        final org.spongepowered.api.block.BlockType type = world.block(position).type();
+        if (type != BlockTypes.AIR.get() && type != BlockTypes.STRUCTURE_VOID.get()
+                && type != BlockTypes.CAVE_AIR.get()) {
+            player.sendMessage(Component.text("此处无法安放 C4。", NamedTextColor.RED));
+            return;
+        }
+        this.inventories.removeC4(player);
+        world.setBlock(position, BlockTypes.OBSIDIAN.get().defaultState());
+        arena.c4(new C4State(position, player.uniqueId()));
+        arena.countdown(this.configs.main().time().c4Time());
+        this.addMoney(player, arena,
+                this.configs.main().economy().plantDefuseBonus());
+        this.broadcast(arena, player.name() + " 安放了 C4！", NamedTextColor.RED);
+    }
+
+    private void explodeC4(final ArenaRuntime arena, final Vector3i position) {
+        final Optional<ServerWorld> world = this.arenaWorld(arena);
+        if (world.isEmpty()) {
+            return;
+        }
+        final ServerLocation center = ServerLocation.of(world.get(), position);
+        final MainConfig main = this.configs.main();
+        for (final PlayerMatchState state : arena.players().values()) {
+            Sponge.server().player(state.playerId()).ifPresent(player -> {
+                if (!state.alive()) {
+                    return;
+                }
+                final double distance = Math.sqrt(
+                        player.position().distanceSquared(center.position()));
+                if (distance > main.game().c4DamageFalloffRange()) {
+                    return;
+                }
+                final double damage = distance <= main.game().c4ExplodeRange()
+                        ? 1000.0
+                        : 1000.0 * (1.0 - (distance - main.game().c4ExplodeRange())
+                        / (main.game().c4DamageFalloffRange()
+                        - main.game().c4ExplodeRange()));
+                final DamageSource source = DamageSource.builder()
+                        .type(DamageTypes.EXPLOSION)
+                        .block(center)
+                        .build();
+                player.damage(Math.max(1.0, damage), source);
+            });
+        }
+    }
+
+    private void clearC4Block(final ArenaRuntime arena) {
+        if (arena.c4() == null) {
+            return;
+        }
+        final Vector3i position = arena.c4().blockPosition();
+        arena.c4(null);
+        this.arenaWorld(arena).ifPresent(world -> world.setBlock(
+                position, BlockTypes.AIR.get().defaultState()));
+    }
+
+    private void clearDroppedItems(final ArenaRuntime arena) {
+        this.arenaWorld(arena).ifPresent(world -> world.entities().stream()
+                .filter(Item.class::isInstance)
+                .toList()
+                .forEach(entity -> entity.remove()));
+    }
+
+    private void assignC4(final ArenaRuntime arena) {
+        if (arena.phase() != GamePhase.PREPARE && arena.phase() != GamePhase.LIVE) {
+            return;
+        }
+        this.removeCarrierItems(arena);
+        final List<UUID> candidates = arena.players().values().stream()
+                .filter(state -> state.team() == GameTeam.T && state.alive()
+                        && state.connected())
+                .map(PlayerMatchState::playerId)
+                .toList();
+        if (candidates.isEmpty()) {
+            return;
+        }
+        final UUID carrier = candidates.get(ThreadLocalRandom.current()
+                .nextInt(candidates.size()));
+        Sponge.server().player(carrier).ifPresent(player -> {
+            if (this.inventories.giveC4(player,
+                    this.inPlantZone(arena, player))) {
+                arena.c4Carrier(carrier);
+            }
+        });
+    }
+
+    private void refreshC4Appearance(final ArenaRuntime arena) {
+        for (final PlayerMatchState state : arena.players().values()) {
+            if (state.team() != GameTeam.T) {
+                continue;
+            }
+            Sponge.server().player(state.playerId()).ifPresent(player -> {
+                if (this.inventories.findCarrierSlot(player).isPresent()) {
+                    this.inventories.updateC4(player,
+                            this.inPlantZone(arena, player));
+                    arena.c4Carrier(player.uniqueId());
+                }
+            });
+        }
+    }
+
+    private void removeCarrierItems(final ArenaRuntime arena) {
+        for (final PlayerMatchState state : arena.teamPlayers(GameTeam.T)) {
+            Sponge.server().player(state.playerId())
+                    .ifPresent(this.inventories::removeC4);
+        }
+    }
+
+    private boolean inPlantZone(final ArenaRuntime arena,
+            final ServerPlayer player) {
+        final LocationPoint point = new LocationPoint(player.position().x(),
+                player.position().y(), player.position().z());
+        final double rangeSquared = this.configs.main().game().c4PlantRange()
+                * this.configs.main().game().c4PlantRange();
+        return arena.config().place().c4Plants().stream()
+                .anyMatch(value -> point.horizontalDistanceSquared(value) <= rangeSquared);
+    }
+
+    private boolean inTeamSpawnZone(final ArenaRuntime arena, final GameTeam team,
+            final ServerPlayer player) {
+        final LocationPoint point = new LocationPoint(player.position().x(),
+                player.position().y(), player.position().z());
+        final double rangeSquared = this.configs.main().game().shoppingRange()
+                * this.configs.main().game().shoppingRange();
+        final List<LocationPoint> spawns = team == GameTeam.CT
+                ? arena.config().place().ctSpawns()
+                : arena.config().place().tSpawns();
+        return spawns.stream().anyMatch(spawn ->
+                point.horizontalDistanceSquared(spawn) <= rangeSquared);
+    }
+
+    private LocationPoint spawnFor(final ArenaRuntime arena,
+            final PlayerMatchState state) {
+        final List<LocationPoint> spawns = state.team() == GameTeam.CT
+                ? arena.config().place().ctSpawns()
+                : arena.config().place().tSpawns();
+        final List<PlayerMatchState> team = arena.teamPlayers(state.team());
+        return spawns.get(Math.max(0, team.indexOf(state)) % spawns.size());
+    }
+
+    private void navigate(final ServerPlayer player, final ArenaRuntime arena,
+            final LocationPoint point) {
+        this.teleporting.add(player.uniqueId());
+        this.maps.teleport(player, arena.config(), point).whenComplete((ignored, error) -> {
+            this.teleporting.remove(player.uniqueId());
+            if (error == null) {
+                return;
+            }
+            this.plugin.logger().error("Could not teleport {} in arena {}: {}",
+                    player.name(), arena.name(), rootMessage(error));
+        });
+    }
+
+    private void addMoney(final ServerPlayer player, final ArenaRuntime arena,
+            final int amount) {
+        final PlayerMatchState state = arena.player(player.uniqueId());
+        if (state != null) {
+            state.addMoney(amount, this.configs.main().economy().maxMoney());
+        }
+    }
+
+    private void swapSides(final ArenaRuntime arena) {
+        for (final PlayerMatchState state : arena.players().values()) {
+            state.team(state.team().opposite());
+            state.alive(true);
+            Sponge.server().player(state.playerId()).ifPresent(player -> {
+                player.offer(Keys.DISPLAY_NAME,
+                        Component.text(player.name(), state.team().color()));
+                this.inventories.clear(player);
+                final List<KitItem> kit = state.team() == GameTeam.CT
+                        ? this.configs.main().ctKit() : this.configs.main().tKit();
+                this.inventories.giveKit(player, kit);
+                this.inventories.giveShopItem(player,
+                        this.configs.main().game().shopItem());
+            });
+        }
+    }
+
+    private void endEmptyArena(final ArenaRuntime arena) {
+        if (arena.phase() == GamePhase.LOBBY) {
+            arena.players().clear();
+            arena.status(arena.config().map().enabled()
+                    ? ArenaStatus.AVAILABLE : ArenaStatus.DISABLED);
+            return;
+        }
+        arena.phase(GamePhase.LOBBY);
+        arena.status(ArenaStatus.RESTORING);
+        this.clearC4Block(arena);
+        this.clearDroppedItems(arena);
+        this.maps.restore(arena.name()).whenComplete((ignored, error) ->
+                this.onServer(() -> {
+                    if (error == null) {
+                        arena.status(arena.config().map().enabled()
+                                ? ArenaStatus.AVAILABLE : ArenaStatus.DISABLED);
+                        arena.restrictionReason(null);
+                        arena.players().clear();
+                    } else {
+                        arena.status(ArenaStatus.RESTORE_FAILED);
+                        arena.restrictionReason(rootMessage(error));
+                        this.plugin.logger().error(
+                                "Arena '{}' empty-match restore failed: {}",
+                                arena.name(), rootMessage(error));
+                    }
+                }));
+    }
+
+    private boolean hasConnectedPlayers(final ArenaRuntime arena) {
+        return arena.players().values().stream()
+                .anyMatch(PlayerMatchState::connected);
+    }
+
+    private ServerPlayer killerFor(final ServerPlayer victim,
+            final PlayerMatchState victimState, final DamageSource source) {
+        if (source != null) {
+            final ServerPlayer direct = source.source()
+                    .filter(ServerPlayer.class::isInstance)
+                    .map(ServerPlayer.class::cast)
+                    .orElse(null);
+            if (direct != null) {
+                return direct.uniqueId().equals(victim.uniqueId()) ? null : direct;
+            }
+            final ServerPlayer indirect = source.indirectSource()
+                    .filter(ServerPlayer.class::isInstance)
+                    .map(ServerPlayer.class::cast)
+                    .orElse(null);
+            if (indirect != null) {
+                return indirect.uniqueId().equals(victim.uniqueId()) ? null : indirect;
+            }
+            return null;
+        }
+        final UUID last = victimState.lastDamager();
+        return last == null || last.equals(victim.uniqueId())
+                ? null : Sponge.server().player(last).orElse(null);
+    }
+
+    private void configureArena(final ArenaRuntime arena) {
+        final ArenaConfig config = arena.config();
+        org.multiworldplatform.MultiWorldPlatform.apiIfReady().ifPresent(api -> {
+            api.setGameRule(arena.name(), "naturalRegeneration",
+                    Boolean.toString(config.rule().naturalRegeneration()));
+            api.setGameRule(arena.name(), "doDaylightCycle",
+                    Boolean.toString(config.rule().doDaylightCycle()));
+            api.setGameRule(arena.name(), "doMobSpawning", "false");
+        });
+        this.arenaWorld(arena).ifPresent(world -> world.properties().setDayTime(
+                MinecraftDayTime.of(Sponge.server(), Ticks.of(config.rule().mcTime()))));
+    }
+
+    private Optional<ServerWorld> arenaWorld(final ArenaRuntime arena) {
+        return org.multiworldplatform.MultiWorldPlatform.apiIfReady()
+                .flatMap(api -> Sponge.server().worldManager().world(api.keyForName(
+                        arena.name())));
+    }
+
+    /**
+     * Reapplies the current arena configuration after its world snapshot has
+     * been restored.
+     */
+    public void configureArena(final String arenaName) {
+        final ArenaRuntime arena = this.arenas.get(arenaName);
+        if (arena != null) {
+            this.configureArena(arena);
+        }
+    }
+
+    private boolean sameItem(final ItemStack stack, final String itemId) {
+        return this.items.itemType(itemId)
+                .map(type -> stack.type().equals(type))
+                .orElse(false);
+    }
+
+    private void broadcast(final ArenaRuntime arena, final String message,
+            final NamedTextColor color) {
+        for (final PlayerMatchState state : arena.players().values()) {
+            Sponge.server().player(state.playerId()).ifPresent(player ->
+                    player.sendMessage(Component.text(message, color)));
+        }
+    }
+
+    private void broadcastComponent(final ArenaRuntime arena,
+            final Component component) {
+        for (final PlayerMatchState state : arena.players().values()) {
+            Sponge.server().player(state.playerId())
+                    .ifPresent(player -> player.sendMessage(component));
+        }
+    }
+
+    private void onServer(final Runnable action) {
+        Sponge.server().scheduler().submit(Task.builder()
+                .plugin(this.plugin)
+                .execute(action)
+                .build());
+    }
+
+    private static String rootMessage(final Throwable error) {
+        Throwable cause = error;
+        while (cause.getCause() != null && cause.getCause() != cause) {
+            cause = cause.getCause();
+        }
+        return cause.getMessage() == null ? cause.toString() : cause.getMessage();
+    }
+}
