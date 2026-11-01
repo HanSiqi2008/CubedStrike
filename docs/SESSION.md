@@ -167,7 +167,7 @@ Previously verified against the local SpongeNeo server:
 - 沙箱内 `clean test jar --no-daemon --offline` 成功，2/2 测试通过；就地构建
   产物与 00:50 构建的 61 个 JAR 条目逐条 SHA-256 相同（源码未被后续改动）。
 - 部署的 `run-test-server/mods/plugins/CubedStrike-0.0.1.jar` 为 02:10 最终构建，
-  155,215 字节，SHA-256 `3491B404…A4106`。
+  155,944 字节，SHA-256 `C5A97A19…D1CD1`。
 - 启动日志：`CubedStrike ready with 1 arena definitions and 0 shop entries`，
   无插件堆栈。
 - RCON（本机 25575）修复后可用：`/cs reload main|shop|arena|all` 均输出
@@ -254,6 +254,18 @@ clear，重连后侧栏不显示）、商店重载保留坏文件上一版定义
 与容错行为：主配置未知字段拒绝、竞技场未知字段报错且保留旧配置、商店坏文件
 保留上一版定义、非法竞技场名拒绝。`./gradlew test` 全部通过（6/6）。
 
+### 最后一轮审计（03:00–03:10）
+
+只读审计专查 §2.7 与 §2.6.3，确认计分板七态/16 占位符、7:7 加时、半场换边
+均正确，另发现 3 条并已修复（`a72c7e6`）：
+
+- 阵亡后未点重生、下一回合被 beginRound 复活者，重生时送回队伍出生点；
+- 竞技场强制 `keepInventory=false`，死亡掉落不依赖缓存地图设置；
+- 非玩家来源破坏 C4 黑曜石时清除安放记录并停表，避免空位置爆炸。
+
+至此代码层面未再发现已知玩法缺陷；剩余验收项是真人客户端对局
+（拾取/互伤/C4/商店/重生/计分板）。
+
 待办（下一轮）：计分板性能与移除复查、以及互伤/拾取/计分板/重生的真人
 客户端复验。
 
@@ -279,10 +291,10 @@ Current local test data:
 ## Important state at handoff
 
 - 测试服正在运行（Java PID 6948，02:07 启动，端口 25565/25575 监听中）。
-- 已部署的插件 JAR 为 02:52 最终构建（155,215 字节，SHA-256
-  `3491B404…A4106`），包含 00:50 全部修复与 RCON 权限修复。
+- 已部署的插件 JAR 为 03:08 最终构建（155,944 字节，SHA-256
+  `C5A97A19…D1CD1`），包含 00:50 全部修复与 RCON 权限修复。
 - `output/` 已重新生成：`CubedStrike-0.0.1.jar` 为最终构建（SHA-256
-  `3491B404…A4106`），`CSS.zip` 为当前源码与文档归档（不含缓存/日志）。
+  `C5A97A19…D1CD1`），`CSS.zip` 为当前源码与文档归档（不含缓存/日志）。
   这些产物反映当前状态，但仍未满足纲要的真人游玩验收。
 - 工作区权限已修复（见 `docs/INCIDENTS.md`）：本会话可在工程、测试服与
   `output/` 内正常写入、构建和用 Git 提交。
@@ -327,6 +339,8 @@ Current local test data:
 8. Regenerate `output/CubedStrike-0.0.1.jar` and `output/CSS.zip`; keep build
    caches, logs and runtime server data out of `CSS.zip`.
 9. Stop the server cleanly and update this file/`STATUS.md` with actual evidence.
+
+
 
 
 
