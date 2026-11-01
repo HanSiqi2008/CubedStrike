@@ -403,13 +403,21 @@ public final class GameManager {
         if (attacker == null) {
             return true;
         }
-        if (arena != this.arenaFor(attacker).orElse(null)
-                || !attacker.uniqueId().equals(victim.uniqueId())) {
+        // 只有同一竞技场内的玩家才受回合规则约束；跨竞技场或已离开的
+        // 攻击者不能伤害场内玩家。此前的实现误写成“攻击者必须是被害者
+        // 本人”，导致 LIVE 阶段的玩家互伤被全部取消（见 INCIDENTS 审计）。
+        if (arena != this.arenaFor(attacker).orElse(null)) {
             return false;
         }
         final PlayerMatchState attackerState = arena.player(attacker.uniqueId());
-        return attackerState != null && victimState != null
-                && attackerState.alive() && victimState.alive()
+        if (attackerState == null) {
+            return false;
+        }
+        if (attacker.uniqueId().equals(victim.uniqueId())) {
+            // 自杀不按队友伤害处理，始终允许（奖励由死亡结算排除）。
+            return true;
+        }
+        return attackerState.alive() && victimState.alive()
                 && (this.configs.main().game().friendlyFire()
                 || attackerState.team() != victimState.team());
     }
