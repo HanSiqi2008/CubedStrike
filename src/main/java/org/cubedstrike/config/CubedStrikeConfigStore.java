@@ -149,7 +149,13 @@ public final class CubedStrikeConfigStore {
                     .forEach(shop -> sorted.put(shop.fileName(), shop));
             this.shops = Map.copyOf(sorted);
         } else {
+            // 单个坏文件不应让其它合法商店配置全部失效。
             errors.forEach(error -> this.logger.error("Invalid shop config: {}", error));
+            final Map<String, ShopDefinition> sorted = new LinkedHashMap<>();
+            loaded.values().stream()
+                    .sorted(Comparator.comparingInt(ShopDefinition::menuSlot))
+                    .forEach(shop -> sorted.put(shop.fileName(), shop));
+            this.shops = Map.copyOf(sorted);
         }
         return new ReloadReport(errors.isEmpty(), loaded.size(), List.copyOf(errors));
     }
@@ -177,10 +183,12 @@ public final class CubedStrikeConfigStore {
         if (errors.isEmpty()) {
             loaded.keySet().removeIf(name -> !seen.contains(name)
                     && !protectedArenas.contains(name));
-            this.arenas = Map.copyOf(loaded);
         } else {
+            // 单个坏文件仍应让其它合法竞技场生效；坏文件保留上一次成功加载的
+            // 配置（启动时则只是不加载该竞技场），而不是清空全部。
             errors.forEach(error -> this.logger.error("Invalid arena config: {}", error));
         }
+        this.arenas = Map.copyOf(loaded);
         return new ReloadReport(errors.isEmpty(), loaded.size(), List.copyOf(errors));
     }
 
