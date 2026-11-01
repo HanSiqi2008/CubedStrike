@@ -7,9 +7,11 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class CubedStrikeConfigStoreTest {
@@ -67,6 +69,71 @@ final class CubedStrikeConfigStoreTest {
         assertTrue(store.shops().containsKey("first.toml"));
         assertTrue(conflicted.errors().stream()
                 .anyMatch(error -> error.contains("menu-slot 4")));
+    }
+
+    @Test
+    void rejectsUnknownMainConfigKeys() throws Exception {
+        final CubedStrikeConfigStore store =
+                new CubedStrikeConfigStore(this.temporary, LogManager.getLogger());
+        store.initialize();
+        final Path mainFile = this.temporary.resolve("config.toml");
+        Files.writeString(mainFile, Files.readString(mainFile)
+                + System.lineSeparator() + "unknown-key = 1"
+                + System.lineSeparator(), StandardCharsets.UTF_8);
+
+        final IllegalArgumentException error = assertThrows(
+                IllegalArgumentException.class, store::reloadMain);
+        assertTrue(error.getMessage().contains("unknown-key"));
+    }
+
+    @Test
+    void unknownArenaFieldIsReportedAndPreviousConfigIsKept() throws Exception {
+        final CubedStrikeConfigStore store =
+                new CubedStrikeConfigStore(this.temporary, LogManager.getLogger());
+        store.initialize();
+        store.createArena("de_bad");
+        final Path arenaFile = store.arenaFile("de_bad");
+        Files.writeString(arenaFile, Files.readString(arenaFile)
+                + System.lineSeparator() + "oops = 1"
+                + System.lineSeparator(), StandardCharsets.UTF_8);
+
+        final CubedStrikeConfigStore.ReloadReport report =
+                store.reloadArenas(Set.of());
+
+        assertFalse(report.success());
+        assertTrue(report.errors().stream().anyMatch(error -> error.contains("oops")));
+        // 坏文件不应把上一次成功加载的竞技场从运行时抹掉。
+        assertTrue(store.arenas().containsKey("de_bad"));
+    }
+
+    @Test
+    void failedShopReloadKeepsThePreviousDefinition() throws Exception {
+        final CubedStrikeConfigStore store =
+                new CubedStrikeConfigStore(this.temporary, LogManager.getLogger());
+        store.initialize();
+        final Path shopFile = store.shopDirectory().resolve("first.toml");
+        Files.writeString(shopFile, shopToml("First", 4), StandardCharsets.UTF_8);
+        assertTrue(store.reloadShop().success());
+        assertEquals(1, store.shops().size());
+
+        Files.writeString(shopFile, shopToml("First", 4)
+                + System.lineSeparator() + "bogus = true"
+                + System.lineSeparator(), StandardCharsets.UTF_8);
+        final CubedStrikeConfigStore.ReloadReport report = store.reloadShop();
+
+        assertFalse(report.success());
+        // 坏文件保留上一次成功加载的商品定义，而不是从在售目录消失。
+        assertTrue(store.shops().containsKey("first.toml"));
+        assertEquals("First", store.shops().get("first.toml").name());
+    }
+
+    @Test
+    void rejectsInvalidArenaNames() throws Exception {
+        final CubedStrikeConfigStore store =
+                new CubedStrikeConfigStore(this.temporary, LogManager.getLogger());
+        store.initialize();
+        assertThrows(IllegalArgumentException.class,
+                () -> store.createArena("Bad Name"));
     }
 
     private static String shopToml(final String name, final int slot) {
