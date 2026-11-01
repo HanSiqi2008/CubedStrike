@@ -205,6 +205,26 @@ Previously verified against the local SpongeNeo server:
   占位符渲染等），未再发现错误改动。
 - 互伤规则尚未经真人客户端验证，列在下方风险中。
 
+### 审计驱动的修复（02:15–02:35）
+
+按纲要 2.2.3 启动 4 个只读审计子代理（配置/命令/玩法/地图），报告写在工程外的
+`.recovery-check/audit-{A,B,C,D}-*.md`，未改动工程文件（`git status` 保持干净）。
+审计共给出约 58 条问题（含配置、命令、玩法、地图生命周期）。
+
+已修复并提交：
+
+- `c2c6503`：拾取按标记类型归类；离场玩家不再残留下回合；C4 不再重复发放、
+  PREPARE 阶段可转移；终局禁止互伤；换边同步交换胜场；部分拾取生效；
+  护甲槽按引擎顺序；商店点击校验槽位归属；购买样品带标记；计分板按玩家隔离；
+  重复 enable 拒绝；`/cs leave`、`/shout` 给出提示。
+- `e4e68f0`：还原前校验缓存完整性（实机用伪造 zip 验证：拒绝且不删除旧世界）；
+  还原 in-flight 守卫与 RESTORING 状态；`/cs setuparena` 加载失败回退超平坦；
+  `/cs save` 清理 export 残留；终局先传送再还原。
+
+待办（下一轮）：C5 阵亡重生处理、C8 C4/商店物品替换保护、A5/A6 严格配置校验
+与注释保留、B5 设置/对局互斥、B7 `/cs gui` 绕过 join 权限、D3 `world/` 根同名
+zip 冲突。互伤、拾取、计分板等行为仍需真人客户端复验。
+
 Current local test data:
 
 - Arena config: `run-test-server/config/cs-sponge/arena/test.toml`

@@ -36,6 +36,10 @@ and resume checklist.
 - External import conflict rejection without overwriting the external ZIP
 - Owned `.failed` residue cleanup and successful restore retry
 - No CubedStrike stack trace during these smoke tests
+- 按纲要 2.2.3 完成 4 份只读审计（配置/命令/玩法/地图），报告在工程外
+  `.recovery-check/audit-*.md`
+- 审计第一批修复（`c2c6503`）与地图还原安全修复（`e4e68f0`）已提交；
+  坏缓存拒绝、正常还原、启动还原均实机验证
 - 污染窗口内 10 个文件、44 个 hunk 已逐条核对；修复 1 处 PvP 误禁缺陷
   （`d7ebb14`，仅代码与编译验证，未经真人复验）
 - Git 基线已建立（`f060cb2`），此后改动按提交记录可追溯
