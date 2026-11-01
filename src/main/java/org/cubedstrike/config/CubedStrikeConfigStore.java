@@ -258,9 +258,21 @@ public final class CubedStrikeConfigStore {
 
     private MainConfig readMain(final Path file) throws IOException {
         final CommentedConfig root = TomlConfigSupport.read(file);
+        TomlConfigSupport.requireOnly(root, file.getFileName().toString(),
+                Set.of("game", "time", "eco", "t-kit", "ct-kit"));
         final CommentedConfig game = TomlConfigSupport.section(root, "game");
         final CommentedConfig time = TomlConfigSupport.section(root, "time");
         final CommentedConfig eco = TomlConfigSupport.section(root, "eco");
+        TomlConfigSupport.requireOnly(game, "config.toml [game]", Set.of(
+                "server-address", "shop-item", "shopping-range", "friendly-fire",
+                "c4-explode-range", "c4-damage-falloff-range", "c4-plant-range"));
+        TomlConfigSupport.requireOnly(time, "config.toml [time]", Set.of(
+                "lobby-waiting-time", "prepare-time", "shopping-time", "round-time",
+                "c4-time", "check-time", "end-waiting-time"));
+        TomlConfigSupport.requireOnly(eco, "config.toml [eco]", Set.of(
+                "start-money", "max-money", "kill-reward", "win-reward-default",
+                "win-reward-c4", "plant-defuse-bonus", "lose-streak-bonuses",
+                "t-timeout-survive-no-money"));
         final GameSettings gameSettings = new GameSettings(
                 TomlConfigSupport.requiredString(game, "server-address"),
                 TomlConfigSupport.requiredString(game, "shop-item"),
@@ -296,6 +308,8 @@ public final class CubedStrikeConfigStore {
             if (!(value instanceof Config item)) {
                 throw new IllegalArgumentException(key + " entries must be tables");
             }
+            TomlConfigSupport.requireOnly(item, key + " entry", Set.of(
+                    "got-item", "component", "count", "inventory-type"));
             result.add(new KitItem(
                     TomlConfigSupport.requiredString(item, "got-item"),
                     TomlConfigSupport.optionalString(item, "component", ""),
@@ -308,12 +322,19 @@ public final class CubedStrikeConfigStore {
     private ShopDefinition readShop(final Path file) throws IOException {
         final String fileName = file.getFileName().toString();
         final CommentedConfig root = TomlConfigSupport.read(file);
+        TomlConfigSupport.requireOnly(root, fileName, Set.of("info", "item"));
         final CommentedConfig info = TomlConfigSupport.section(root, "info");
+        TomlConfigSupport.requireOnly(info, fileName + " [info]", Set.of(
+                "name", "lore", "cost", "menu-slot", "display-item",
+                "display-component"));
         final List<ShopEntry> entries = new ArrayList<>();
         for (final Object value : TomlConfigSupport.configList(root, "item")) {
             if (!(value instanceof Config item)) {
                 throw new IllegalArgumentException("[[item]] entries must be tables");
             }
+            TomlConfigSupport.requireOnly(item, fileName + " [[item]]", Set.of(
+                    "got-item", "component", "count", "inventory-type",
+                    "inventory-replace"));
             entries.add(new ShopEntry(
                     TomlConfigSupport.requiredString(item, "got-item"),
                     TomlConfigSupport.optionalString(item, "component", ""),
@@ -335,9 +356,20 @@ public final class CubedStrikeConfigStore {
     private ArenaConfig readArena(final Path file, final String expectedName)
             throws IOException {
         final CommentedConfig root = TomlConfigSupport.read(file);
+        TomlConfigSupport.requireOnly(root, file.getFileName().toString(),
+                Set.of("map", "rule", "place"));
         final CommentedConfig map = TomlConfigSupport.section(root, "map");
         final CommentedConfig rule = TomlConfigSupport.section(root, "rule");
         final CommentedConfig place = TomlConfigSupport.section(root, "place");
+        TomlConfigSupport.requireOnly(map, expectedName + " [map]",
+                Set.of("display-name", "dimension", "enabled"));
+        TomlConfigSupport.requireOnly(rule, expectedName + " [rule]", Set.of(
+                "min-player", "max-player", "win-rounds", "halftime-switch",
+                "overtime-enable", "overtime-start-money", "overtime-win-rounds",
+                "natural-regeneration", "natural-hungry", "doDaylightCycle",
+                "mc-time"));
+        TomlConfigSupport.requireOnly(place, expectedName + " [place]", Set.of(
+                "lobby-location", "ct-spawn", "t-spawn", "c4-plant-location"));
         final LocationPoint lobby = readOptionalPoint(place, "lobby-location");
         final ArenaConfig arena = new ArenaConfig(expectedName,
                 new ArenaConfig.MapSettings(

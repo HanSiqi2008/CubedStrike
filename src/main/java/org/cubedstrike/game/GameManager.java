@@ -168,6 +168,10 @@ public final class GameManager {
         if (this.playerArenas.containsKey(player.uniqueId())) {
             return Optional.of("你已在竞技场中。");
         }
+        if (this.setupPlayers.containsKey(player.uniqueId())) {
+            // 设置模式与对局互斥：否则 /cs save 会把玩家从对局里拽出来。
+            return Optional.of("请先完成或退出竞技场设置（/cs save）。");
+        }
         if (arena.status() == ArenaStatus.RESTORING) {
             return Optional.of("竞技场地图正在还原，请稍后。");
         }

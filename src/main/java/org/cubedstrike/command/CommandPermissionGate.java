@@ -4,6 +4,8 @@ import org.spongepowered.api.Sponge;
 import org.spongepowered.api.SystemSubject;
 import org.spongepowered.api.command.CommandCause;
 import org.spongepowered.api.entity.living.player.server.ServerPlayer;
+import org.spongepowered.api.event.Cause;
+import org.spongepowered.api.service.permission.Subject;
 import org.spongepowered.api.service.permission.SubjectData;
 
 import java.util.Optional;
@@ -16,15 +18,29 @@ import java.util.Optional;
  * 不能用 {@code hasPermission} 判断授权）。因此无外部权限插件时，非玩家发送者
  * 一律按控制台授权处理，只有玩家才走 OP 等级判定。</p>
  */
-final class CommandPermissionGate {
+public final class CommandPermissionGate {
     private static final String VANILLA_PERMISSION_SERVICE =
             "org.spongepowered.common.service.server.permission.SpongePermissionService";
 
     private CommandPermissionGate() {
     }
 
-    static void requireUser(final CommandCause cause, final String node) {
+    public static void requireUser(final CommandCause cause, final String node) {
         if (usesExternalPermissionProvider() && !cause.hasPermission(node)) {
+            throw denied();
+        }
+    }
+
+    /**
+     * Menu clicks only carry a plain {@link Cause}; permission checks still use
+     * the player subject when an external provider is present.
+     */
+    public static void requireUser(final Cause cause, final String node) {
+        if (!usesExternalPermissionProvider()) {
+            return;
+        }
+        final Subject subject = cause.first(Subject.class).orElse(null);
+        if (subject == null || !subject.hasPermission(node)) {
             throw denied();
         }
     }

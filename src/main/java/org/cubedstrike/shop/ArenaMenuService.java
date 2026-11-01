@@ -7,6 +7,7 @@ import org.cubedstrike.game.ArenaStatus;
 import org.cubedstrike.game.GameManager;
 import org.cubedstrike.game.GamePhase;
 import org.spongepowered.api.data.Keys;
+import org.cubedstrike.command.CommandPermissionGate;
 import org.spongepowered.api.entity.living.player.server.ServerPlayer;
 import org.spongepowered.api.event.item.inventory.container.ClickContainerEvent;
 import org.spongepowered.api.event.item.inventory.container.InteractContainerEvent;
@@ -81,6 +82,21 @@ public final class ArenaMenuService {
         final int index = event.slot().get().get(Keys.SLOT_INDEX).orElse(-1);
         final String arena = slots.get(index);
         if (arena == null) {
+            return;
+        }
+        // 只接受真正的菜单槽位（玩家背包同样有 0-53 的槽位编号）。
+        final var clicked = event.slot().get().peek();
+        final var expectedName = this.games.arena(arena)
+                .map(runtime -> Component.text(
+                        runtime.config().map().displayName(), NamedTextColor.AQUA));
+        if (clicked.isEmpty() || expectedName.isEmpty()
+                || !clicked.get(Keys.CUSTOM_NAME).equals(expectedName)) {
+            return;
+        }
+        try {
+            CommandPermissionGate.requireUser(event.cause(), "cs.join");
+        } catch (final IllegalStateException error) {
+            player.sendMessage(Component.text(error.getMessage(), NamedTextColor.RED));
             return;
         }
         player.closeInventory();

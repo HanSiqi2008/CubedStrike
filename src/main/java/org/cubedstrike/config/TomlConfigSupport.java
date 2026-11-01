@@ -16,6 +16,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Strict typed accessors around NightConfig's TOML implementation.
@@ -30,6 +31,20 @@ final class TomlConfigSupport {
             return new TomlParser().parse(reader);
         } catch (final RuntimeException error) {
             throw new IOException("Invalid TOML in " + file + ": " + error.getMessage(), error);
+        }
+    }
+
+    /**
+     * Rejects unknown fields so a typo fails loudly instead of being silently
+     * ignored（纲要 2.3.1–2.3.3 的严格校验要求）.
+     */
+    static void requireOnly(final Config config, final String context,
+            final Set<String> allowed) {
+        for (final Config.Entry entry : config.entrySet()) {
+            if (!allowed.contains(entry.getKey())) {
+                throw new IllegalArgumentException(
+                        context + ": 未知字段 '" + entry.getKey() + "'");
+            }
         }
     }
 

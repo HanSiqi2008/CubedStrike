@@ -193,6 +193,15 @@ public final class ArenaMapService {
                     this.failure(arenaName, "校验竞技场缓存",
                             "缓存不是完整的 MultiWorldPlatform 导出: " + cache));
         }
+        // MultiWorldPlatform 导入会优先读取 world/<arena>.zip；该位置不是本插件
+        // 所有，出现同名包时必须报冲突，不能绕过 arena/cache 悄悄导入。
+        final Path worldRootArchive = this.configs.directory().getParent().getParent()
+                .resolve("world").resolve(arenaName + ".zip");
+        if (Files.isRegularFile(worldRootArchive)) {
+            return CompletableFuture.failedFuture(
+                    this.failure(arenaName, "检查导入冲突",
+                            "world 目录存在同名外部压缩包: " + worldRootArchive));
+        }
         final Path importArchive = this.importDirectory.resolve(arenaName + ".zip")
                 .toAbsolutePath().normalize();
         final Path failedMarker = this.importDirectory.resolve(arenaName + ".zip.failed")
