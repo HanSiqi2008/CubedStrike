@@ -210,7 +210,7 @@ Current local test data:
 
 ## Important state at handoff
 
-- 测试服正在运行（Java PID 36564，01:52 启动，端口 25565/25575 监听中）。
+- 测试服正在运行（Java PID 31676，02:05 启动，端口 25565/25575 监听中）。
 - 已部署的插件 JAR 为 02:05 最终构建（149,218 字节，SHA-256
   `B13B8C01…B89D8A2B`），包含 00:50 全部修复与 RCON 权限修复。
 - `output/` 已重新生成：`CubedStrike-0.0.1.jar` 为最终构建（SHA-256
