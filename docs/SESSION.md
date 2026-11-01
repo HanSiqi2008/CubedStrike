@@ -167,7 +167,7 @@ Previously verified against the local SpongeNeo server:
 - 沙箱内 `clean test jar --no-daemon --offline` 成功，2/2 测试通过；就地构建
   产物与 00:50 构建的 61 个 JAR 条目逐条 SHA-256 相同（源码未被后续改动）。
 - 部署的 `run-test-server/mods/plugins/CubedStrike-0.0.1.jar` 为 02:10 最终构建，
-  149,228 字节，SHA-256 `A9EA0AC0…6B2220`。
+  154,869 字节，SHA-256 `2FF4E00D…CD427D`。
 - 启动日志：`CubedStrike ready with 1 arena definitions and 0 shop entries`，
   无插件堆栈。
 - RCON（本机 25575）修复后可用：`/cs reload main|shop|arena|all` 均输出
@@ -260,10 +260,10 @@ Current local test data:
 ## Important state at handoff
 
 - 测试服正在运行（Java PID 6948，02:07 启动，端口 25565/25575 监听中）。
-- 已部署的插件 JAR 为 02:10 最终构建（149,228 字节，SHA-256
-  `A9EA0AC0…6B2220`），包含 00:50 全部修复与 RCON 权限修复。
+- 已部署的插件 JAR 为 02:39 最终构建（154,869 字节，SHA-256
+  `2FF4E00D…CD427D`），包含 00:50 全部修复与 RCON 权限修复。
 - `output/` 已重新生成：`CubedStrike-0.0.1.jar` 为最终构建（SHA-256
-  `A9EA0AC0…6B2220`），`CSS.zip` 为当前源码与文档归档（不含缓存/日志）。
+  `2FF4E00D…CD427D`），`CSS.zip` 为当前源码与文档归档（不含缓存/日志）。
   这些产物反映当前状态，但仍未满足纲要的真人游玩验收。
 - 工作区权限已修复（见 `docs/INCIDENTS.md`）：本会话可在工程、测试服与
   `output/` 内正常写入、构建和用 Git 提交。
@@ -308,5 +308,6 @@ Current local test data:
 8. Regenerate `output/CubedStrike-0.0.1.jar` and `output/CSS.zip`; keep build
    caches, logs and runtime server data out of `CSS.zip`.
 9. Stop the server cleanly and update this file/`STATUS.md` with actual evidence.
+
 
 
