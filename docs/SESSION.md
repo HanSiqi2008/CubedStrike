@@ -290,7 +290,12 @@ Current local test data:
   注册，导致伤害/死亡/物品/拾取/方块/重生/聊天/断线逻辑全部没有运行。
   已在插件构造时调用 `Sponge.eventManager().registerListeners(plugin, listener)`，
   提交 `8343F20B` 构建并重启部署。待玩家按同一路径复测。
-- 2026-11-02 13:06，商店物品 `minecraft:compass` 与 WorldEdit 的导航魔杖
+- 2026-11-02 13:35，客户端第二轮反馈 8 条，已修复（提交 `95542a6`）：
+  商店物品可被光标拖出丢弃、阵亡后重生在远处/主世界、C4 到点不爆炸
+  （`DamageSource.block()` 触发 `BlockSnapshot is null`）、商店点击买不了
+  （会话按菜单 UUID 查找失败）、一队全员退出不判负、拆弹镐不能挖黑曜石
+  （缺 `can_break` 组件）、竞技场未用冒险模式、重生同世界传送被 MUP 判失败。
+  另按用户建议，后续修复会更多使用子代理分担上下文。
   （同样是指南针，右键传送）冲突：管理员右键“商店”时被 WorldEdit 传送，可能
   卡进方块。处理：
   1. 测试服 `config.toml` 的 `shop-item` 改为 `minecraft:clock`，
