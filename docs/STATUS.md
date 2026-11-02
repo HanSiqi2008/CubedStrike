@@ -26,7 +26,7 @@ and resume checklist.
 - Fresh offline `clean test jar` build succeeded on 2026-11-02（00:50 与 01:47
   两次；后者在权限修复后的沙箱内完成，2/2 测试通过）
 - 源码重建产物与 00:50 构建的 61 个 JAR 条目逐条 SHA-256 一致
-- SpongeNeo discovers and loads the plugin（1 个竞技场、0 个商品）
+- SpongeNeo discovers and loads the plugin（1 个竞技场；测试服当前 5 个测试商品）
 - Generated `config/cs-sponge/config.toml`
 - `/cs` help and `/cs reload main|shop|arena|all` execute（RCON）
 - RCON 发送者可执行 `cs.*` 管理命令（权限回退修复后实机验证）
@@ -59,15 +59,14 @@ and resume checklist.
 
 ## Checkpoint limitations
 
-最新源码已部署到测试服并完成一轮控制台/RCON 冒烟（见 `SESSION.md`）；仍缺
-客户端参与的功能验证。`output/` 下的两个产物仍是 00:21 旧快照，需在验收前
-重新生成。
+最新源码已部署到测试服并完成多轮控制台/RCON 冒烟（见 `SESSION.md`）；仍缺
+客户端参与的功能验证。`output/` 已按当前源码重新生成，不再是旧快照。
 
 The outline's human-play acceptance criterion is not yet satisfied. Still
 required:
 
-- Real arena map and complete human match
-- Shop purchase/pickup with a connected client（当前 `shop/` 为空）
+- Real arena map and complete human match（按 `docs/CLIENT-TEST.md` 执行）
+- Shop purchase/pickup with a connected client（测试服已预置 5 个测试商品）
 - Actual TACZ/LRTactical item configuration
 - LuckPerms-specific permission behavior
 - 玩家侧 OP 等级判定（需要真人客户端）
