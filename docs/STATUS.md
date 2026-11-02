@@ -62,6 +62,11 @@ and resume checklist.
   双击问题一并解决
 - 2026-11-02 20:51–20:52 客户端实测日志显示阵亡切旁观、下一回合回冒险、
   离场回生存均按预期执行（`Set ... game mode to Spectator/Adventure/Survival`）
+- 2026-11-02 23:20 客户端确认：立即重生（无死亡界面）、阵亡旁观、CT/T 颜色与
+  互相隐藏头顶名/Tab、回合间清理箭矢、商店单击与防丢、任务 2–6 全部正常
+- 2026-11-02 竞技场世界已启用 `doImmediateRespawn=true`（MUP 持久化，RCON
+  实测 test/de_dust2 均为 true）；SpongeNeo 的 `Value.set()` 失效问题改用
+  `offer(Keys.GAME_MODE/HEALTH/FOOD_LEVEL)` 修复（提交 `ebddb38`）
 - 污染窗口内 10 个文件、44 个 hunk 已逐条核对；修复 1 处 PvP 误禁缺陷
   （`d7ebb14`，仅代码与编译验证，未经真人复验）
 - Git 基线已建立（`f060cb2`），此后改动按提交记录可追溯
