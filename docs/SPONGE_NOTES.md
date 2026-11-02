@@ -42,6 +42,14 @@ console and other system invocations, `root()` may be a server object.
 `getOpLevel() >= SpongePermissionService.getServerOpLevel()` 返回 TRUE
 （`UserSubject.java:127-140`），所以不能简单依赖 `hasPermission` 做 OP 回退。
 
+## 事件监听器注册
+
+Sponge 只会自动注册插件主类实例上的 `@Listener` 方法。像
+`GameEventListener` 这种独立监听器类，必须在插件构造时显式调用
+`Sponge.eventManager().registerListeners(plugin, listener)`，否则其中的
+`@Listener` 方法不会收到任何事件。CubedStrike 曾因漏掉这一步导致伤害、死亡、
+物品交互、拾取、方块、重生、聊天、断线等逻辑全部失效（2026-11-02 客户端实测）。
+
 ## 计分板
 
 不要用 `Scoreboard#clearSlot(DisplaySlot)` 清理侧栏：SpongeNeo 12 的实现会走到

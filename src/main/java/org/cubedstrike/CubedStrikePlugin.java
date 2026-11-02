@@ -66,6 +66,9 @@ public final class CubedStrikePlugin {
         this.shoutCommand = new ShoutCommand(this.games);
         this.listener = new GameEventListener(this.games, this.items,
                 this.inventories, this.csCommand.menus());
+        // GameEventListener 不是插件主类，Sponge 不会自动注册它的 @Listener
+        // 方法；不显式注册时伤害/死亡/物品交互/拾取/方块/重生等事件全部收不到。
+        Sponge.eventManager().registerListeners(plugin, this.listener);
         plugin.logger().info("CubedStrike initialized; config={}",
                 this.configs.directory());
     }

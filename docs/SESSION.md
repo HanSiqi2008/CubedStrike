@@ -283,7 +283,13 @@ Current local test data:
   `Cannot invoke "Objective.name()" because "objective" is null`。
   根因是 `MatchScoreboard.clear` 调用了 SpongeNeo 12 有缺陷的
   `Scoreboard#clearSlot(DisplaySlot)`。已改为只移除本插件的 objective
-  （见 `docs/SPONGE_NOTES.md`）。修复后已重启部署，待玩家复测离开大厅流程。
+  （见 `docs/SPONGE_NOTES.md`）。
+- 2026-11-02 12:56，客户端反馈 5 个问题（大厅可互伤、商店打不开、CT 全灭不判
+  负、死亡回主世界、金苹果生效且不能安放 C4）。共同根因是
+  **`GameEventListener` 从未注册到 Sponge 事件总线**——独立监听器类不会自动
+  注册，导致伤害/死亡/物品/拾取/方块/重生/聊天/断线逻辑全部没有运行。
+  已在插件构造时调用 `Sponge.eventManager().registerListeners(plugin, listener)`，
+  提交 `8343F20B` 构建并重启部署。待玩家按同一路径复测。
 
 ## 版本控制
 
