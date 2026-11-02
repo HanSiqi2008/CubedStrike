@@ -87,22 +87,28 @@ public final class ShopMenuService {
             return;
         }
         final MenuSession session = this.sessions.get(player.uniqueId());
+        this.plugin.logger().info("[shop] click {} session={} slot={}", player.name(),
+                session != null, event.slot().isPresent());
         if (session == null) {
             return;
         }
         event.setCancelled(true);
         final Optional<Slot> clicked = event.slot();
         if (clicked.isEmpty()) {
+            this.plugin.logger().info("[shop] click {} has no slot", player.name());
             return;
         }
         final Optional<Integer> slotIndex = clicked.get().get(Keys.SLOT_INDEX);
         if (slotIndex.isEmpty()) {
+            this.plugin.logger().info("[shop] click {} has no SLOT_INDEX", player.name());
             return;
         }
         final ShopDefinition product = this.configs.shops().values().stream()
                 .filter(shop -> shop.menuSlot() == slotIndex.get())
                 .findFirst().orElse(null);
         if (product == null) {
+            this.plugin.logger().info("[shop] click {} slot {} has no product",
+                    player.name(), slotIndex.get());
             return;
         }
         // 点击的槽位必须真的放着该商品的展示物；玩家背包同编号槽位不算。
@@ -110,6 +116,12 @@ public final class ShopMenuService {
         final ItemStack clickedStack = clicked.get().peek();
         if (displayed == null || clickedStack.isEmpty()
                 || !clickedStack.type().equals(displayed.type())) {
+            this.plugin.logger().info(
+                    "[shop] click {} slot {} display mismatch displayed={} clicked={}",
+                    player.name(), slotIndex.get(),
+                    displayed == null ? "null" : String.valueOf(displayed.type()),
+                    clickedStack.isEmpty() ? "empty"
+                            : String.valueOf(clickedStack.type()));
             return;
         }
         this.buy(player, session, product);
@@ -139,6 +151,8 @@ public final class ShopMenuService {
         }
         final Optional<String> denied = session.gate().check(player, arena);
         if (denied.isPresent()) {
+            this.plugin.logger().info("[shop] buy {} denied: {}", player.name(),
+                    denied.get());
             this.message(player, denied.get(), NamedTextColor.RED);
             return;
         }
@@ -147,20 +161,27 @@ public final class ShopMenuService {
             return;
         }
         if (state.money() < product.cost()) {
+            this.plugin.logger().info("[shop] buy {} rejected: money {} < {}",
+                    player.name(), state.money(), product.cost());
             this.message(player, "经济点不足！", NamedTextColor.RED);
             return;
         }
         final InventoryService.PurchasePlan plan =
                 this.inventories.planPurchase(player, product.items());
         if (!plan.success()) {
+            this.plugin.logger().info("[shop] buy {} plan failed: {}",
+                    player.name(), plan.error());
             this.message(player, plan.error(), NamedTextColor.RED);
             return;
         }
         if (!this.inventories.applyPurchase(player, plan)) {
+            this.plugin.logger().info("[shop] buy {} apply failed", player.name());
             this.message(player, "购买失败，背包未扣除经济点。", NamedTextColor.RED);
             return;
         }
         state.money(state.money() - product.cost());
+        this.plugin.logger().info("[shop] buy {} ok: {} for {}", player.name(),
+                product.name(), product.cost());
         this.message(player, "已购买 " + product.name(), NamedTextColor.GREEN);
     }
 

@@ -193,7 +193,7 @@ public final class GameManager {
         this.playerArenas.put(player.uniqueId(), arena.name());
         this.shops.closeFor(player.uniqueId());
         this.inventories.clear(player);
-        player.gameMode().set(GameModes.ADVENTURE.get());
+        this.setGameMode(player, "adventure");
         final LocationPoint lobby = arena.config().place().lobby();
         this.navigate(player, arena, lobby);
         if (arena.players().size() >= arena.config().rule().minPlayer()) {
@@ -247,7 +247,7 @@ public final class GameManager {
         this.inventories.clear(player);
         this.scoreboards.clear(player);
         this.shops.closeFor(player.uniqueId());
-        player.gameMode().set(GameModes.SURVIVAL.get());
+        this.setGameMode(player, "survival");
         player.offer(Keys.DISPLAY_NAME, Component.text(player.name()));
         if (!disconnected && player.isOnline()) {
             this.maps.teleportOut(player).exceptionally(error -> {
@@ -475,7 +475,7 @@ public final class GameManager {
             this.broadcast(arena, victim.name() + " 阵亡",
                     NamedTextColor.GRAY);
         }
-        this.onServer(() -> victim.gameMode().set(GameModes.SPECTATOR.get()));
+        this.onServer(() -> this.setGameMode(victim, "spectator"));
         this.evaluateElimination(arena);
     }
 
@@ -726,8 +726,7 @@ public final class GameManager {
                 ? (state.deathLocation() == null
                         ? this.spawnFor(arena, state) : state.deathLocation())
                 : this.spawnFor(arena, state);
-        player.gameMode().set(dead
-                ? GameModes.SPECTATOR.get() : GameModes.ADVENTURE.get());
+        this.setGameMode(player, dead ? "spectator" : "adventure");
         this.maps.teleport(player, arena.config(), target)
                 .exceptionally(error -> {
                     this.plugin.logger().warn(
@@ -746,13 +745,21 @@ public final class GameManager {
             Sponge.server().player(state.playerId()).ifPresent(player -> {
                 if (!state.alive()) {
                     if (player.gameMode().get() != GameModes.SPECTATOR.get()) {
-                        player.gameMode().set(GameModes.SPECTATOR.get());
+                        this.setGameMode(player, "spectator");
                     }
                 } else if (player.gameMode().get() != GameModes.ADVENTURE.get()) {
-                    player.gameMode().set(GameModes.ADVENTURE.get());
+                    this.setGameMode(player, "adventure");
                 }
             });
         }
+    }
+
+    /**
+     * 通过原版命令设置游戏模式：Sponge 的 gameMode().set() 在部分
+     * SpongeNeo 12 环境下不生效，命令路径稳定。
+     */
+    private void setGameMode(final ServerPlayer player, final String mode) {
+        this.runConsoleCommand("gamemode " + mode + " " + player.name());
     }
 
     private void tickLobby(final ArenaRuntime arena) {
@@ -826,7 +833,7 @@ public final class GameManager {
             Sponge.server().player(id).ifPresent(player -> {
                 this.inventories.clear(player);
                 this.scoreboards.clear(player);
-                player.gameMode().set(GameModes.SURVIVAL.get());
+                this.setGameMode(player, "survival");
                 this.playerArenas.remove(id);
                 teleports.add(this.maps.teleportOut(player));
             });
@@ -901,7 +908,7 @@ public final class GameManager {
                 }
                 state.alive(true);
                 state.lastDamager(null);
-                player.gameMode().set(GameModes.ADVENTURE.get());
+                this.setGameMode(player, "adventure");
                 player.health().set(player.maxHealth().get());
                 player.foodLevel().set(20);
                 player.offer(Keys.POTION_EFFECTS, List.of());
