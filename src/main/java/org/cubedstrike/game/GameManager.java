@@ -62,6 +62,13 @@ public final class GameManager {
     private final Map<UUID, String> playerArenas = new HashMap<>();
     private final Map<UUID, String> setupPlayers = new HashMap<>();
     private final Set<UUID> teleporting = new HashSet<>();
+    /** 重生落点最多尝试次数（每次间隔 {@link #RESPAWN_RETRY_TICKS} tick）。 */
+    private static final int RESPAWN_PLACE_ATTEMPTS = 4;
+    /** 游戏模式命令的复查次数：命令是异步执行的，需隔 tick 复核。 */
+    private static final int MODE_CHECK_ATTEMPTS = 5;
+    private static final int RESPAWN_RETRY_TICKS = 2;
+    /** 传送成功后的复查次数（防止落点被原版重生/客户端回包顶回）。 */
+    private static final int RESPAWN_VERIFY_PASSES = 1;
 
     public GameManager(final PluginContainer plugin,
             final CubedStrikeConfigStore configs, final ArenaMapService maps,
@@ -364,8 +371,16 @@ public final class GameManager {
 
     public boolean handleMove(final ServerPlayer player) {
         final ArenaRuntime arena = this.arenaFor(player).orElse(null);
-        return arena != null && arena.phase() == GamePhase.PREPARE
-                && !this.teleporting.contains(player.uniqueId());
+        if (arena == null || arena.phase() != GamePhase.PREPARE
+                || this.teleporting.contains(player.uniqueId())) {
+            return false;
+        }
+        final PlayerMatchState state = arena.player(player.uniqueId());
+        // 准备阶段只冻结仍存活的玩家。阵亡旁观者必须能自由飞行，否则旁观
+        // 移动会被取消；更重要的是 Sponge 的 setLocation 会先 fire
+        // MoveEntityEvent，取消它会让传送直接返回 false（历史上的
+        // “无法设置竞技场位置”）。
+        return state == null || state.alive();
     }
 
     public Optional<String> canShop(final ServerPlayer player,
@@ -459,8 +474,8 @@ public final class GameManager {
         }
         this.inventories.removeShopItems(victim);
         state.alive(false);
-        state.deathLocation(new LocationPoint(victim.position().x(),
-                victim.position().y(), victim.position().z()));
+        state.awaitingRespawn(true);
+        state.deathLocation(this.deathPoint(victim, arena));
         final ServerPlayer killer = this.killerFor(victim, state, source);
         if (arena.phase() == GamePhase.LIVE && killer != null
                 && !killer.uniqueId().equals(victim.uniqueId())) {
@@ -475,7 +490,10 @@ public final class GameManager {
             this.broadcast(arena, victim.name() + " 阵亡",
                     NamedTextColor.GRAY);
         }
-        this.onServer(() -> this.setGameMode(victim, "spectator"));
+        // 死亡当刻先用原版命令切旁观。延迟任务只持有 UUID：原版重生会重建
+        // 玩家实体，旧实体已被移除，对旧实体做任何操作都会静默失败。
+        final UUID victimId = victim.uniqueId();
+        this.onServer(() -> this.ensureMode(victimId, arena, true, 0));
         this.evaluateElimination(arena);
     }
 
@@ -707,33 +725,211 @@ public final class GameManager {
     }
 
     /**
-     * 重生完成后设置模式与位置。Sponge 会在重生时重建玩家，前置阶段设置的
-     * 旁观模式会被覆盖，因此必须在 Post 阶段再做一次。
+     * 重生完成后设置模式与位置。Sponge 会重建玩家：{@code Post} 的
+     * {@code entity()} 是重建后的实例，前置阶段设置的旁观模式会被原版重生
+     * 覆盖，因此这里按 UUID 重新解析在线玩家后再设置模式并传送。位置延后
+     * 一个 tick，避免被原版重生位置/客户端回包覆盖。
      */
     public void finishRespawn(
             final org.spongepowered.api.event.entity.living.player.RespawnPlayerEvent.Post event) {
-        final ServerPlayer player = event.entity();
-        final ArenaRuntime arena = this.arenaFor(player).orElse(null);
+        final ServerPlayer respawned = event.entity();
+        final ArenaRuntime arena = this.arenaFor(respawned).orElse(null);
         if (arena == null) {
             return;
         }
-        final PlayerMatchState state = arena.player(player.uniqueId());
+        final PlayerMatchState state = arena.player(respawned.uniqueId());
+        if (state == null) {
+            return;
+        }
+        final UUID playerId = respawned.uniqueId();
+        final boolean dead = !state.alive();
+        if (dead && !state.awaitingRespawn()) {
+            // 这次阵亡的旁观落点已经处理过（例如旁观者被再次重生），
+            // 不要把正在飞行的旁观者拉回死亡点，只校正模式。
+            this.setGameMode(respawned, "spectator");
+            this.onServer(() -> this.ensureMode(playerId, arena, true, 0));
+            return;
+        }
+        this.setGameMode(respawned, dead ? "spectator" : "adventure");
+        this.onServer(() -> this.placeAfterRespawn(playerId, arena, 0, 0));
+    }
+
+    /**
+     * 把重生后的玩家放回竞技场。每次尝试都按 UUID 重新解析在线玩家：
+     * 复用重生前的实体时 Sponge 的 {@code setLocation} 会因实体已被移除而
+     * 返回 false（历史上的“无法设置竞技场位置”），传送失败或落点没生效时
+     * 按 tick 重试。
+     */
+    private void placeAfterRespawn(final UUID playerId, final ArenaRuntime arena,
+            final int attempt, final int verifyDepth) {
+        final ServerPlayer player = Sponge.server().player(playerId).orElse(null);
+        if (player == null || !arena.name().equals(this.playerArenas.get(playerId))) {
+            // 已离线或已离场：交给 disconnect/leave 分支，不要把人拽回竞技场。
+            return;
+        }
+        final PlayerMatchState state = arena.player(playerId);
         if (state == null) {
             return;
         }
         final boolean dead = !state.alive();
-        final LocationPoint target = dead
-                ? (state.deathLocation() == null
-                        ? this.spawnFor(arena, state) : state.deathLocation())
-                : this.spawnFor(arena, state);
+        // 仍未重生 → 死亡点旁观；下一回合已复活 → 队伍出生点。
+        final LocationPoint target = dead && state.deathLocation() != null
+                ? state.deathLocation() : this.spawnFor(arena, state);
         this.setGameMode(player, dead ? "spectator" : "adventure");
-        this.maps.teleport(player, arena.config(), target)
-                .exceptionally(error -> {
-                    this.plugin.logger().warn(
-                            "Could not place {} after respawn: {}",
-                            player.name(), rootMessage(error));
-                    return null;
-                });
+        // 传送本身会 fire MoveEntityEvent；标记后 handleMove 才不会取消它。
+        this.teleporting.add(playerId);
+        try {
+            this.maps.teleport(player, arena.config(), target)
+                    .whenComplete((ignored, error) -> {
+                        this.teleporting.remove(playerId);
+                        final ServerPlayer current =
+                                Sponge.server().player(playerId).orElse(null);
+                        if (error == null && current != null
+                                && this.arrived(current, arena, target)) {
+                            if (dead) {
+                                state.awaitingRespawn(false);
+                            } else {
+                                state.deathLocation(null);
+                                state.awaitingRespawn(false);
+                            }
+                            this.ensureMode(playerId, arena, dead, 0);
+                            this.verifyPlacement(playerId, arena, verifyDepth);
+                            return;
+                        }
+                        this.retryPlacement(playerId, arena, dead, attempt,
+                                verifyDepth, error);
+                    });
+        } catch (final RuntimeException error) {
+            // MUP 未就绪等同步异常：同样走重试/报错，别让调度任务吞掉。
+            this.teleporting.remove(playerId);
+            this.retryPlacement(playerId, arena, dead, attempt, verifyDepth, error);
+        }
+    }
+
+    /**
+     * 落点失败后的重试/报错。重试仍有次数时延迟几 tick 再来一次，
+     * 否则记录竞技场与原因，并至少保证游戏模式正确。
+     */
+    private void retryPlacement(final UUID playerId, final ArenaRuntime arena,
+            final boolean dead, final int attempt, final int verifyDepth,
+            final Throwable error) {
+        if (attempt + 1 < RESPAWN_PLACE_ATTEMPTS) {
+            Sponge.server().scheduler().submit(Task.builder()
+                    .plugin(this.plugin)
+                    .delay(Ticks.of(RESPAWN_RETRY_TICKS))
+                    .execute(() -> this.placeAfterRespawn(playerId, arena,
+                            attempt + 1, verifyDepth))
+                    .build());
+            return;
+        }
+        this.plugin.logger().error(
+                "Could not place player {} in arena '{}' after respawn: {}",
+                playerId, arena.name(),
+                error == null ? "落点未生效" : rootMessage(error));
+        // 落点失败也要保证模式正确，不能停在冒险模式里。
+        this.ensureMode(playerId, arena, dead, 0);
+    }
+
+    /**
+     * 传送成功后再复查一次：原版重生位置或客户端回包可能在下一 tick 把玩家
+     * 顶回出生点。只有“世界不对”或“离目标极远”才重新放置，避免正在飞行的
+     * 旁观者被拽回死亡点；重放最多一次，避免传送被反复拒绝时形成循环。
+     */
+    private void verifyPlacement(final UUID playerId, final ArenaRuntime arena,
+            final int verifyDepth) {
+        if (verifyDepth >= RESPAWN_VERIFY_PASSES) {
+            return;
+        }
+        Sponge.server().scheduler().submit(Task.builder()
+                .plugin(this.plugin)
+                .delay(Ticks.of(RESPAWN_RETRY_TICKS))
+                .execute(() -> {
+                    final ServerPlayer player =
+                            Sponge.server().player(playerId).orElse(null);
+                    if (player == null || !arena.name()
+                            .equals(this.playerArenas.get(playerId))) {
+                        return;
+                    }
+                    final PlayerMatchState state = arena.player(playerId);
+                    if (state == null) {
+                        return;
+                    }
+                    final LocationPoint target = !state.alive()
+                            && state.deathLocation() != null
+                            ? state.deathLocation() : this.spawnFor(arena, state);
+                    final Optional<ServerWorld> world = this.arenaWorld(arena);
+                    final boolean wrongWorld = world.isEmpty()
+                            || !player.world().key().equals(world.get().key());
+                    final double dx = player.position().x() - target.x();
+                    final double dz = player.position().z() - target.z();
+                    if (!wrongWorld && dx * dx + dz * dz <= 576.0) {
+                        return;
+                    }
+                    this.placeAfterRespawn(playerId, arena, 0, verifyDepth + 1);
+                })
+                .build());
+    }
+
+    /**
+     * 复查落点是否真的生效：玩家必须已在竞技场世界且接近目标坐标，
+     * 否则视为失败（原版重生位置或客户端回包可能覆盖传送）。
+     */
+    private boolean arrived(final ServerPlayer player, final ArenaRuntime arena,
+            final LocationPoint target) {
+        final Optional<ServerWorld> world = this.arenaWorld(arena);
+        if (world.isEmpty() || !player.world().key().equals(world.get().key())) {
+            return false;
+        }
+        final double dy = player.position().y() - target.y();
+        return Math.abs(dy) <= 8.0
+                && new LocationPoint(player.position().x(), player.position().y(),
+                        player.position().z()).horizontalDistanceSquared(target) <= 16.0;
+    }
+
+    /**
+     * 用原版命令校正游戏模式并复查。SpongeNeo 的 {@code gameMode().set()} 在
+     * 该环境下不生效，命令执行又是异步的，所以隔几个 tick 再核对一次。
+     */
+    private void ensureMode(final UUID playerId, final ArenaRuntime arena,
+            final boolean spectator, final int attempt) {
+        final ServerPlayer player = Sponge.server().player(playerId).orElse(null);
+        if (player == null || !arena.name().equals(this.playerArenas.get(playerId))) {
+            return;
+        }
+        final PlayerMatchState state = arena.player(playerId);
+        if (state == null || state.alive() != !spectator) {
+            // 阵亡/复活状态已经变化：不要用旧目标覆盖新模式。
+            return;
+        }
+        if (player.gameMode().get().equals(
+                spectator ? GameModes.SPECTATOR.get() : GameModes.ADVENTURE.get())) {
+            return;
+        }
+        this.setGameMode(player, spectator ? "spectator" : "adventure");
+        if (attempt + 1 < MODE_CHECK_ATTEMPTS) {
+            Sponge.server().scheduler().submit(Task.builder()
+                    .plugin(this.plugin)
+                    .delay(Ticks.of(RESPAWN_RETRY_TICKS))
+                    .execute(() -> this.ensureMode(playerId, arena, spectator,
+                            attempt + 1))
+                    .build());
+        }
+    }
+
+    /**
+     * 记录死亡点。若玩家不是死在竞技场世界（例如被其它插件传走），不要把
+     * 那个坐标当成竞技场落点，交给队伍出生点兜底。
+     */
+    private LocationPoint deathPoint(final ServerPlayer victim,
+            final ArenaRuntime arena) {
+        final boolean inArenaWorld = this.arenaWorld(arena)
+                .map(world -> world.key().equals(victim.world().key()))
+                .orElse(false);
+        if (!inArenaWorld) {
+            return null;
+        }
+        return new LocationPoint(victim.position().x(), victim.position().y(),
+                victim.position().z());
     }
 
     /**
@@ -908,6 +1104,10 @@ public final class GameManager {
                 }
                 state.alive(true);
                 state.lastDamager(null);
+                // 新回合统一复活：旧的死亡点/等待重生标记立即失效，
+                // 否则稍后点重生会用到上一回合的坐标。
+                state.awaitingRespawn(false);
+                state.deathLocation(null);
                 this.setGameMode(player, "adventure");
                 player.health().set(player.maxHealth().get());
                 player.foodLevel().set(20);

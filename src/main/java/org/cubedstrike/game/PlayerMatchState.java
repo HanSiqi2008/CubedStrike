@@ -12,6 +12,7 @@ public final class PlayerMatchState {
     private boolean connected = true;
     private UUID lastDamager;
     private LocationPoint deathLocation;
+    private boolean awaitingRespawn;
 
     public PlayerMatchState(final UUID playerId, final int money) {
         this.playerId = playerId;
@@ -72,5 +73,18 @@ public final class PlayerMatchState {
 
     public void deathLocation(final LocationPoint deathLocation) {
         this.deathLocation = deathLocation;
+    }
+
+    /**
+     * 本次阵亡是否还没有完成“重生 + 落点”处理。阵亡时置位，
+     * {@code RespawnPlayerEvent.Post} 的落点处理成功或下一回合统一复活后清除，
+     * 用来避免对同一名玩家的重生重复传送。
+     */
+    public boolean awaitingRespawn() {
+        return this.awaitingRespawn;
+    }
+
+    public void awaitingRespawn(final boolean awaitingRespawn) {
+        this.awaitingRespawn = awaitingRespawn;
     }
 }
