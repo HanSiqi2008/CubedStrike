@@ -487,12 +487,17 @@ public final class GameManager {
             if (killerState != null && killerState.team() != state.team()) {
                 this.addMoney(killer, arena,
                         this.configs.main().economy().killReward());
-                this.broadcast(arena, killer.name() + " 击杀了 " + victim.name(),
-                        killerState.team().color());
+                final Component killFeed = Component.text(killer.name(),
+                        killerState.team().color())
+                        .append(Component.text(" 击败了 ", NamedTextColor.GRAY))
+                        .append(Component.text(victim.name(),
+                                state.team().color()));
+                this.broadcastComponent(arena, killFeed);
             }
         } else {
-            this.broadcast(arena, victim.name() + " 阵亡",
-                    NamedTextColor.GRAY);
+            this.broadcastComponent(arena,
+                    Component.text(victim.name(), state.team().color())
+                            .append(Component.text(" 阵亡", NamedTextColor.GRAY)));
         }
         // 死亡当刻先用原版命令切旁观。延迟任务只持有 UUID：原版重生会重建
         // 玩家实体，旧实体已被移除，对旧实体做任何操作都会静默失败。
@@ -640,7 +645,7 @@ public final class GameManager {
         this.clearC4Block(arena);
         this.addMoney(player, arena,
                 this.configs.main().economy().plantDefuseBonus());
-        this.broadcast(arena, player.name() + " 拆除了 C4！", NamedTextColor.BLUE);
+        this.broadcast(arena, "C4 已被拆除！", NamedTextColor.BLUE);
         this.endRound(arena, GameTeam.CT, RoundEndReason.C4_DEFUSED);
     }
 
@@ -1329,7 +1334,7 @@ public final class GameManager {
         arena.countdown(this.configs.main().time().c4Time());
         this.addMoney(player, arena,
                 this.configs.main().economy().plantDefuseBonus());
-        this.broadcast(arena, player.name() + " 安放了 C4！", NamedTextColor.RED);
+        this.broadcast(arena, "C4 已被安放！", NamedTextColor.RED);
     }
 
     private void explodeC4(final ArenaRuntime arena, final Vector3i position) {
@@ -1611,6 +1616,8 @@ public final class GameManager {
             // 死亡后立即重生：避免死亡界面拖到缓冲期之后才点重生，
             // 导致最后一名玩家错过旁观/下一回合的窗口。
             api.setGameRule(arena.name(), "doImmediateRespawn", "true");
+            // 统一走插件的彩色击杀播报，关掉原版带名字的死讯。
+            api.setGameRule(arena.name(), "showDeathMessages", "false");
         });
         this.arenaWorld(arena).ifPresent(world -> world.properties().setDayTime(
                 MinecraftDayTime.of(Sponge.server(), Ticks.of(config.rule().mcTime()))));

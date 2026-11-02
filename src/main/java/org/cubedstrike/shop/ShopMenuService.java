@@ -102,7 +102,7 @@ public final class ShopMenuService {
                 gate, menuId, Map.copyOf(displays), menu, container);
         this.sessions.put(player.uniqueId(), session);
         this.menus.put(menu, session);
-        this.plugin.logger().info("[shop] open {} menu={} slots={} container={}",
+        this.plugin.logger().debug("[shop] open {} menu={} slots={} container={}",
                 player.name(), menuId, menu.capacity(), container != null);
         return Optional.empty();
     }
@@ -123,7 +123,7 @@ public final class ShopMenuService {
         event.setCancelled(true);
         final Optional<Slot> slot = event.slot();
         if (slot.isEmpty()) {
-            this.plugin.logger().info("[shop] click {} no slot ({})", player.name(),
+            this.plugin.logger().debug("[shop] click {} no slot ({})", player.name(),
                     event.getClass().getSimpleName());
             return;
         }
@@ -139,7 +139,7 @@ public final class ShopMenuService {
         if (event instanceof ClickContainerEvent.Drop
                 || event instanceof ClickContainerEvent.Drag
                 || event instanceof ClickContainerEvent.Double) {
-            this.plugin.logger().info("[shop] click {} slot {} {} ignored",
+            this.plugin.logger().debug("[shop] click {} slot {} {} ignored",
                     player.name(), slot.get().get(Keys.SLOT_INDEX).orElse(-1),
                     event.getClass().getSimpleName());
             return;
@@ -147,11 +147,11 @@ public final class ShopMenuService {
         final int menuSlot = slot.get().get(Keys.SLOT_INDEX).orElse(-1);
         final ShopDefinition product = this.productAt(menuSlot);
         if (product == null) {
-            this.plugin.logger().info("[shop] click {} menu slot {} has no product",
+            this.plugin.logger().debug("[shop] click {} menu slot {} has no product",
                     player.name(), menuSlot);
             return;
         }
-        this.plugin.logger().info("[shop] click {} slot {} buy {} (expected={} slotItem={})",
+        this.plugin.logger().debug("[shop] click {} slot {} buy {} (expected={} slotItem={})",
                 player.name(), menuSlot, product.name(),
                 describe(session.displays().get(menuSlot)), describe(slot.get().peek()));
         this.buy(player, session, product);
@@ -213,7 +213,7 @@ public final class ShopMenuService {
         }
         final Optional<String> denied = session.gate().check(player, arena);
         if (denied.isPresent()) {
-            this.plugin.logger().info("[shop] buy {} denied: {}", player.name(),
+            this.plugin.logger().debug("[shop] buy {} denied: {}", player.name(),
                     denied.get());
             this.message(player, denied.get(), NamedTextColor.RED);
             return;
@@ -223,7 +223,7 @@ public final class ShopMenuService {
             return;
         }
         if (state.money() < product.cost()) {
-            this.plugin.logger().info("[shop] buy {} rejected: money {} < {}",
+            this.plugin.logger().debug("[shop] buy {} rejected: money {} < {}",
                     player.name(), state.money(), product.cost());
             this.message(player, "经济点不足！", NamedTextColor.RED);
             return;
@@ -231,18 +231,18 @@ public final class ShopMenuService {
         final InventoryService.PurchasePlan plan =
                 this.inventories.planPurchase(player, product.items());
         if (!plan.success()) {
-            this.plugin.logger().info("[shop] buy {} plan failed: {}",
+            this.plugin.logger().debug("[shop] buy {} plan failed: {}",
                     player.name(), plan.error());
             this.message(player, plan.error(), NamedTextColor.RED);
             return;
         }
         if (!this.inventories.applyPurchase(player, plan)) {
-            this.plugin.logger().info("[shop] buy {} apply failed", player.name());
+            this.plugin.logger().debug("[shop] buy {} apply failed", player.name());
             this.message(player, "购买失败，背包未扣除经济点。", NamedTextColor.RED);
             return;
         }
         state.money(state.money() - product.cost());
-        this.plugin.logger().info("[shop] buy {} ok: {} for {}", player.name(),
+        this.plugin.logger().debug("[shop] buy {} ok: {} for {}", player.name(),
                 product.name(), product.cost());
         this.message(player, "已购买 " + product.name(), NamedTextColor.GREEN);
     }
