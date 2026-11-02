@@ -88,3 +88,11 @@ required:
 
 These require a client, usable arena assets and preferably the optional mods
 used by the production item configuration.
+
+## 已知环境问题
+
+- 2026-11-02 23:39/23:55 出现 `world\level.dat -> level.dat_old` 重命名失败
+  （文件被其它进程占用），发生在“旧服务端未完全退出就启动新实例”的窗口内。
+  重启前应先确认旧 java 进程已结束。
+- 2026-11-03 00:17 玩家执行 `/stop`，服务端正常保存并退出
+  （`All dimensions are saved`），无数据丢失报告。
