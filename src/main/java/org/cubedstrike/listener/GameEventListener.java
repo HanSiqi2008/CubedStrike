@@ -21,6 +21,7 @@ import org.spongepowered.api.event.entity.DestructEntityEvent;
 import org.spongepowered.api.event.entity.MoveEntityEvent;
 import org.spongepowered.api.event.entity.living.player.RespawnPlayerEvent;
 import org.spongepowered.api.event.item.inventory.ChangeInventoryEvent;
+import org.spongepowered.api.event.item.inventory.DropItemEvent;
 import org.spongepowered.api.event.item.inventory.InteractItemEvent;
 import org.spongepowered.api.event.item.inventory.UseItemStackEvent;
 import org.spongepowered.api.event.item.inventory.container.ClickContainerEvent;
@@ -108,6 +109,32 @@ public final class GameEventListener {
         if (player != null && this.games.finishItemUse(player,
                 event.itemStackInUse().asMutable())) {
             event.setCancelled(true);
+        }
+    }
+
+    @Listener
+    public void onDropPre(final DropItemEvent.Pre event) {
+        final ServerPlayer player = event.cause().first(ServerPlayer.class)
+                .orElse(null);
+        if (player == null || this.games.arenaFor(player).isEmpty()) {
+            return;
+        }
+        final List<ItemStackSnapshot> keep = new java.util.ArrayList<>();
+        boolean removed = false;
+        for (final ItemStackSnapshot snapshot : event.droppedItems()) {
+            if (this.games.allowDrop(player, snapshot.asMutable())) {
+                keep.add(snapshot);
+            } else {
+                removed = true;
+            }
+        }
+        if (removed) {
+            // 商店物品/大厅内禁止丢弃：把禁用物品从掉落列表里移除。
+            event.droppedItems().clear();
+            event.droppedItems().addAll(keep);
+            if (keep.isEmpty()) {
+                event.setCancelled(true);
+            }
         }
     }
 

@@ -49,10 +49,16 @@ public final class MatchScoreboard {
         final List<String> lines = this.lines(player, arena, main);
         for (int index = 0; index < MAX_LINES; index++) {
             final String entry = "cs_line_" + index;
-            final String text = index < lines.size() ? lines.get(index) : "";
+            if (index >= lines.size()) {
+                // 本状态没有这么多行：移除多余的分数行，否则会在
+                // server-address 下方留下空白行。
+                objective.removeScore(entry);
+                continue;
+            }
             final Score score = objective.findOrCreateScore(entry);
             score.setScore(MAX_LINES - index);
-            score.setDisplay(Component.text(text.isEmpty() ? " " : text));
+            score.setDisplay(Component.text(lines.get(index).isEmpty()
+                    ? " " : lines.get(index)));
             score.setNumberFormat(ScoreFormat.blank());
         }
         // 每次更新都重新挂载：断线回调可能跳过 clear，单次挂载会让侧栏

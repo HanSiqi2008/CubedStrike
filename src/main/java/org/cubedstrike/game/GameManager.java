@@ -145,6 +145,7 @@ public final class GameManager {
             this.tickHunger(player);
         }
         for (final ArenaRuntime arena : List.copyOf(this.arenas.values())) {
+            this.enforceGameModes(arena);
             switch (arena.phase()) {
                 case LOBBY -> this.tickLobby(arena);
                 case PREPARE -> this.tickPrepare(arena);
@@ -711,14 +712,22 @@ public final class GameManager {
             // 阵亡：留在竞技场世界的死亡位置旁观，而不是去世界出生点。
             final LocationPoint death = state.deathLocation() == null
                     ? this.spawnFor(arena, state) : state.deathLocation();
-            this.onServer(() -> player.gameMode().set(GameModes.SPECTATOR.get()));
-            this.onServer(() -> this.maps.teleport(player, arena.config(), death)
-                    .exceptionally(error -> {
-                        this.plugin.logger().warn(
-                                "Could not return {} to their death spot: {}",
-                                player.name(), rootMessage(error));
-                        return null;
-                    }));
+            // 延后 2 tick：等原版重生把玩家真正放进目标世界后再切旁观/传送，
+            // 立即执行时 setLocation 会因世界切换中而失败。
+            Sponge.server().scheduler().submit(Task.builder()
+                    .plugin(this.plugin)
+                    .delay(Ticks.of(2))
+                    .execute(() -> {
+                        player.gameMode().set(GameModes.SPECTATOR.get());
+                        this.maps.teleport(player, arena.config(), death)
+                                .exceptionally(error -> {
+                                    this.plugin.logger().warn(
+                                            "Could not return {} to their death spot: {}",
+                                            player.name(), rootMessage(error));
+                                    return null;
+                                });
+                    })
+                    .build());
             return;
         }
         // 缓冲期内没点重生、下一回合已被 beginRound 复活：送回队伍出生点。
@@ -730,6 +739,24 @@ public final class GameManager {
                             player.name(), rootMessage(error));
                     return null;
                 }));
+    }
+
+    /**
+     * 每秒校正一次竞技场内玩家的游戏模式：存活=冒险，阵亡=旁观。
+     * 这样即使某次事件里 set 失败或原版重生改了模式，也会被纠正。
+     */
+    private void enforceGameModes(final ArenaRuntime arena) {
+        for (final PlayerMatchState state : arena.players().values()) {
+            Sponge.server().player(state.playerId()).ifPresent(player -> {
+                if (!state.alive()) {
+                    if (player.gameMode().get() != GameModes.SPECTATOR.get()) {
+                        player.gameMode().set(GameModes.SPECTATOR.get());
+                    }
+                } else if (player.gameMode().get() != GameModes.ADVENTURE.get()) {
+                    player.gameMode().set(GameModes.ADVENTURE.get());
+                }
+            });
+        }
     }
 
     private void tickLobby(final ArenaRuntime arena) {
