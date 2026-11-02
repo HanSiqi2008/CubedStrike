@@ -42,6 +42,14 @@ console and other system invocations, `root()` may be a server object.
 `getOpLevel() >= SpongePermissionService.getServerOpLevel()` 返回 TRUE
 （`UserSubject.java:127-140`），所以不能简单依赖 `hasPermission` 做 OP 回退。
 
+## 计分板
+
+不要用 `Scoreboard#clearSlot(DisplaySlot)` 清理侧栏：SpongeNeo 12 的实现会走到
+`ServerScoreboard.updateDisplaySlot(null)`，并在 `Objective.name()` 上抛 NPE
+（2026-11-02 实测：`/cs leave` 在等待大厅触发 `Cannot invoke Objective.name()
+because "objective" is null`）。清理插件自有的 per-player 记分板时，先把玩家
+切回原记分板，再对已摘下的板调用 `removeObjective(objective)` 即可。
+
 ## World state
 
 MultiWorldPlatform's `WorldInfo.loaded` distinguishes an existing but unloaded

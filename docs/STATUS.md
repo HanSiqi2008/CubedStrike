@@ -53,6 +53,10 @@ and resume checklist.
   全部通过
 - 最后一轮审计修复（`a72c7e6`）：重生落点、keepInventory、非玩家破坏 C4
   的记录清理
+- 测试服预置 5 个测试商品并成功加载（启动日志 5 shop entries），验收清单见
+  `docs/CLIENT-TEST.md`
+- 客户端实测修复 `/cs leave` 的计分板 NPE（Sponge 的 `Scoreboard#clearSlot`
+  缺陷），已重新部署，待复测
 - 污染窗口内 10 个文件、44 个 hunk 已逐条核对；修复 1 处 PvP 误禁缺陷
   （`d7ebb14`，仅代码与编译验证，未经真人复验）
 - Git 基线已建立（`f060cb2`），此后改动按提交记录可追溯

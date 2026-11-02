@@ -274,8 +274,16 @@ Current local test data:
 - Arena config: `run-test-server/config/cs-sponge/arena/test.toml`
 - Cache: `run-test-server/config/cs-sponge/arena/cache/test.zip`
 - The arena currently has `enabled = true`（本轮冲突测试后重新启用）。
-- `config/cs-sponge/shop/` 为空，插件报告 0 个商品；购买流程仍待配置和客户端。
+- `config/cs-sponge/shop/` 已放入 5 个测试商品（见上）。
 - RCON is enabled only on the local test server at port 25575.
+
+## 客户端实测修复
+
+- 2026-11-02 12:43，玩家在等待大厅执行 `/cs leave` 报
+  `Cannot invoke "Objective.name()" because "objective" is null`。
+  根因是 `MatchScoreboard.clear` 调用了 SpongeNeo 12 有缺陷的
+  `Scoreboard#clearSlot(DisplaySlot)`。已改为只移除本插件的 objective
+  （见 `docs/SPONGE_NOTES.md`）。修复后已重启部署，待玩家复测离开大厅流程。
 
 ## 版本控制
 
@@ -290,14 +298,14 @@ Current local test data:
 
 ## Important state at handoff
 
-- 测试服已重新启动（2026-11-02 08:39，Java PID 32276，端口 25565/25575 监听中），
-  启动日志 `CubedStrike ready with 1 arena definitions and 5 shop entries`，
-  `test` 竞技场已自动还原。
+- 测试服运行中（2026-11-02 12:46 重启，端口 25565/25575），
+  `CubedStrike ready with 2 arena definitions and 5 shop entries`，
+  `de_dust2` 与 `test` 两个竞技场均已在启动时还原。
 - 已预置 5 个测试商品（`run-test-server/config/cs-sponge/shop/test-*.toml`：
   铁剑 main、铁头盔 helmet、箭 x32 sub-ammo、雪球 x8 throwable、钻石镐 special），
   商店目录不再为空，客户端验收可测购买流程；验收步骤见 `docs/CLIENT-TEST.md`。
-- 已部署的插件 JAR 为 03:08 最终构建（155,944 字节，SHA-256
-  `C5A97A19…D1CD1`），包含 00:50 全部修复与 RCON 权限修复。
+- 已部署的插件 JAR 为 12:46 构建（155,918 字节，SHA-256
+  `176531F4…F109F7`），包含客户端实测发现的 `/cs leave` NPE 修复。
 - `output/` 已重新生成：`CubedStrike-0.0.1.jar` 为最终构建（SHA-256
   `C5A97A19…D1CD1`），`CSS.zip` 为当前源码与文档归档（不含缓存/日志）。
   这些产物反映当前状态，但仍未满足纲要的真人游玩验收。

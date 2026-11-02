@@ -71,7 +71,9 @@ public final class MatchScoreboard {
             player.setScoreboard(previous);
         }
         if (board != null) {
-            board.clearSlot(DisplaySlots.SIDEBAR);
+            // 不要调用 board.clearSlot(...): SpongeNeo 12 的
+            // ServerScoreboard.updateDisplaySlot(null) 会抛 NPE。这个记分板
+            // 已经从玩家身上摘下，只需移除本插件的 objective。
             board.objective(OBJECTIVE_NAME).ifPresent(board::removeObjective);
         }
     }
