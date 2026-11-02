@@ -114,14 +114,22 @@ public final class ShopMenuService {
         // 点击的槽位必须真的放着该商品的展示物；玩家背包同编号槽位不算。
         final ItemStack displayed = session.displays().get(slotIndex.get());
         final ItemStack clickedStack = clicked.get().peek();
-        if (displayed == null || clickedStack.isEmpty()
-                || !clickedStack.type().equals(displayed.type())) {
-            this.plugin.logger().info(
-                    "[shop] click {} slot {} display mismatch displayed={} clicked={}",
-                    player.name(), slotIndex.get(),
-                    displayed == null ? "null" : String.valueOf(displayed.type()),
-                    clickedStack.isEmpty() ? "empty"
-                            : String.valueOf(clickedStack.type()));
+        // Sponge 的 ViewableInventory 槽位在事件里 peek() 可能是空，
+        // 改从菜单容器本身读取该槽的内容。
+        final ItemStack menuStack = session.menu().slot(slotIndex.get())
+                .map(Slot::peek).orElse(ItemStack.empty());
+        this.plugin.logger().info(
+                "[shop] click {} slot {} displayed={} clicked={} menu={}",
+                player.name(), slotIndex.get(),
+                displayed == null ? "null" : String.valueOf(displayed.type()),
+                clickedStack.isEmpty() ? "empty" : String.valueOf(clickedStack.type()),
+                menuStack.isEmpty() ? "empty" : String.valueOf(menuStack.type()));
+        if (displayed == null || menuStack.isEmpty()
+                || !menuStack.type().equals(displayed.type())) {
+            return;
+        }
+        if (!clickedStack.isEmpty()
+                && !clickedStack.type().equals(displayed.type())) {
             return;
         }
         this.buy(player, session, product);
