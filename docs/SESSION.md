@@ -290,6 +290,16 @@ Current local test data:
   注册，导致伤害/死亡/物品/拾取/方块/重生/聊天/断线逻辑全部没有运行。
   已在插件构造时调用 `Sponge.eventManager().registerListeners(plugin, listener)`，
   提交 `8343F20B` 构建并重启部署。待玩家按同一路径复测。
+- 2026-11-02 13:06，商店物品 `minecraft:compass` 与 WorldEdit 的导航魔杖
+  （同样是指南针，右键传送）冲突：管理员右键“商店”时被 WorldEdit 传送，可能
+  卡进方块。处理：
+  1. 测试服 `config.toml` 的 `shop-item` 改为 `minecraft:clock`，
+     并用 `/cubedstrike reload main` 生效（`/cs` 会被 WorldEdit 截获，见
+     `SPONGE_NOTES.md`）；已在场的旧指南针需重新加入竞技场才会换成时钟。
+  2. 代码默认值也从 compass 改为 clock。
+  3. 传送落点增加安全修正：目标坐标若在方块内，向上/向下找一对可通过的方块，
+     避免把玩家卡进地里（提交 `84B54BDC` 构建）。
+  4. 仍建议管理员不要用指南针做 WorldEdit 导航魔杖，或改用其他物品。
 
 ## 版本控制
 

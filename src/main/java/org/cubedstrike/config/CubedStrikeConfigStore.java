@@ -249,7 +249,7 @@ public final class CubedStrikeConfigStore {
 
     public static MainConfig defaultMainConfig() {
         return new MainConfig(
-                new GameSettings("example.com", "minecraft:compass", 2, true,
+                new GameSettings("example.com", "minecraft:clock", 2, true,
                         16.0, 32.0, 2.0),
                 new TimeSettings(30, 10, 60, 180, 40, 5, 10),
                 new EconomySettings(800, 16_000, 300, 3_250, 3_500, 300,

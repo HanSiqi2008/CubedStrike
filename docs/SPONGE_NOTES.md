@@ -1,5 +1,19 @@
 # Sponge implementation notes
 
+## 命令别名与 WorldEdit 冲突
+
+CubedStrike 注册 `/cs`（别名 `/cubedstrike`）。安装 WorldEdit（Sponge 平台）后，
+WorldEdit 也占用了 `cs` 这个命令名（对应它的 `//cs`）。两个插件的别名冲突时，
+Sponge 按加载/注册顺序选择，结果可能把 `/cs` 路由到 WorldEdit 的原始命令；在
+RCON 上执行就会报
+`UnsupportedOperationException: Cannot wrap class net.minecraft.server.rcon.thread.RconClient`
+（WorldEdit 无法包装 RCON 的 cause），日志标为
+`Could not execute command 'cs ...' from plugin 'worldedit'`。
+
+实测：同一时刻 `/cubedstrike reload main` 正常，而 `/cs reload main` 被
+WorldEdit 截获。管理命令请优先使用 `/cubedstrike`；玩家侧 `/cs` 是否被截获
+取决于加载顺序，若失效改用 `/cubedstrike`。
+
 ## Command authorization
 
 SpongeAPI documents `CommandCause.subject()` as the subject selected for command

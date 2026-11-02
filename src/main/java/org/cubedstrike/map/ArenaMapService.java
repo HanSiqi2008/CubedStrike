@@ -154,9 +154,36 @@ public final class ArenaMapService {
                                             new IllegalStateException("竞技场世界未加载"));
                                     return;
                                 }
+                                final ServerWorld target = world.get();
+                                // 管理员标的坐标可能落在方块里或地板下；向上/向下
+                                // 找一对可通过的方块，避免把玩家卡进地里。
+                                final int x = (int) Math.floor(point.x());
+                                final int z = (int) Math.floor(point.z());
+                                int feet = (int) Math.floor(point.y());
+                                if (!(passable(target, x, feet, z)
+                                        && passable(target, x, feet + 1, z))) {
+                                    int found = Integer.MIN_VALUE;
+                                    for (int offset = 1; offset <= 6 && found == Integer.MIN_VALUE;
+                                            offset++) {
+                                        if (passable(target, x, feet + offset, z)
+                                                && passable(target, x, feet + offset + 1, z)) {
+                                            found = feet + offset;
+                                        }
+                                    }
+                                    for (int offset = 1; offset <= 6 && found == Integer.MIN_VALUE;
+                                            offset++) {
+                                        if (passable(target, x, feet - offset, z)
+                                                && passable(target, x, feet - offset + 1, z)) {
+                                            found = feet - offset;
+                                        }
+                                    }
+                                    if (found != Integer.MIN_VALUE) {
+                                        feet = found;
+                                    }
+                                }
                                 final boolean moved = player.setLocation(
-                                        ServerLocation.of(world.get(),
-                                                point.x(), point.y(), point.z()));
+                                        ServerLocation.of(target,
+                                                point.x(), feet + 0.001, point.z()));
                                 if (moved) {
                                     result.complete(null);
                                 } else {
@@ -167,6 +194,19 @@ public final class ArenaMapService {
                             .build());
                     return result;
                 }));
+    }
+
+    private static boolean passable(final ServerWorld world, final int x,
+            final int y, final int z) {
+        try {
+            final org.spongepowered.api.block.BlockType type =
+                    world.block(x, y, z).type();
+            return type.equals(org.spongepowered.api.block.BlockTypes.AIR.get())
+                    || type.equals(org.spongepowered.api.block.BlockTypes.CAVE_AIR.get())
+                    || type.equals(org.spongepowered.api.block.BlockTypes.VOID_AIR.get());
+        } catch (final RuntimeException error) {
+            return false;
+        }
     }
 
     public CompletableFuture<Void> teleportOut(final ServerPlayer player) {
