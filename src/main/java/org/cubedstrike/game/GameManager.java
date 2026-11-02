@@ -18,7 +18,11 @@ import org.spongepowered.api.ResourceKey;
 import org.spongepowered.api.Sponge;
 import org.spongepowered.api.block.BlockTypes;
 import org.spongepowered.api.data.Keys;
+import org.spongepowered.api.entity.Entity;
 import org.spongepowered.api.entity.Item;
+import org.spongepowered.api.entity.projectile.arrow.Arrow;
+import org.spongepowered.api.entity.projectile.arrow.SpectralArrow;
+import org.spongepowered.api.entity.living.player.gamemode.GameMode;
 import org.spongepowered.api.entity.living.player.gamemode.GameModes;
 import org.spongepowered.api.entity.living.player.server.ServerPlayer;
 import org.spongepowered.api.item.ItemTypes;
@@ -620,7 +624,7 @@ public final class GameManager {
     public void tickHunger(final ServerPlayer player) {
         final ArenaRuntime arena = this.arenaFor(player).orElse(null);
         if (arena != null && !arena.config().rule().naturalHunger()) {
-            player.foodLevel().set(player.maxFoodLevel().get());
+            player.offer(Keys.FOOD_LEVEL, player.maxFoodLevel().get());
         }
     }
 
@@ -951,11 +955,20 @@ public final class GameManager {
     }
 
     /**
-     * 通过原版命令设置游戏模式：Sponge 的 gameMode().set() 在部分
-     * SpongeNeo 12 环境下不生效，命令路径稳定。
+     * 设置游戏模式。优先用 {@code offer(Keys.GAME_MODE)}：SpongeNeo 12 里
+     * {@code gameMode().set()} 只改脱钩的快照值，不会写回玩家；offer 才会
+     * 走 ServerPlayerData 的 set 分支。回读校验失败时退回原版命令。
      */
     private void setGameMode(final ServerPlayer player, final String mode) {
-        this.runConsoleCommand("gamemode " + mode + " " + player.name());
+        final GameMode target = switch (mode) {
+            case "adventure" -> GameModes.ADVENTURE.get();
+            case "spectator" -> GameModes.SPECTATOR.get();
+            default -> GameModes.SURVIVAL.get();
+        };
+        player.offer(Keys.GAME_MODE, target);
+        if (player.gameMode().get() != target) {
+            this.runConsoleCommand("gamemode " + mode + " " + player.name());
+        }
     }
 
     private void tickLobby(final ArenaRuntime arena) {
@@ -1096,6 +1109,7 @@ public final class GameManager {
         arena.lastResult(null);
         this.removeCarrierItems(arena);
         this.clearDroppedItems(arena);
+        this.clearProjectiles(arena);
         for (final PlayerMatchState state : arena.players().values()) {
             Sponge.server().player(state.playerId()).ifPresent(player -> {
                 final boolean respawning = !state.alive();
@@ -1109,8 +1123,8 @@ public final class GameManager {
                 state.awaitingRespawn(false);
                 state.deathLocation(null);
                 this.setGameMode(player, "adventure");
-                player.health().set(player.maxHealth().get());
-                player.foodLevel().set(20);
+                player.offer(Keys.HEALTH, player.maxHealth().get());
+                player.offer(Keys.FOOD_LEVEL, 20);
                 player.offer(Keys.POTION_EFFECTS, List.of());
                 player.offer(Keys.DISPLAY_NAME, Component.text(player.name(),
                         state.team() == null ? NamedTextColor.WHITE : state.team().color()));
@@ -1199,6 +1213,7 @@ public final class GameManager {
             });
         }
         this.clearC4Block(arena);
+        this.clearProjectiles(arena);
         this.broadcastComponent(arena, winner.label()
                 .append(Component.text(" 赢得本回合", NamedTextColor.GREEN)));
         final GameTeam matchWinner = this.matchWinner(arena);
@@ -1348,7 +1363,7 @@ public final class GameManager {
                 final boolean hurt = player.damage(Math.max(1.0, damage), source);
                 if (!hurt && distance <= main.game().c4ExplodeRange()) {
                     // 极端情况下伤害事件被拒，范围内仍应直接死亡。
-                    player.health().set(0.0);
+                    player.offer(Keys.HEALTH, 0.0);
                 }
             });
         }
@@ -1393,6 +1408,15 @@ public final class GameManager {
                 .filter(Item.class::isInstance)
                 .toList()
                 .forEach(entity -> entity.remove()));
+    }
+
+    /** 回合结束/新回合开始前清掉还没落地的箭矢。 */
+    private void clearProjectiles(final ArenaRuntime arena) {
+        this.arenaWorld(arena).ifPresent(world -> world.entities().stream()
+                .filter(entity -> entity instanceof Arrow
+                        || entity instanceof SpectralArrow)
+                .toList()
+                .forEach(Entity::remove));
     }
 
     private void assignC4(final ArenaRuntime arena) {
@@ -1584,6 +1608,9 @@ public final class GameManager {
             // 纲要 2.6.3：死亡时除商店物品外全部掉落，不能依赖地图缓存里的
             // keepInventory 设置。
             api.setGameRule(arena.name(), "keepInventory", "false");
+            // 死亡后立即重生：避免死亡界面拖到缓冲期之后才点重生，
+            // 导致最后一名玩家错过旁观/下一回合的窗口。
+            api.setGameRule(arena.name(), "doImmediateRespawn", "true");
         });
         this.arenaWorld(arena).ifPresent(world -> world.properties().setDayTime(
                 MinecraftDayTime.of(Sponge.server(), Ticks.of(config.rule().mcTime()))));

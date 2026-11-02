@@ -1,21 +1,31 @@
 package org.cubedstrike.scoreboard;
 
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
 import org.cubedstrike.config.ArenaConfig;
 import org.cubedstrike.config.MainConfig;
 import org.cubedstrike.game.ArenaRuntime;
 import org.cubedstrike.game.GamePhase;
+import org.cubedstrike.game.GameTeam;
+import org.cubedstrike.game.PlayerMatchState;
+import org.spongepowered.api.Sponge;
 import org.spongepowered.api.entity.living.player.server.ServerPlayer;
+import org.spongepowered.api.entity.living.player.tab.TabList;
+import org.spongepowered.api.entity.living.player.tab.TabListEntry;
 import org.spongepowered.api.scoreboard.Score;
 import org.spongepowered.api.scoreboard.ScoreFormat;
 import org.spongepowered.api.scoreboard.Scoreboard;
+import org.spongepowered.api.scoreboard.Team;
+import org.spongepowered.api.scoreboard.Visibilities;
 import org.spongepowered.api.scoreboard.criteria.Criteria;
 import org.spongepowered.api.scoreboard.displayslot.DisplaySlots;
 import org.spongepowered.api.scoreboard.objective.Objective;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -62,8 +72,77 @@ public final class MatchScoreboard {
             score.setNumberFormat(ScoreFormat.blank());
         }
         // 每次更新都重新挂载：断线回调可能跳过 clear，单次挂载会让侧栏
-        // 在重连后永远不显示。
-        player.setScoreboard(scoreboard);
+        // 在重连后永远不显示。但已挂载同一块板时不要重复 setScoreboard，
+        // 否则每秒都会重发 team/objective 包，名牌会闪。
+        this.syncTeams(scoreboard, arena);
+        this.syncTabList(player, arena);
+        if (player.scoreboard() != scoreboard) {
+            player.setScoreboard(scoreboard);
+        }
+    }
+
+    /** 每块板注册 CT/T 两队，并设置“敌方看不到头顶名”。 */
+    private void syncTeams(final Scoreboard scoreboard, final ArenaRuntime arena) {
+        final Team ct = this.team(scoreboard, "cs_ct", NamedTextColor.BLUE);
+        final Team t = this.team(scoreboard, "cs_t", NamedTextColor.RED);
+        final Set<Component> ctMembers = new HashSet<>();
+        final Set<Component> tMembers = new HashSet<>();
+        for (final PlayerMatchState state : arena.players().values()) {
+            Sponge.server().player(state.playerId()).ifPresent(online -> {
+                final Component member = online.teamRepresentation();
+                if (state.team() == GameTeam.CT) {
+                    ctMembers.add(member);
+                } else {
+                    tMembers.add(member);
+                }
+            });
+        }
+        this.syncMembers(ct, ctMembers);
+        this.syncMembers(t, tMembers);
+    }
+
+    private Team team(final Scoreboard scoreboard, final String name,
+            final NamedTextColor color) {
+        return scoreboard.team(name).orElseGet(() -> {
+            final Team created = Team.builder()
+                    .name(name)
+                    .color(color)
+                    .nameTagVisibility(Visibilities.HIDE_FOR_OTHER_TEAMS)
+                    .build();
+            scoreboard.registerTeam(created);
+            return created;
+        });
+    }
+
+    private void syncMembers(final Team team, final Set<Component> wanted) {
+        for (final Component member : List.copyOf(team.members())) {
+            if (!wanted.contains(member)) {
+                team.removeMember(member);
+            }
+        }
+        for (final Component member : wanted) {
+            if (!team.members().contains(member)) {
+                team.addMember(member);
+            }
+        }
+    }
+
+    /** Tab 列表按观看者隐藏敌方条目（不 removeEntry，避免丢皮肤）。 */
+    private void syncTabList(final ServerPlayer viewer, final ArenaRuntime arena) {
+        final PlayerMatchState viewerState = arena.player(viewer.uniqueId());
+        if (viewerState == null) {
+            return;
+        }
+        final TabList tab = viewer.tabList();
+        for (final TabListEntry entry : tab.entries()) {
+            final UUID entryId = entry.profile().uniqueId();
+            final PlayerMatchState target = arena.player(entryId);
+            final boolean listed = target == null
+                    || target.team() == viewerState.team();
+            if (entry.listed() != listed) {
+                entry.setListed(listed);
+            }
+        }
     }
 
     public void clear(final ServerPlayer player) {
@@ -72,6 +151,12 @@ public final class MatchScoreboard {
         final Scoreboard board = this.boards.remove(playerId);
         if (!player.isOnline()) {
             return;
+        }
+        // 恢复被隐藏的 Tab 条目，避免离场后仍看不到其他玩家。
+        for (final TabListEntry entry : player.tabList().entries()) {
+            if (!entry.listed()) {
+                entry.setListed(true);
+            }
         }
         if (previous != null) {
             player.setScoreboard(previous);
