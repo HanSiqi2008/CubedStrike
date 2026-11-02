@@ -57,6 +57,11 @@ and resume checklist.
   `docs/CLIENT-TEST.md`
 - 客户端实测修复 `/cs leave` 的计分板 NPE（Sponge 的 `Scoreboard#clearSlot`
   缺陷），已重新部署，待复测
+- 2026-11-02 20:41 客户端确认：商店**单击**购买正常（日志
+  `[shop] click ... buy 雪球 x8` + `[shop] buy ... ok`），商店物品丢弃、
+  双击问题一并解决
+- 2026-11-02 20:51–20:52 客户端实测日志显示阵亡切旁观、下一回合回冒险、
+  离场回生存均按预期执行（`Set ... game mode to Spectator/Adventure/Survival`）
 - 污染窗口内 10 个文件、44 个 hunk 已逐条核对；修复 1 处 PvP 误禁缺陷
   （`d7ebb14`，仅代码与编译验证，未经真人复验）
 - Git 基线已建立（`f060cb2`），此后改动按提交记录可追溯
