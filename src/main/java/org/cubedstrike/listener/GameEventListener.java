@@ -128,10 +128,14 @@ public final class GameEventListener {
         if (player == null) {
             return;
         }
-        final ItemStack dropped = event.slot()
+        final ItemStack fromSlot = event.slot()
                 .map(Slot::peek)
-                .orElseGet(() -> event.cursorTransaction().original().asMutable());
-        if (!this.games.allowDrop(player, dropped)) {
+                .orElse(ItemStack.empty());
+        final ItemStack fromCursor = event.cursorTransaction().original().asMutable();
+        // 光标拖出窗口时 slot 可能是空的，真正被丢的是光标上的物品。
+        if ((!fromSlot.isEmpty() && !this.games.allowDrop(player, fromSlot))
+                || (!fromCursor.isEmpty()
+                && !this.games.allowDrop(player, fromCursor))) {
             event.setCancelled(true);
         }
     }

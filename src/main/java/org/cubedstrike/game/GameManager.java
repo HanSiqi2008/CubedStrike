@@ -232,6 +232,7 @@ public final class GameManager {
                     this.assignC4(arena);
                 }
             }
+            this.checkTeamForfeit(arena);
             if (arena.phase() == GamePhase.LOBBY
                     && arena.players().size() < arena.config().rule().minPlayer()) {
                 arena.countdown(this.configs.main().time().lobbyWaitingTime());
@@ -457,6 +458,8 @@ public final class GameManager {
         }
         this.inventories.removeShopItems(victim);
         state.alive(false);
+        state.deathLocation(new LocationPoint(victim.position().x(),
+                victim.position().y(), victim.position().z()));
         final ServerPlayer killer = this.killerFor(victim, state, source);
         if (arena.phase() == GamePhase.LIVE && killer != null
                 && !killer.uniqueId().equals(victim.uniqueId())) {
@@ -697,7 +700,7 @@ public final class GameManager {
             return;
         }
         final PlayerMatchState state = arena.player(player.uniqueId());
-        if (state == null || state.alive()) {
+        if (state == null) {
             return;
         }
         if (event instanceof org.spongepowered.api.event.entity.living.player
@@ -705,11 +708,20 @@ public final class GameManager {
             this.arenaWorld(arena).ifPresent(select::setDestinationWorld);
         }
         if (!state.alive()) {
+            // 阵亡：留在竞技场世界的死亡位置旁观，而不是去世界出生点。
+            final LocationPoint death = state.deathLocation() == null
+                    ? this.spawnFor(arena, state) : state.deathLocation();
             this.onServer(() -> player.gameMode().set(GameModes.SPECTATOR.get()));
+            this.onServer(() -> this.maps.teleport(player, arena.config(), death)
+                    .exceptionally(error -> {
+                        this.plugin.logger().warn(
+                                "Could not return {} to their death spot: {}",
+                                player.name(), rootMessage(error));
+                        return null;
+                    }));
             return;
         }
-        // 缓冲期内没点重生、下一回合已被 beginRound 复活的情况：把玩家送回
-        // 队伍出生点，而不是原版默认出生点。
+        // 缓冲期内没点重生、下一回合已被 beginRound 复活：送回队伍出生点。
         final LocationPoint spawn = this.spawnFor(arena, state);
         this.onServer(() -> this.maps.teleport(player, arena.config(), spawn)
                 .exceptionally(error -> {
@@ -866,7 +878,7 @@ public final class GameManager {
                 }
                 state.alive(true);
                 state.lastDamager(null);
-                player.gameMode().set(GameModes.SURVIVAL.get());
+                player.gameMode().set(GameModes.ADVENTURE.get());
                 player.health().set(player.maxHealth().get());
                 player.foodLevel().set(20);
                 player.offer(Keys.POTION_EFFECTS, List.of());
@@ -1001,6 +1013,34 @@ public final class GameManager {
         return null;
     }
 
+    /**
+     * 纲要要求：某个队伍全员退出（不是阵亡）时，直接判定最终胜负。
+     */
+    private void checkTeamForfeit(final ArenaRuntime arena) {
+        if (arena.phase() == GamePhase.LOBBY || arena.phase() == GamePhase.FINAL) {
+            return;
+        }
+        final boolean hasCt = arena.players().values().stream()
+                .anyMatch(state -> state.team() == GameTeam.CT);
+        final boolean hasT = arena.players().values().stream()
+                .anyMatch(state -> state.team() == GameTeam.T);
+        if (hasCt == hasT) {
+            return;
+        }
+        final GameTeam winner = hasCt ? GameTeam.CT : GameTeam.T;
+        this.broadcastComponent(arena,
+                Component.text("对方全员退出，", NamedTextColor.GOLD)
+                        .append(winner.label())
+                        .append(Component.text(" 获得最终胜利", NamedTextColor.GOLD)));
+        arena.finalWinner(winner);
+        arena.phase(GamePhase.FINAL);
+        arena.countdown(this.configs.main().time().endWaitingTime());
+        for (final PlayerMatchState state : arena.players().values()) {
+            Sponge.server().player(state.playerId())
+                    .ifPresent(this.inventories::clear);
+        }
+    }
+
     private void evaluateElimination(final ArenaRuntime arena) {
         if (arena.phase() != GamePhase.LIVE) {
             return;
@@ -1069,12 +1109,42 @@ public final class GameManager {
                         : 1000.0 * (1.0 - (distance - main.game().c4ExplodeRange())
                         / (main.game().c4DamageFalloffRange()
                         - main.game().c4ExplodeRange()));
+                // 不带 block(ServerLocation)：SpongeNeo 在该 location 上取
+                // BlockSnapshot 会抛 “BlockSnapshot is null”，
+                // 导致整次爆炸伤害被中断。
                 final DamageSource source = DamageSource.builder()
                         .type(DamageTypes.EXPLOSION)
-                        .block(center)
                         .build();
-                player.damage(Math.max(1.0, damage), source);
+                final boolean hurt = player.damage(Math.max(1.0, damage), source);
+                if (!hurt && distance <= main.game().c4ExplodeRange()) {
+                    // 极端情况下伤害事件被拒，范围内仍应直接死亡。
+                    player.health().set(0.0);
+                }
             });
+        }
+        this.playExplosionEffects(world.get(), position);
+    }
+
+    private void playExplosionEffects(final ServerWorld world, final Vector3i position) {
+        final String dimension = world.key().asString();
+        final String x = Integer.toString(position.x());
+        final String y = Integer.toString(position.y());
+        final String z = Integer.toString(position.z());
+        this.runConsoleCommand("execute in " + dimension
+                + " run particle minecraft:explosion " + x + " " + y + " " + z
+                + " 1 1 1 0 5 force");
+        this.runConsoleCommand("execute in " + dimension
+                + " run playsound minecraft:entity.generic.explode master @a "
+                + x + " " + y + " " + z + " 1 1");
+    }
+
+    private void runConsoleCommand(final String command) {
+        try {
+            Sponge.server().commandManager().process(
+                    Sponge.systemSubject(), Sponge.systemSubject(), command);
+        } catch (final Exception error) {
+            this.plugin.logger().warn("Could not run '{}': {}", command,
+                    rootMessage(error));
         }
     }
 

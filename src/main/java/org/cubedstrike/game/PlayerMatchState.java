@@ -1,5 +1,7 @@
 package org.cubedstrike.game;
 
+import org.cubedstrike.config.LocationPoint;
+
 import java.util.UUID;
 
 public final class PlayerMatchState {
@@ -9,6 +11,7 @@ public final class PlayerMatchState {
     private boolean alive = true;
     private boolean connected = true;
     private UUID lastDamager;
+    private LocationPoint deathLocation;
 
     public PlayerMatchState(final UUID playerId, final int money) {
         this.playerId = playerId;
@@ -61,5 +64,13 @@ public final class PlayerMatchState {
 
     public void lastDamager(final UUID lastDamager) {
         this.lastDamager = lastDamager;
+    }
+
+    public LocationPoint deathLocation() {
+        return this.deathLocation;
+    }
+
+    public void deathLocation(final LocationPoint deathLocation) {
+        this.deathLocation = deathLocation;
     }
 }

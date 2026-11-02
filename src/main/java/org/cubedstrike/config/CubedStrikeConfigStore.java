@@ -270,8 +270,9 @@ public final class CubedStrikeConfigStore {
                                 InventoryType.KNIFE),
                         new KitItem("minecraft:arrow", "", 64,
                                 InventoryType.SUB_AMMO),
-                        new KitItem("minecraft:diamond_pickaxe", "", 1,
-                                InventoryType.SPECIAL)));
+                        new KitItem("minecraft:diamond_pickaxe",
+                                "[minecraft:can_break={blocks:[\"minecraft:obsidian\"]}]",
+                                1, InventoryType.SPECIAL)));
     }
 
     private MainConfig readMain(final Path file) throws IOException {

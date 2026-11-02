@@ -73,24 +73,24 @@ public final class ShopMenuService {
             menu.set(shop.menuSlot(), item.get());
             displays.put(shop.menuSlot(), item.get().copy());
         }
-        final UUID menuId = menu.get(Keys.UNIQUE_ID).orElseGet(UUID::randomUUID);
-        this.sessions.put(menuId, new MenuSession(player.uniqueId(), arena.name(), gate,
+        // 会话按玩家保存：ViewableInventory 的 identity 不一定以 UNIQUE_ID
+        // 键暴露，按菜单 UUID 查找会永远找不到会话。
+        this.sessions.put(player.uniqueId(), new MenuSession(arena.name(), gate,
                 Map.copyOf(displays)));
         player.openInventory(menu);
         return Optional.empty();
     }
 
     public void click(final ClickContainerEvent event) {
-        final UUID menuId = event.container().get(Keys.UNIQUE_ID).orElse(null);
-        final MenuSession session = menuId == null ? null : this.sessions.get(menuId);
+        final ServerPlayer player = event.cause().first(ServerPlayer.class).orElse(null);
+        if (player == null) {
+            return;
+        }
+        final MenuSession session = this.sessions.get(player.uniqueId());
         if (session == null) {
             return;
         }
         event.setCancelled(true);
-        final ServerPlayer player = event.cause().first(ServerPlayer.class).orElse(null);
-        if (player == null || !player.uniqueId().equals(session.playerId())) {
-            return;
-        }
         final Optional<Slot> clicked = event.slot();
         if (clicked.isEmpty()) {
             return;
@@ -105,24 +105,23 @@ public final class ShopMenuService {
         if (product == null) {
             return;
         }
-        // 点击的槽位必须真的是菜单里的那个商品槽位：玩家背包槽位的
-        // SLOT_INDEX 也在 0-53 内，不能只靠编号匹配就判定购买。
+        // 点击的槽位必须真的放着该商品的展示物；玩家背包同编号槽位不算。
         final ItemStack displayed = session.displays().get(slotIndex.get());
-        if (displayed == null || ItemStackComparators.IGNORE_SIZE.get()
-                .compare(displayed, clicked.get().peek()) != 0) {
+        final ItemStack clickedStack = clicked.get().peek();
+        if (displayed == null || clickedStack.isEmpty()
+                || !clickedStack.type().equals(displayed.type())) {
             return;
         }
         this.buy(player, session, product);
     }
 
     public void close(final InteractContainerEvent.Close event) {
-        event.container().get(Keys.UNIQUE_ID)
-                .ifPresent(this.sessions::remove);
+        event.cause().first(ServerPlayer.class)
+                .ifPresent(player -> this.sessions.remove(player.uniqueId()));
     }
 
     public void closeFor(final UUID playerId) {
-        this.sessions.entrySet().removeIf(entry ->
-                entry.getValue().playerId().equals(playerId));
+        this.sessions.remove(playerId);
     }
 
     private void buy(final ServerPlayer player, final MenuSession session,
@@ -170,7 +169,7 @@ public final class ShopMenuService {
         ArenaRuntime arena(String name);
     }
 
-    private record MenuSession(UUID playerId, String arenaName, PurchaseGate gate,
+    private record MenuSession(String arenaName, PurchaseGate gate,
             Map<Integer, ItemStack> displays) {
     }
 }

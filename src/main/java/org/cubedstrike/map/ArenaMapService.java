@@ -135,7 +135,14 @@ public final class ArenaMapService {
 
     public CompletableFuture<Void> teleport(final ServerPlayer player,
             final ArenaConfig arena, final LocationPoint point) {
-        return this.onServer(() -> this.api().teleport(player, arena.name())
+        // 已经在竞技场世界时不要调用 MultiWorldPlatform 的传世接口：
+        // transferToWorld 对同世界传送返回 false，会被误判为传送失败。
+        final ResourceKey arenaKey = this.api().keyForName(arena.name());
+        final boolean sameWorld = player.world().key().equals(arenaKey);
+        final CompletableFuture<Boolean> transfer = sameWorld
+                ? CompletableFuture.completedFuture(true)
+                : this.api().teleport(player, arena.name());
+        return this.onServer(() -> transfer
                 .thenCompose(success -> {
                     if (!success) {
                         return CompletableFuture.failedFuture(
@@ -146,7 +153,7 @@ public final class ArenaMapService {
                             .plugin(this.plugin)
                             .delay(Ticks.single())
                             .execute(() -> {
-                                final ResourceKey key = this.api().keyForName(arena.name());
+                                final ResourceKey key = arenaKey;
                                 final Optional<ServerWorld> world = Sponge.server()
                                         .worldManager().world(key);
                                 if (world.isEmpty()) {
