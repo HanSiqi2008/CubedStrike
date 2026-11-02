@@ -142,8 +142,19 @@ public final class GameEventListener {
     public void onDrop(final ChangeInventoryEvent.Drop event) {
         final ServerPlayer player = event.cause().first(ServerPlayer.class)
                 .orElse(null);
-        if (player != null && !this.games.allowDrop(player,
-                event.slot().peek())) {
+        if (player == null) {
+            return;
+        }
+        // slot().peek() 是物品扣出之后的空槽，必须读 transaction 的原始物品。
+        ItemStack dropped = ItemStack.empty();
+        for (final org.spongepowered.api.item.inventory.transaction.SlotTransaction tx
+                : event.transactions()) {
+            if (!tx.original().isEmpty()) {
+                dropped = tx.original().asMutable();
+                break;
+            }
+        }
+        if (!dropped.isEmpty() && !this.games.allowDrop(player, dropped)) {
             event.setCancelled(true);
         }
     }
@@ -155,9 +166,14 @@ public final class GameEventListener {
         if (player == null) {
             return;
         }
-        final ItemStack fromSlot = event.slot()
-                .map(Slot::peek)
-                .orElse(ItemStack.empty());
+        ItemStack fromSlot = ItemStack.empty();
+        for (final org.spongepowered.api.item.inventory.transaction.SlotTransaction tx
+                : event.transactions()) {
+            if (!tx.original().isEmpty()) {
+                fromSlot = tx.original().asMutable();
+                break;
+            }
+        }
         final ItemStack fromCursor = event.cursorTransaction().original().asMutable();
         // 光标拖出窗口时 slot 可能是空的，真正被丢的是光标上的物品。
         if ((!fromSlot.isEmpty() && !this.games.allowDrop(player, fromSlot))
@@ -170,6 +186,11 @@ public final class GameEventListener {
     @Listener
     public void onRespawn(final RespawnPlayerEvent event) {
         this.games.prepareRespawn(event);
+    }
+
+    @Listener
+    public void onRespawnPost(final RespawnPlayerEvent.Post event) {
+        this.games.finishRespawn(event);
     }
 
     @Listener

@@ -691,10 +691,27 @@ public final class GameManager {
     }
 
     /**
-     * Keeps dead arena players in the arena world as spectators after a
-     * vanilla respawn, instead of dropping them at the world spawn in survival.
+     * 重生前置阶段：只负责把目标世界改成竞技场世界；模式与落点交给
+     * {@link #finishRespawn}（RespawnPlayerEvent.Post）。
      */
     public void prepareRespawn(final org.spongepowered.api.event.entity.living.player.RespawnPlayerEvent event) {
+        final ServerPlayer player = event.entity();
+        final ArenaRuntime arena = this.arenaFor(player).orElse(null);
+        if (arena == null) {
+            return;
+        }
+        if (event instanceof org.spongepowered.api.event.entity.living.player
+                .RespawnPlayerEvent.SelectWorld select) {
+            this.arenaWorld(arena).ifPresent(select::setDestinationWorld);
+        }
+    }
+
+    /**
+     * 重生完成后设置模式与位置。Sponge 会在重生时重建玩家，前置阶段设置的
+     * 旁观模式会被覆盖，因此必须在 Post 阶段再做一次。
+     */
+    public void finishRespawn(
+            final org.spongepowered.api.event.entity.living.player.RespawnPlayerEvent.Post event) {
         final ServerPlayer player = event.entity();
         final ArenaRuntime arena = this.arenaFor(player).orElse(null);
         if (arena == null) {
@@ -704,41 +721,20 @@ public final class GameManager {
         if (state == null) {
             return;
         }
-        if (event instanceof org.spongepowered.api.event.entity.living.player
-                .RespawnPlayerEvent.SelectWorld select) {
-            this.arenaWorld(arena).ifPresent(select::setDestinationWorld);
-        }
-        if (!state.alive()) {
-            // 阵亡：留在竞技场世界的死亡位置旁观，而不是去世界出生点。
-            final LocationPoint death = state.deathLocation() == null
-                    ? this.spawnFor(arena, state) : state.deathLocation();
-            // 延后 2 tick：等原版重生把玩家真正放进目标世界后再切旁观/传送，
-            // 立即执行时 setLocation 会因世界切换中而失败。
-            Sponge.server().scheduler().submit(Task.builder()
-                    .plugin(this.plugin)
-                    .delay(Ticks.of(2))
-                    .execute(() -> {
-                        player.gameMode().set(GameModes.SPECTATOR.get());
-                        this.maps.teleport(player, arena.config(), death)
-                                .exceptionally(error -> {
-                                    this.plugin.logger().warn(
-                                            "Could not return {} to their death spot: {}",
-                                            player.name(), rootMessage(error));
-                                    return null;
-                                });
-                    })
-                    .build());
-            return;
-        }
-        // 缓冲期内没点重生、下一回合已被 beginRound 复活：送回队伍出生点。
-        final LocationPoint spawn = this.spawnFor(arena, state);
-        this.onServer(() -> this.maps.teleport(player, arena.config(), spawn)
+        final boolean dead = !state.alive();
+        final LocationPoint target = dead
+                ? (state.deathLocation() == null
+                        ? this.spawnFor(arena, state) : state.deathLocation())
+                : this.spawnFor(arena, state);
+        player.gameMode().set(dead
+                ? GameModes.SPECTATOR.get() : GameModes.ADVENTURE.get());
+        this.maps.teleport(player, arena.config(), target)
                 .exceptionally(error -> {
                     this.plugin.logger().warn(
-                            "Could not move {} to their arena spawn after respawn: {}",
+                            "Could not place {} after respawn: {}",
                             player.name(), rootMessage(error));
                     return null;
-                }));
+                });
     }
 
     /**

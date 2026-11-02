@@ -76,7 +76,7 @@ public final class ShopMenuService {
         // 会话按玩家保存：ViewableInventory 的 identity 不一定以 UNIQUE_ID
         // 键暴露，按菜单 UUID 查找会永远找不到会话。
         this.sessions.put(player.uniqueId(), new MenuSession(arena.name(), gate,
-                Map.copyOf(displays)));
+                Map.copyOf(displays), menu));
         player.openInventory(menu);
         return Optional.empty();
     }
@@ -116,8 +116,14 @@ public final class ShopMenuService {
     }
 
     public void close(final InteractContainerEvent.Close event) {
-        event.cause().first(ServerPlayer.class)
-                .ifPresent(player -> this.sessions.remove(player.uniqueId()));
+        event.cause().first(ServerPlayer.class).ifPresent(player -> {
+            final MenuSession session = this.sessions.get(player.uniqueId());
+            // 打开新容器时旧容器也会收到 Close；只有关闭的确实是商店菜单
+            // 时才删除会话，否则首击会被误删。
+            if (session != null && session.menu().equals(event.container())) {
+                this.sessions.remove(player.uniqueId());
+            }
+        });
     }
 
     public void closeFor(final UUID playerId) {
@@ -170,6 +176,6 @@ public final class ShopMenuService {
     }
 
     private record MenuSession(String arenaName, PurchaseGate gate,
-            Map<Integer, ItemStack> displays) {
+            Map<Integer, ItemStack> displays, ViewableInventory.Custom menu) {
     }
 }
