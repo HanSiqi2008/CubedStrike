@@ -102,3 +102,18 @@ used by the production item configuration.
   （`luckperms/luckperms-h2-v2.mv.db.bak-20261103`）并让 H2 重建新库，
   已用 `lp ... permission set` 验证可写（库文件增长、无保存错误）。
   旧库中的用户/组数据未迁移。
+
+## 2026-11-04 状态快照
+
+- 服务端：2026-11-04 01:57 由用户确认关闭，`All dimensions are saved`，
+  无残留 java 进程；端口 25565 已关闭。
+- 交付物：`output/CubedStrike-0.0.1.jar` 与部署 JAR 同为
+  `6D2E773AF5D6DD25`；最新提交 `d2576ac`。
+- 运行环境新增：LuckPerms 5.5.90、TACZ 1.1.8 + MCS2 枪包、LRTactical 0.4.3
+  等；TACZ 可用 `tacz reload` 热重载。
+- 已由真人客户端确认：加入/离场、商店单击购买与防丢、阵亡旁观、立即重生、
+  CT/T 颜色与头顶名/Tab 隐藏、C4 爆炸、单队弃权、拆弹镐、计分板七套布局、
+  `/cs gui` 与商店标题、命令反馈屏蔽。
+- 仍未完成：一次完整整局验收（`CLIENT-TEST.md` 全项）、TACZ/LRTactical
+  正式物品配置、LuckPerms 组/前缀配置。
+- 详细过程与启停规范见 `SESSION.md` 的“2026-11-02 晚 ~ 2026-11-04 续记”。

@@ -374,6 +374,76 @@ Current local test data:
    caches, logs and runtime server data out of `CSS.zip`.
 9. Stop the server cleanly and update this file/`STATUS.md` with actual evidence.
 
+## 2026-11-02 晚 ~ 2026-11-04 续记（客户端联调阶段）
+
+本节补齐上一次交接之后的所有实测与修复；提交号可在 `git log` 中对应。
+
+### 测试环境
+
+- 服务端：SpongeNeo 21.1.211-12.0.4-RC0 + Minecraft 1.21.1，JVM `-Xmx6G`。
+- 已安装（用户后加）：LuckPerms-Sponge 5.5.90、TACZ 1.1.8 + MCS2 枪包、
+  LRTactical 0.4.3、Berezka API、Quantified API、ysm 等；TACZ 用
+  `tacz reload` 可热重载，日志显示识别 `mcs2` 与 `tacz` 两个枪包。
+- 测试竞技场：`test`、`de_dust2`，均 `enabled = true`；5 个测试商品。
+- 管理与调试主要走 RCON（25575，密码 `<REDACTED_RCON_PASSWORD>`），
+  工具 `.tools\rcon.ps1`；LuckPerms 命令输出只写控制台、不回 RCON。
+
+### 主要修复批次（按提交顺序，详见 `git log`）
+
+1. `8343F20B` 之前：`GameEventListener` 从未注册导致伤害/死亡/物品/拾取/
+   方块/重生/聊天/断线逻辑全部失效——在插件构造时
+   `Sponge.eventManager().registerListeners(plugin, listener)`（`d68306a`）。
+2. 商店物品指南针与 WorldEdit 导航魔杖冲突（右键商店被传送）：测试服与代码
+   默认改为 `minecraft:clock`（`34e5026`）；同时记录 `/cs` 会被 WorldEdit
+   的 `//cs` 截获，RCON 上应使用 `/cubedstrike`。
+3. `Value.set()` 在 SpongeNeo 12 是脱钩快照：`gameMode()/health()/foodLevel()`
+   全部改为 `offer(Keys.*)`，并保留 `gamemode` 命令回退（`ebddb38`）。
+   对应研究见 `docs/RESEARCH-GAMEMODE.md`。
+4. 掉落/重生/商店：
+   - 商店会话改按玩家/菜单清单实例保存，单击购买（`5f3e1e2`、`67d1326`）；
+   - 掉落读取 `SlotTransaction.original()`，Q/光标拖出均丢不掉商店物品；
+   - `RespawnPlayerEvent.Post` 设置旁观与落点，重生落点带重试/校验；
+   - 断线不触发离场：新增 `Leave/Login/Join` 监听、`detachFromArena` 与
+     每秒离线兜底，重连清背包并回主世界出生点（`c78a24a`）。
+5. 体验项：
+   - 队伍头顶名/Tab 隐藏（per-player 记分板 Team + `nameTagVisibility`）；
+   - 竞技场世界 `doImmediateRespawn=true`，死亡无界面直接旁观；
+   - 回合结束/新回清理箭矢；
+   - `/cs gui` 单击加入、展示物不可拿取（`14d1809`）；
+   - 菜单标题改为“竞技场菜单”“商店”，必须用
+     `openInventory(inventory, Component)` 重载（`5c87056`）；
+   - 关闭命令反馈，消除 `/item replace` 的“已用[…]替换…的槽位”刷屏
+     （`4d3eacd`）；
+   - 计分板按用户给的七套模板重做，新增 `&0-&f/&r` 分段颜色解析
+     （`351e0b5`、`25d6da9`、`918b767`、`2b36fb6`、`d2576ac`）。
+
+### LuckPerms 只读事件（已处理）
+
+`luckperms-h2-v2.mv.db` 一度以只读打开，权限改动只写内存。尝试切换 YAML 失败
+（该构建缺 `org.yaml.snakeyaml.DumperOptions`）。最终备份旧库
+`luckperms/luckperms-h2-v2.mv.db.bak-20261103`，让 H2 重建新库，并用
+`lp user ... permission set` 验证写入成功。旧库中的用户/组数据未迁移。
+
+### 启停规范（重要）
+
+- 停服：RCON `stop` 后**轮询 java 进程直到退出**再启动新实例，否则会出现
+  `world\level.dat -> level.dat_old` 被占用、备份失败。
+- 启动：`run-test-server` 下
+  `.\jre-21.0.12.1\bin\java.exe @user_jvm_args.txt @libraries\net\neoforged\neoforge\21.1.257\win_args.txt --nogui`
+  （后台任务方式），日志出现 `Done (...)!`、`CubedStrike ready with 2 arena
+  definitions and 5 shop entries`、两个 `Arena '...' restored` 即就绪。
+- 部署：`CubedStrike/build/libs/CubedStrike-0.0.1.jar` → `run-test-server/mods/plugins/`。
+- 交付物：`output/CubedStrike-0.0.1.jar` 与 `output/CSS.zip` 需同步刷新。
+
+### 当前状态快照（2026-11-04 01:57）
+
+- 服务器已由用户确认关闭，日志 `All dimensions are saved`，无残留 java 进程。
+- 最新提交 `d2576ac`；部署 JAR 与 `output/` 均为 `6D2E773A…`。
+- 已实测通过：加入/离场、商店单击与防丢、阵亡旁观、立即重生、队伍颜色与
+  头顶名/Tab 隐藏、C4 爆炸、单队弃权、拆弹镐、计分板、菜单标题、命令反馈屏蔽。
+- 未完成：一次完整的真人整局验收（按 `CLIENT-TEST.md` 全项）、TACZ/LRTactical
+  正式物品配置、LuckPerms 组/前缀配置。
+
 
 
 

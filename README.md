@@ -76,5 +76,8 @@ read its relevant original sections whenever implementation rules or acceptance
 criteria are involved. See [docs/STATUS.md](docs/STATUS.md) for the
 implementation and verification matrix, and [docs/INCIDENTS.md](docs/INCIDENTS.md)
 for the subagent workspace-contamination record before deploying a production
-server.
+server. Sponge source-backed findings live in [docs/SPONGE_NOTES.md](docs/SPONGE_NOTES.md);
+the GameMode/DataHolder investigation is archived at
+[docs/RESEARCH-GAMEMODE.md](docs/RESEARCH-GAMEMODE.md), and the acceptance
+checklist is [docs/CLIENT-TEST.md](docs/CLIENT-TEST.md).
 

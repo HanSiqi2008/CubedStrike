@@ -96,3 +96,49 @@ Night Config is compile/test-only in this project because SpongeNeo supplies it
 at runtime. Packaging it into the plugin caused modular class-resolution
 conflicts in the test server.
 
+## Data values: set() vs offer()
+
+SpongeNeo 12 的 `DataHolder#gameMode()/health()/foodLevel()` 返回的
+`Value.Mutable` 是与 holder 脱钩的快照：`.set(x)` 只改本地对象，不会写回玩家，
+也不报错。写回必须用 `holder.offer(Keys.X, value)`，并回读校验（`offer` 的
+返回值总是 SUCCESS）。完整源码证据见 `docs/RESEARCH-GAMEMODE.md`。
+`/gamemode` 命令与 offer 最终走同一个原版方法，可作回退。
+
+## Custom inventory titles
+
+`ViewableInventory.Custom` 的 `getDisplayName()` 固定返回
+`"ViewableCustomInventory"`，因此给清单 `offer(Keys.DISPLAY_NAME, ...)` 不会
+改变玩家看到的窗口标题。标题必须通过
+`player.openInventory(inventory, Component)` 传入（`ServerPlayer.java:118`）。
+
+## Custom inventory click routing
+
+`ViewableInventory` 的 `UNIQUE_ID` 不保证可读，不能用它做会话键。可靠做法：
+
+- 会话按菜单清单实例保存（`IdentityHashMap<Inventory, Session>`）；
+- 点击时用 `ClickContainerEvent#container().viewed()` 反查菜单实例；
+- `Keys.SLOT_INDEX` 在 9x6 菜单为 0–53、玩家背包为 54–89，可据此区分；
+- 命中后先 `event.setCancelled(true)`，否则展示物会被拿进背包；
+- 点击事件处理期间不能 `player.closeInventory()`（原版会抛
+  `This player is currently modifying an open container`），需延后 1 tick。
+
+## Connection lifecycle
+
+`ServerSideConnectionEvent.Disconnect` 由 netty 线程异步发出，且可能在玩家
+已离开在线列表后才到，甚至漏发。稳定做法：
+
+- 同时监听 `ServerSideConnectionEvent.Leave`（服务器线程、实体有效）、
+  `Disconnect`（兜底）、`Login`/`Join`（重连重置）；
+- 处理统一调度回主线程并按 UUID 重新解析玩家；
+- 每 tick 核对名单中已离线的玩家，按断线处理，避免“幽灵玩家”让对局继续。
+
+## Per-arena gamerules
+
+`MultiWorldPlatform#setGameRule` 会持久化到 `config/multiworldplatform/worlds/<name>.conf`
+并对已加载世界生效；新世界需在创建/加载后重设。CubedStrike 在
+`configureArena` 里设置 `keepInventory=false`、`doImmediateRespawn=true`、
+`showDeathMessages=false`、`sendCommandFeedback=false` 等。
+
+`sendCommandFeedback=false` 用于屏蔽插件 `/item replace` 发装备时的原版回执；
+它也会隐藏其他原版命令反馈，插件自己的 `player.sendMessage` 不受影响。
+
