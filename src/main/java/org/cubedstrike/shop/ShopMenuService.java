@@ -76,7 +76,7 @@ public final class ShopMenuService {
                 .plugin(this.plugin)
                 .identity(menuId)
                 .build();
-        menu.offer(Keys.DISPLAY_NAME, Component.text("CubedStrike 商店"));
+        menu.offer(Keys.DISPLAY_NAME, Component.text("商店"));
         final Map<Integer, ItemStack> displays = new HashMap<>();
 
         for (final ShopDefinition shop : this.configs.shops().values()) {

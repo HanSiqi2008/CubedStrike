@@ -69,6 +69,8 @@ public final class GameManager {
     private final Set<UUID> teleporting = new HashSet<>();
     /** 断线时未能完成清理、需要在重新加入时重置的玩家。 */
     private final Set<UUID> rejoinResets = new HashSet<>();
+    /** 是否已经把全部世界的命令反馈关闭（只做一次）。 */
+    private boolean commandFeedbackMuted;
     /** 重生落点最多尝试次数（每次间隔 {@link #RESPAWN_RETRY_TICKS} tick）。 */
     private static final int RESPAWN_PLACE_ATTEMPTS = 4;
     /** 游戏模式命令的复查次数：命令是异步执行的，需隔 tick 复核。 */
@@ -153,6 +155,7 @@ public final class GameManager {
     }
 
     public void tick() {
+        this.muteCommandFeedback();
         this.detectMissingPlayers();
         final Map<UUID, ServerPlayer> online = new HashMap<>();
         for (final ServerPlayer player : Sponge.server().onlinePlayers()) {
@@ -1611,6 +1614,21 @@ public final class GameManager {
                 + x + " " + y + " " + z + " 1 1");
     }
 
+    /**
+     * 关闭各世界的命令反馈：插件用 {@code /item replace} 发装备时，原版会向
+     * 玩家聊天栏回显“已用[xxx]替换xxx的槽位”，影响观感。
+     */
+    private void muteCommandFeedback() {
+        if (this.commandFeedbackMuted) {
+            return;
+        }
+        this.commandFeedbackMuted = true;
+        for (final ServerWorld world : Sponge.server().worldManager().worlds()) {
+            this.runConsoleCommand("execute in " + world.key().asString()
+                    + " run gamerule sendCommandFeedback false");
+        }
+    }
+
     private void runConsoleCommand(final String command) {
         try {
             Sponge.server().commandManager().process(
@@ -1842,6 +1860,8 @@ public final class GameManager {
             api.setGameRule(arena.name(), "doImmediateRespawn", "true");
             // 统一走插件的彩色击杀播报，关掉原版带名字的死讯。
             api.setGameRule(arena.name(), "showDeathMessages", "false");
+            // 插件发装备用 /item replace，关闭命令反馈避免聊天栏刷屏。
+            api.setGameRule(arena.name(), "sendCommandFeedback", "false");
         });
         this.arenaWorld(arena).ifPresent(world -> world.properties().setDayTime(
                 MinecraftDayTime.of(Sponge.server(), Ticks.of(config.rule().mcTime()))));

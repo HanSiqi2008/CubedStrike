@@ -59,7 +59,7 @@ public final class ArenaMenuService {
                 .plugin(this.plugin)
                 .identity(UUID.randomUUID())
                 .build();
-        menu.offer(Keys.DISPLAY_NAME, Component.text("选择竞技场"));
+        menu.offer(Keys.DISPLAY_NAME, Component.text("竞技场菜单"));
         final Map<Integer, String> slots = new HashMap<>();
         final List<ArenaRuntime> available = this.games.arenas().values().stream()
                 .filter(arena -> arena.config().map().enabled())
