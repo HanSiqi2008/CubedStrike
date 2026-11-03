@@ -50,9 +50,11 @@ public final class MatchScoreboard {
             objective = Objective.builder()
                     .name(OBJECTIVE_NAME)
                     .criterion(Criteria.DUMMY)
-                    .displayName(Component.text("警匪大战"))
+                    .displayName(Component.text("警匪大战", NamedTextColor.GOLD))
                     .build();
             scoreboard.addObjective(objective);
+        } else {
+            objective.setDisplayName(Component.text("警匪大战", NamedTextColor.GOLD));
         }
         scoreboard.updateDisplaySlot(objective, DisplaySlots.SIDEBAR);
 
@@ -183,8 +185,6 @@ public final class MatchScoreboard {
                 final boolean ready = arena.players().size() >= config.rule().minPlayer();
                 yield ready
                         ? List.of(
-                                "&6警匪大战",
-                                "",
                                 "&7地图: ${cs-sponge:display-name}",
                                 "&7玩家: ${cs-sponge:arena-player}/${cs-sponge:max-player}",
                                 "",
@@ -192,8 +192,6 @@ public final class MatchScoreboard {
                                 "",
                                 server)
                         : List.of(
-                                "&6警匪大战",
-                                "",
                                 "&7地图: &2${cs-sponge:display-name}",
                                 "&7玩家: &e${cs-sponge:arena-player}&f/&2${cs-sponge:max-player}",
                                 "",
