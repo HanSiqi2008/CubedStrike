@@ -82,7 +82,10 @@ public final class ArenaMenuService {
             slot++;
         }
         // openInventory 返回的容器就是玩家随后打开的实例，用于识别事件容器。
-        final Container container = player.openInventory(menu).orElse(null);
+        // 标题必须通过带 displayName 的重载传入：ViewableCustomInventory 的
+        // getDisplayName() 固定返回 "ViewableCustomInventory"。
+        final Container container = player.openInventory(menu,
+                Component.text("竞技场菜单")).orElse(null);
         this.menus.put(menu, new Session(player.uniqueId(),
                 Map.copyOf(slots), menu, container));
     }

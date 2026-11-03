@@ -93,7 +93,8 @@ public final class ShopMenuService {
         }
         // openInventory 返回的就是玩家随后真正打开的容器实例（Sponge 里等同于
         // player.containerMenu），用来做“容器即商店菜单”的身份比对。
-        final Container container = player.openInventory(menu).orElse(null);
+        final Container container = player.openInventory(menu,
+                Component.text("商店")).orElse(null);
         final MenuSession previous = this.sessions.remove(player.uniqueId());
         if (previous != null) {
             this.menus.remove(previous.menu(), previous);
