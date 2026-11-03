@@ -7,6 +7,7 @@ import org.cubedstrike.game.ArenaRuntime;
 import org.cubedstrike.game.ArenaStatus;
 import org.cubedstrike.game.GameManager;
 import org.cubedstrike.game.GamePhase;
+import org.spongepowered.api.Sponge;
 import org.spongepowered.api.data.Keys;
 import org.spongepowered.api.entity.living.player.server.ServerPlayer;
 import org.spongepowered.api.event.item.inventory.container.ClickContainerEvent;
@@ -18,6 +19,8 @@ import org.spongepowered.api.item.inventory.Inventory;
 import org.spongepowered.api.item.inventory.ItemStack;
 import org.spongepowered.api.item.inventory.Slot;
 import org.spongepowered.api.item.inventory.type.ViewableInventory;
+import org.spongepowered.api.scheduler.Task;
+import org.spongepowered.api.util.Ticks;
 import org.spongepowered.plugin.PluginContainer;
 
 import java.util.HashMap;
@@ -100,28 +103,55 @@ public final class ArenaMenuService {
         if (slot.isEmpty()) {
             return;
         }
-        if (slot.get().viewedSlot().parent() != session.menu()) {
-            return; // 玩家背包槽位
-        }
         if (event instanceof ClickContainerEvent.Drop
                 || event instanceof ClickContainerEvent.Drag
                 || event instanceof ClickContainerEvent.Double) {
+            this.plugin.logger().info("[gui] {} ignored {}", player.name(),
+                    event.getClass().getSimpleName());
             return;
         }
         final int index = slot.get().get(Keys.SLOT_INDEX).orElse(-1);
+        // 9x6 菜单占 0..53，玩家背包槽位从 54 开始；用编号区分即可，
+        // 不能依赖 viewedSlot().parent() 的实例相等（可能是包装对象）。
+        if (index < 0 || index >= 54) {
+            this.plugin.logger().info("[gui] {} clicked player inventory slot {}",
+                    player.name(), index);
+            return;
+        }
         final String arena = session.slots().get(index);
+        this.plugin.logger().info("[gui] {} clicked slot {} -> {} (session={})",
+                player.name(), index, arena, session.playerId());
         if (arena == null) {
             return;
         }
         try {
             CommandPermissionGate.requireUser(event.cause(), "cs.join");
         } catch (final IllegalStateException error) {
+            this.plugin.logger().info("[gui] {} denied: {}", player.name(),
+                    error.getMessage());
             player.sendMessage(Component.text(error.getMessage(), NamedTextColor.RED));
             return;
         }
-        player.closeInventory();
-        this.games.join(player, arena).ifPresent(message ->
-                player.sendMessage(Component.text(message, NamedTextColor.RED)));
+        // 点击事件处理期间原版禁止关闭容器（"Closing it must be delayed!"），
+        // 因此延后 1 tick 再关菜单并加入竞技场。
+        this.menus.remove(session.menu());
+        Sponge.server().scheduler().submit(Task.builder()
+                .plugin(this.plugin)
+                .delay(Ticks.single())
+                .execute(() -> {
+                    final ServerPlayer current =
+                            Sponge.server().player(player.uniqueId()).orElse(null);
+                    if (current == null) {
+                        return;
+                    }
+                    current.closeInventory();
+                    final Optional<String> failure = this.games.join(current, arena);
+                    this.plugin.logger().info("[gui] {} join {} -> {}",
+                            current.name(), arena, failure.orElse("ok"));
+                    failure.ifPresent(message -> current.sendMessage(
+                            Component.text(message, NamedTextColor.RED)));
+                })
+                .build());
     }
 
     /** 判断事件容器是不是该玩家的竞技场菜单，并返回对应会话。 */
