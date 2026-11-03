@@ -30,6 +30,7 @@ import org.spongepowered.api.event.cause.entity.damage.DamageTypes;
 import org.spongepowered.api.event.cause.entity.damage.source.DamageSource;
 import org.spongepowered.api.item.inventory.ItemStack;
 import org.spongepowered.api.item.inventory.ItemStackSnapshot;
+import org.spongepowered.api.item.inventory.Slot;
 import org.spongepowered.api.scheduler.Task;
 import org.spongepowered.api.util.MinecraftDayTime;
 import org.spongepowered.api.util.Ticks;
@@ -66,6 +67,8 @@ public final class GameManager {
     private final Map<UUID, String> playerArenas = new HashMap<>();
     private final Map<UUID, String> setupPlayers = new HashMap<>();
     private final Set<UUID> teleporting = new HashSet<>();
+    /** 断线时未能完成清理、需要在重新加入时重置的玩家。 */
+    private final Set<UUID> rejoinResets = new HashSet<>();
     /** 重生落点最多尝试次数（每次间隔 {@link #RESPAWN_RETRY_TICKS} tick）。 */
     private static final int RESPAWN_PLACE_ATTEMPTS = 4;
     /** 游戏模式命令的复查次数：命令是异步执行的，需隔 tick 复核。 */
@@ -150,6 +153,7 @@ public final class GameManager {
     }
 
     public void tick() {
+        this.detectMissingPlayers();
         final Map<UUID, ServerPlayer> online = new HashMap<>();
         for (final ServerPlayer player : Sponge.server().onlinePlayers()) {
             online.put(player.uniqueId(), player);
@@ -219,42 +223,15 @@ public final class GameManager {
     }
 
     public Optional<String> leave(final ServerPlayer player, final boolean disconnected) {
-        final String arenaName = this.playerArenas.remove(player.uniqueId());
-        if (arenaName == null) {
+        final boolean inArena = this.playerArenas.containsKey(player.uniqueId())
+                || this.arenaContaining(player.uniqueId()).isPresent();
+        if (!inArena) {
+            this.playerArenas.remove(player.uniqueId());
             this.setupPlayers.remove(player.uniqueId());
             this.scoreboards.clear(player);
             return Optional.of("你不在竞技场中。");
         }
-        final ArenaRuntime arena = this.arenas.get(arenaName);
-        if (arena == null) {
-            return Optional.empty();
-        }
-        final PlayerMatchState state = arena.player(player.uniqueId());
-        if (state != null) {
-            state.connected(false);
-            state.alive(false);
-            final boolean carried = arena.carrier()
-                    .filter(player.uniqueId()::equals).isPresent();
-            arena.removePlayer(player.uniqueId());
-            if (carried) {
-                arena.c4Carrier(null);
-                this.removeCarrierItems(arena);
-                if (arena.c4() == null) {
-                    // 提前离场也要把 C4 交给留下的 T，否则本回合没有炸弹。
-                    this.assignC4(arena);
-                }
-            }
-            this.checkTeamForfeit(arena);
-            if (arena.phase() == GamePhase.LOBBY
-                    && arena.players().size() < arena.config().rule().minPlayer()) {
-                arena.countdown(this.configs.main().time().lobbyWaitingTime());
-            }
-        }
-        if (!this.hasConnectedPlayers(arena)) {
-            this.endEmptyArena(arena);
-        } else {
-            this.evaluateElimination(arena);
-        }
+        this.detachFromArena(player.uniqueId());
         this.inventories.clear(player);
         this.scoreboards.clear(player);
         this.shops.closeFor(player.uniqueId());
@@ -262,45 +239,283 @@ public final class GameManager {
         player.offer(Keys.DISPLAY_NAME, Component.text(player.name()));
         if (!disconnected && player.isOnline()) {
             this.maps.teleportOut(player).exceptionally(error -> {
-                this.plugin.logger().warn("Could not send {} out of arena {}: {}",
-                        player.name(), arena.name(), rootMessage(error));
+                this.plugin.logger().warn("Could not send {} out of arena: {}",
+                        player.name(), rootMessage(error));
                 return null;
             });
         }
         return Optional.empty();
     }
 
+    /**
+     * 玩家直接断线：语义等同 {@code /cs leave}。Sponge 的断线事件可能在
+     * 异步线程触发，也可能在玩家被移出在线列表之后才到，因此统一调度回主
+     * 线程并按 UUID 处理，不依赖在线实体是否存在。
+     */
     public void disconnect(final UUID playerId) {
-        final ServerPlayer online = Sponge.server().player(playerId).orElse(null);
-        if (online != null) {
-            this.leave(online, true);
+        if (playerId == null || !Sponge.isServerAvailable()) {
             return;
         }
-        final String arenaName = this.playerArenas.remove(playerId);
-        final ArenaRuntime arena = arenaName == null ? null : this.arenas.get(arenaName);
-        if (arena == null) {
+        if (Sponge.server().onMainThread()) {
+            this.handleDisconnect(playerId);
             return;
+        }
+        try {
+            this.onServer(() -> this.handleDisconnect(playerId));
+        } catch (final RuntimeException error) {
+            // 服务器正在关闭时调度器可能拒绝任务；此时玩家数据随关服保存，
+            // 下次登录仍会走 rejoinSpawn/handleRejoin 的兜底重置。
+            this.plugin.logger().debug(
+                    "Could not schedule disconnect cleanup for {}: {}",
+                    playerId, rootMessage(error));
+        }
+    }
+
+    private void handleDisconnect(final UUID playerId) {
+        final ArenaRuntime arena = this.detachFromArena(playerId);
+        if (arena == null) {
+            // 从未加入对局的玩家断线：不动其背包与位置。
+            return;
+        }
+        // 断线时背包清理可能因实体已移除/数据已保存而失效，标记下来在
+        // 重新加入时再做一次完整重置。
+        this.rejoinResets.add(playerId);
+        final ServerPlayer online = Sponge.server().player(playerId).orElse(null);
+        if (online == null) {
+            return;
+        }
+        this.inventories.clear(online);
+        this.scoreboards.clear(online);
+        this.shops.closeFor(playerId);
+        this.setGameMode(online, "survival");
+        online.offer(Keys.DISPLAY_NAME, Component.text(online.name()));
+        online.offer(Keys.POTION_EFFECTS, List.of());
+    }
+
+    /**
+     * 把玩家移出对局并触发与 {@code /cs leave} 相同的收尾判定：
+     * C4 转移、单队全退判负、淘汰、空场还原、人数不足结束。
+     *
+     * @return 玩家此前所在的竞技场；不在对局中时返回 {@code null}
+     */
+    private ArenaRuntime detachFromArena(final UUID playerId) {
+        final String arenaName = this.playerArenas.remove(playerId);
+        ArenaRuntime arena = arenaName == null ? null : this.arenas.get(arenaName);
+        if (arena == null) {
+            arena = this.arenaContaining(playerId).orElse(null);
+        }
+        if (arena == null) {
+            return null;
         }
         final PlayerMatchState state = arena.player(playerId);
+        final boolean carried = arena.carrier().filter(playerId::equals).isPresent();
         if (state != null) {
             state.connected(false);
             state.alive(false);
             arena.removePlayer(playerId);
-            if (arena.phase() == GamePhase.LOBBY
-                    && arena.players().size() < arena.config().rule().minPlayer()) {
-                arena.countdown(this.configs.main().time().lobbyWaitingTime());
-            }
         }
-        if (arena.carrier().filter(playerId::equals).isPresent()) {
+        if (carried) {
             arena.c4Carrier(null);
             this.removeCarrierItems(arena);
-            this.assignC4(arena);
+            if (arena.c4() == null) {
+                // 提前离场也要把 C4 交给留下的 T，否则本回合没有炸弹。
+                this.assignC4(arena);
+            }
         }
+        if (arena.phase() == GamePhase.LOBBY
+                && arena.players().size() < arena.config().rule().minPlayer()) {
+            arena.countdown(this.configs.main().time().lobbyWaitingTime());
+        }
+        this.checkTeamForfeit(arena);
         if (!this.hasConnectedPlayers(arena)) {
             this.endEmptyArena(arena);
         } else {
             this.evaluateElimination(arena);
+            this.abortIfUnderstaffed(arena);
         }
+        return arena;
+    }
+
+    /**
+     * 断线事件在 Sponge 中可能异步或丢失：每个 tick 核对一次对局名单，
+     * 已不在线的玩家按断线处理，避免回合/比赛继续带着“幽灵玩家”。
+     */
+    private void detectMissingPlayers() {
+        for (final ArenaRuntime arena : List.copyOf(this.arenas.values())) {
+            for (final UUID playerId : List.copyOf(arena.players().keySet())) {
+                final PlayerMatchState state = arena.player(playerId);
+                if (state == null || !state.connected()) {
+                    continue;
+                }
+                if (Sponge.server().player(playerId).isEmpty()) {
+                    this.plugin.logger().info(
+                            "Arena player {} is offline without a disconnect event;"
+                                    + " treating as left", playerId);
+                    this.handleDisconnect(playerId);
+                }
+            }
+        }
+    }
+
+    private Optional<ArenaRuntime> arenaContaining(final UUID playerId) {
+        for (final ArenaRuntime arena : this.arenas.values()) {
+            if (arena.player(playerId) != null) {
+                return Optional.of(arena);
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** 对局中人数已低于 min-player：不能无限继续，结束并还原竞技场。 */
+    private void abortIfUnderstaffed(final ArenaRuntime arena) {
+        if (arena.phase() != GamePhase.PREPARE && arena.phase() != GamePhase.LIVE
+                && arena.phase() != GamePhase.CHECK) {
+            return;
+        }
+        if (arena.finalWinner() != null) {
+            // 单队全退已判定最终胜负，不要覆盖既定结果。
+            return;
+        }
+        if (this.connectedPlayerCount(arena) >= arena.config().rule().minPlayer()) {
+            return;
+        }
+        this.broadcast(arena, "剩余玩家少于最小人数，对局结束，竞技场即将还原。",
+                NamedTextColor.YELLOW);
+        this.closeArena(arena);
+    }
+
+    private int connectedPlayerCount(final ArenaRuntime arena) {
+        return (int) arena.players().values().stream()
+                .filter(PlayerMatchState::connected)
+                .filter(state -> Sponge.server().player(state.playerId()).isPresent())
+                .count();
+    }
+
+    /**
+     * 重新登录时把登录落点直接改为主世界出生点，避免先落进竞技场世界。
+     * 除内存里的断线 / 对局名单外，也检查玩家上次所在的存档位置：
+     * 服务端重启会清空内存状态，但存档点仍在竞技场世界。
+     *
+     * @param fromLocation 玩家上次退出时所在的位置
+     * @return 需要重置时返回主世界出生点
+     */
+    public Optional<ServerLocation> rejoinSpawn(final UUID playerId,
+            final ServerLocation fromLocation) {
+        if (this.setupPlayers.containsKey(playerId)) {
+            return Optional.empty();
+        }
+        if (!this.needsRejoinReset(playerId)
+                && !this.inArenaWorld(fromLocation.world())) {
+            return Optional.empty();
+        }
+        this.rejoinResets.add(playerId);
+        return this.overworldSpawn();
+    }
+
+    private boolean needsRejoinReset(final UUID playerId) {
+        return this.rejoinResets.contains(playerId)
+                || this.playerArenas.containsKey(playerId)
+                || this.arenaContaining(playerId).isPresent();
+    }
+
+    /**
+     * 重新加入服务器时的重置：清空全部背包（竞技场套件/商店物品/C4 都带
+     * 插件标记）、恢复生存模式、移除计分板/队伍/Tab 隐藏，送回主世界出生点。
+     * 断线时已从竞技场名单移除，因此不会被自动拉回对局。
+     */
+    public void handleRejoin(final ServerPlayer player) {
+        final UUID playerId = player.uniqueId();
+        final boolean flagged = this.rejoinResets.remove(playerId);
+        if (this.setupPlayers.containsKey(playerId)) {
+            // 竞技场设置是管理员主动进入的模式，不是对局残留。
+            return;
+        }
+        if (!flagged && !this.hasStaleArenaState(player)) {
+            return;
+        }
+        // 断线事件缺失时补做一次离场判定（含弃权/淘汰/空场还原）。
+        this.detachFromArena(playerId);
+        this.shops.closeFor(playerId);
+        this.inventories.clear(player);
+        this.scoreboards.clear(player);
+        player.offer(Keys.DISPLAY_NAME, Component.text(player.name()));
+        player.offer(Keys.POTION_EFFECTS, List.of());
+        player.offer(Keys.HEALTH, player.maxHealth().get());
+        player.offer(Keys.FOOD_LEVEL, 20);
+        this.setGameMode(player, "survival");
+        this.ensureOverworldSpawn(playerId);
+        this.plugin.logger().info(
+                "Player {} rejoined with leftover arena state; reset to overworld spawn",
+                player.name());
+    }
+
+    private boolean hasStaleArenaState(final ServerPlayer player) {
+        final UUID playerId = player.uniqueId();
+        return this.playerArenas.containsKey(playerId)
+                || this.arenaContaining(playerId).isPresent()
+                || this.inArenaWorld(player)
+                || this.hasArenaItems(player);
+    }
+
+    private boolean inArenaWorld(final ServerPlayer player) {
+        return this.inArenaWorld(player.world());
+    }
+
+    private boolean inArenaWorld(final ServerWorld world) {
+        final ResourceKey key = world.key();
+        for (final ArenaRuntime arena : this.arenas.values()) {
+            if (this.arenaWorld(arena)
+                    .map(value -> value.key().equals(key)).orElse(false)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean hasArenaItems(final ServerPlayer player) {
+        for (final Slot slot : player.inventory().slots()) {
+            final ItemStack stack = slot.peek();
+            if (!stack.isEmpty() && this.items.marker(stack).isPresent()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private Optional<ServerLocation> overworldSpawn() {
+        return Sponge.server().worldManager()
+                .world(ResourceKey.minecraft("overworld"))
+                .map(world -> ServerLocation.of(world,
+                        world.properties().spawnPosition().toDouble()));
+    }
+
+    /**
+     * 重新加入的玩家必须回到主世界出生点：跨世界沿用 MultiWorldPlatform，
+     * 同世界直接校正坐标，避开其“同世界传送返回 false”的判定。
+     */
+    private void ensureOverworldSpawn(final UUID playerId) {
+        this.onServer(() -> {
+            final ServerPlayer player = Sponge.server().player(playerId).orElse(null);
+            if (player == null) {
+                return;
+            }
+            final ServerLocation target = this.overworldSpawn().orElse(null);
+            if (target == null) {
+                return;
+            }
+            if (!player.world().key().equals(target.world().key())) {
+                this.maps.teleportOut(player).exceptionally(error -> {
+                    this.plugin.logger().warn(
+                            "Could not return {} to the overworld: {}",
+                            player.name(), rootMessage(error));
+                    return null;
+                });
+                return;
+            }
+            if (player.position().distanceSquared(target.position()) > 4.0) {
+                player.setLocation(target);
+            }
+        });
     }
 
     public Optional<String> forceStart(final ServerPlayer player) {
@@ -1041,6 +1256,14 @@ public final class GameManager {
         if (arena.countdown() > 0) {
             return;
         }
+        this.closeArena(arena);
+    }
+
+    /**
+     * 结束对局：清空所有玩家状态并把他们送回主世界，等传送完成后再还原
+     * 竞技场地图。终局倒计时结束与“人数不足提前结束”共用这一流程。
+     */
+    private void closeArena(final ArenaRuntime arena) {
         final List<java.util.concurrent.CompletableFuture<Void>> teleports =
                 new java.util.ArrayList<>();
         for (final UUID id : List.copyOf(arena.players().keySet())) {
@@ -1575,7 +1798,8 @@ public final class GameManager {
 
     private boolean hasConnectedPlayers(final ArenaRuntime arena) {
         return arena.players().values().stream()
-                .anyMatch(PlayerMatchState::connected);
+                .anyMatch(state -> state.connected()
+                        && Sponge.server().player(state.playerId()).isPresent());
     }
 
     private ServerPlayer killerFor(final ServerPlayer victim,

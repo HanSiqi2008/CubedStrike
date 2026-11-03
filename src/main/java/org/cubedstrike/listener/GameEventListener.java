@@ -298,6 +298,27 @@ public final class GameEventListener {
         event.setFilter(recipient -> this.games.sameTeamChat(player, recipient));
     }
 
+    /**
+     * 重新登录的落点直接改为主世界出生点，避免先落进（可能正在还原的）
+     * 竞技场世界。真正的背包/模式重置在 {@link ServerSideConnectionEvent.Join}。
+     */
+    @Listener
+    public void onLogin(final ServerSideConnectionEvent.Login event) {
+        this.games.rejoinSpawn(event.user().uniqueId(), event.fromLocation())
+                .ifPresent(event::setToLocation);
+    }
+
+    @Listener
+    public void onJoin(final ServerSideConnectionEvent.Join event) {
+        this.games.handleRejoin(event.player());
+    }
+
+    /** 正常退出游戏时立即按“离开对局”处理（服务器线程，实体仍有效）。 */
+    @Listener
+    public void onLeave(final ServerSideConnectionEvent.Leave event) {
+        this.games.disconnect(event.player().uniqueId());
+    }
+
     @Listener
     public void onDisconnect(final ServerSideConnectionEvent.Disconnect event) {
         event.profile().ifPresent(profile ->
