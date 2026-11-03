@@ -96,3 +96,9 @@ used by the production item configuration.
   重启前应先确认旧 java 进程已结束。
 - 2026-11-03 00:17 玩家执行 `/stop`，服务端正常保存并退出
   （`All dimensions are saved`），无数据丢失报告。
+- 2026-11-03 21:19 LuckPerms H2 库曾以只读打开（`The database is read only`），
+  权限改动只落在内存、无法持久化。尝试切 YAML 时发现该 LuckPerms/Sponge
+  构建缺少 `org.yaml.snakeyaml.DumperOptions`，不可用；最终备份旧库
+  （`luckperms/luckperms-h2-v2.mv.db.bak-20261103`）并让 H2 重建新库，
+  已用 `lp ... permission set` 验证可写（库文件增长、无保存错误）。
+  旧库中的用户/组数据未迁移。
