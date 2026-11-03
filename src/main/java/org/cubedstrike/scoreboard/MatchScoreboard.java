@@ -178,7 +178,7 @@ public final class MatchScoreboard {
             final MainConfig main) {
         final ArenaConfig config = arena.config();
         final String scoreLine =
-                "&4⭐ ${cs-sponge:ct-win} &7/ &9💣 ${cs-sponge:t-win}";
+                "&9⭐ ${cs-sponge:ct-win} &7/ &4💣 ${cs-sponge:t-win}";
         final String server = "&e${cs-sponge:server-address}";
         return switch (arena.phase()) {
             case LOBBY -> {
@@ -205,8 +205,8 @@ public final class MatchScoreboard {
                     "&7准备时间: &f${cs-sponge:cd_prepare-time}",
                     "",
                     "&7存活:",
-                    "&4⭐ ${cs-sponge:ct-live}",
-                    "&9💣 ${cs-sponge:t-live}",
+                    "&9⭐ ${cs-sponge:ct-live}",
+                    "&4💣 ${cs-sponge:t-live}",
                     "",
                     "&7金钱: &f${cs-sponge:eco}",
                     "&7你是: &f${cs-sponge:player-team}",
@@ -219,8 +219,8 @@ public final class MatchScoreboard {
                             "&7回合时间: &f${cs-sponge:cd_round-time}",
                             "",
                             "&7存活:",
-                            "&4⭐ ${cs-sponge:ct-live}",
-                            "&9💣 ${cs-sponge:t-live}",
+                            "&9⭐ ${cs-sponge:ct-live}",
+                            "&4💣 ${cs-sponge:t-live}",
                             "",
                             "&7金钱: &f${cs-sponge:eco}",
                             "&7你是: &f${cs-sponge:player-team}",
@@ -232,8 +232,8 @@ public final class MatchScoreboard {
                             "&e爆炸时间: &c${cs-sponge:cd_c4-time}",
                             "",
                             "&7存活:",
-                            "&4⭐ ${cs-sponge:ct-live}",
-                            "&9💣 ${cs-sponge:t-live}",
+                            "&9⭐ ${cs-sponge:ct-live}",
+                            "&4💣 ${cs-sponge:t-live}",
                             "",
                             "&7金钱: &f${cs-sponge:eco}",
                             "&7你是: &f${cs-sponge:player-team}",
@@ -245,8 +245,8 @@ public final class MatchScoreboard {
                     "",
                     "",
                     "&7存活:",
-                    "&4⭐ ${cs-sponge:ct-live}",
-                    "&9💣 ${cs-sponge:t-live}",
+                    "&9⭐ ${cs-sponge:ct-live}",
+                    "&4💣 ${cs-sponge:t-live}",
                     "",
                     "&7金钱: &f${cs-sponge:eco}",
                     "&7你是: &f${cs-sponge:player-team}",
@@ -258,8 +258,8 @@ public final class MatchScoreboard {
                     "&7胜利队伍: &f${cs-sponge:winner}",
                     "",
                     "&7存活:",
-                    "&4⭐ ${cs-sponge:ct-live}",
-                    "&9💣 ${cs-sponge:t-live}",
+                    "&9⭐ ${cs-sponge:ct-live}",
+                    "&4💣 ${cs-sponge:t-live}",
                     "",
                     "&7金钱: &f${cs-sponge:eco}",
                     "&7你是: &f${cs-sponge:player-team}",
