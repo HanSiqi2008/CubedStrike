@@ -2,31 +2,47 @@ package org.cubedstrike.shop;
 
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
+import org.cubedstrike.command.CommandPermissionGate;
 import org.cubedstrike.game.ArenaRuntime;
 import org.cubedstrike.game.ArenaStatus;
 import org.cubedstrike.game.GameManager;
 import org.cubedstrike.game.GamePhase;
 import org.spongepowered.api.data.Keys;
-import org.cubedstrike.command.CommandPermissionGate;
 import org.spongepowered.api.entity.living.player.server.ServerPlayer;
 import org.spongepowered.api.event.item.inventory.container.ClickContainerEvent;
 import org.spongepowered.api.event.item.inventory.container.InteractContainerEvent;
 import org.spongepowered.api.item.ItemTypes;
+import org.spongepowered.api.item.inventory.Container;
 import org.spongepowered.api.item.inventory.ContainerTypes;
+import org.spongepowered.api.item.inventory.Inventory;
 import org.spongepowered.api.item.inventory.ItemStack;
+import org.spongepowered.api.item.inventory.Slot;
 import org.spongepowered.api.item.inventory.type.ViewableInventory;
 import org.spongepowered.plugin.PluginContainer;
 
-import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
+/**
+ * {@code /cs gui} 的竞技场选择菜单。
+ *
+ * <p>菜单是插件持有的 {@link ViewableInventory}，因此：
+ * <ul>
+ *   <li>会话按菜单清单实例保存，点击时用 {@code container.viewed()} 反查；
+ *       不能依赖 {@code UNIQUE_ID}（不一定暴露）。</li>
+ *   <li>槽位归属用 {@code Slot#viewedSlot().parent()} 判断，玩家背包槽位
+ *       不会被误判成菜单槽位。</li>
+ *   <li>菜单里的点击一律取消，否则展示物会被拿进玩家背包。</li>
+ * </ul>
+ */
 public final class ArenaMenuService {
     private final PluginContainer plugin;
     private final GameManager games;
-    private final Map<UUID, Map<Integer, String>> sessions = new HashMap<>();
+    private final Map<Inventory, Session> menus = new IdentityHashMap<>();
 
     public ArenaMenuService(final PluginContainer plugin, final GameManager games) {
         this.plugin = plugin;
@@ -62,35 +78,39 @@ public final class ArenaMenuService {
             slots.put(slot, arena.name());
             slot++;
         }
-        final UUID menuId = menu.get(Keys.UNIQUE_ID).orElseThrow();
-        this.sessions.put(menuId, slots);
-        player.openInventory(menu);
+        // openInventory 返回的容器就是玩家随后打开的实例，用于识别事件容器。
+        final Container container = player.openInventory(menu).orElse(null);
+        this.menus.put(menu, new Session(player.uniqueId(),
+                Map.copyOf(slots), menu, container));
     }
 
     public void click(final ClickContainerEvent event) {
-        final UUID id = event.container().get(Keys.UNIQUE_ID).orElse(null);
-        final Map<Integer, String> slots = id == null ? null : this.sessions.get(id);
-        if (slots == null) {
-            return;
-        }
-        event.setCancelled(true);
         final ServerPlayer player = event.cause().first(ServerPlayer.class)
                 .orElse(null);
-        if (player == null || event.slot().isEmpty()) {
+        if (player == null) {
             return;
         }
-        final int index = event.slot().get().get(Keys.SLOT_INDEX).orElse(-1);
-        final String arena = slots.get(index);
+        final Session session = this.sessionFor(player, event.container());
+        if (session == null) {
+            return;
+        }
+        // 菜单内点击全部取消：既防止展示物被拿进背包，也避免拖动。
+        event.setCancelled(true);
+        final Optional<Slot> slot = event.slot();
+        if (slot.isEmpty()) {
+            return;
+        }
+        if (slot.get().viewedSlot().parent() != session.menu()) {
+            return; // 玩家背包槽位
+        }
+        if (event instanceof ClickContainerEvent.Drop
+                || event instanceof ClickContainerEvent.Drag
+                || event instanceof ClickContainerEvent.Double) {
+            return;
+        }
+        final int index = slot.get().get(Keys.SLOT_INDEX).orElse(-1);
+        final String arena = session.slots().get(index);
         if (arena == null) {
-            return;
-        }
-        // 只接受真正的菜单槽位（玩家背包同样有 0-53 的槽位编号）。
-        final var clicked = event.slot().get().peek();
-        final var expectedName = this.games.arena(arena)
-                .map(runtime -> Component.text(
-                        runtime.config().map().displayName(), NamedTextColor.AQUA));
-        if (clicked.isEmpty() || expectedName.isEmpty()
-                || !clicked.get(Keys.CUSTOM_NAME).equals(expectedName)) {
             return;
         }
         try {
@@ -104,7 +124,35 @@ public final class ArenaMenuService {
                 player.sendMessage(Component.text(message, NamedTextColor.RED)));
     }
 
+    /** 判断事件容器是不是该玩家的竞技场菜单，并返回对应会话。 */
+    private Session sessionFor(final ServerPlayer player, final Container container) {
+        if (this.menus.isEmpty()) {
+            return null;
+        }
+        for (final Inventory viewed : container.viewed()) {
+            final Session candidate = this.menus.get(viewed);
+            if (candidate != null
+                    && candidate.playerId().equals(player.uniqueId())) {
+                return candidate;
+            }
+        }
+        // 容器实现包装了清单时，退回比对打开时拿到的容器实例。
+        for (final Session candidate : this.menus.values()) {
+            if (candidate.playerId().equals(player.uniqueId())
+                    && candidate.container() == container) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
     public void close(final InteractContainerEvent.Close event) {
-        event.container().get(Keys.UNIQUE_ID).ifPresent(this.sessions::remove);
+        for (final Inventory viewed : event.container().viewed()) {
+            this.menus.remove(viewed);
+        }
+    }
+
+    private record Session(UUID playerId, Map<Integer, String> slots,
+            ViewableInventory.Custom menu, Container container) {
     }
 }
