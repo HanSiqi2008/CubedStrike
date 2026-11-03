@@ -185,8 +185,10 @@ public final class MatchScoreboard {
                 final boolean ready = arena.players().size() >= config.rule().minPlayer();
                 yield ready
                         ? List.of(
-                                "&7地图: ${cs-sponge:display-name}",
-                                "&7玩家: ${cs-sponge:arena-player}/${cs-sponge:max-player}",
+                                "&6警匪大战",
+                                "",
+                                "&7地图: &2${cs-sponge:display-name}",
+                                "&7玩家: &a${cs-sponge:arena-player}&f/&2${cs-sponge:max-player}",
                                 "",
                                 "&e游戏在&2${cs-sponge:cd_lobby-waiting-time}&e秒后开始",
                                 "",
