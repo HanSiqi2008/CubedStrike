@@ -67,8 +67,11 @@ public final class MatchScoreboard {
             }
             final Score score = objective.findOrCreateScore(entry);
             score.setScore(MAX_LINES - index);
-            score.setDisplay(Component.text(lines.get(index).isEmpty()
-                    ? " " : lines.get(index)));
+            final String raw = lines.get(index);
+            score.setDisplay(raw.isEmpty()
+                    ? Component.text(" ")
+                    : LegacyText.render(CubedStrikePlaceholders.render(raw,
+                            player, arena, main)));
             score.setNumberFormat(ScoreFormat.blank());
         }
         // 每次更新都重新挂载：断线回调可能跳过 clear，单次挂载会让侧栏
@@ -173,91 +176,97 @@ public final class MatchScoreboard {
             final MainConfig main) {
         final ArenaConfig config = arena.config();
         final String scoreLine =
-                "⭐ ${cs-sponge:ct-win} / 💣 ${cs-sponge:t-win}";
-        final String server = "${cs-sponge:server-address}";
-        final java.util.function.UnaryOperator<String> resolve =
-                line -> CubedStrikePlaceholders.render(line, player, arena, main);
+                "&4⭐ ${cs-sponge:ct-win} &7/ &9💣 ${cs-sponge:t-win}";
+        final String server = "&e${cs-sponge:server-address}";
         return switch (arena.phase()) {
             case LOBBY -> {
                 final boolean ready = arena.players().size() >= config.rule().minPlayer();
-                yield List.of(
-                        "警匪大战",
-                        "",
-                        "地图: ${cs-sponge:display-name}",
-                        "玩家: ${cs-sponge:arena-player}/${cs-sponge:max-player}",
-                        "",
-                        ready
-                                ? "游戏在${cs-sponge:cd_lobby-waiting-time}秒后开始"
-                                : "需要至少${cs-sponge:min-player}玩家",
-                        "",
-                        server).stream().map(resolve).toList();
+                yield ready
+                        ? List.of(
+                                "&6警匪大战",
+                                "",
+                                "&7地图: ${cs-sponge:display-name}",
+                                "&7玩家: ${cs-sponge:arena-player}/${cs-sponge:max-player}",
+                                "",
+                                "&e游戏在&2${cs-sponge:cd_lobby-waiting-time}&e秒后开始",
+                                "",
+                                server)
+                        : List.of(
+                                "&6警匪大战",
+                                "",
+                                "&7地图: &2${cs-sponge:display-name}",
+                                "&7玩家: &e${cs-sponge:arena-player}&f/&2${cs-sponge:max-player}",
+                                "",
+                                "&e需要至少&c${cs-sponge:min-player}&e名玩家",
+                                "",
+                                server);
             }
-            case PREPARE -> lines(
+            case PREPARE -> List.of(
                     scoreLine,
                     "",
-                    "准备时间: ${cs-sponge:cd_prepare-time}",
+                    "&7准备时间: &f${cs-sponge:cd_prepare-time}",
                     "",
-                    "存活:",
-                    "⭐ ${cs-sponge:ct-live}",
-                    "💣 ${cs-sponge:t-live}",
+                    "&7存活:",
+                    "&4⭐ ${cs-sponge:ct-live}",
+                    "&9💣 ${cs-sponge:t-live}",
                     "",
-                    "金钱: ${cs-sponge:eco}",
-                    "你是: ${cs-sponge:player-team}",
+                    "&7金钱: &f${cs-sponge:eco}",
+                    "&7你是: &f${cs-sponge:player-team}",
                     "",
-                    server).stream().map(resolve).toList();
+                    server);
             case LIVE -> arena.c4() == null
-                    ? lines(
+                    ? List.of(
                             scoreLine,
                             "",
-                            "回合时间: ${cs-sponge:cd_round-time}",
+                            "&7回合时间: &f${cs-sponge:cd_round-time}",
                             "",
-                            "存活:",
-                            "⭐ ${cs-sponge:ct-live}",
-                            "💣 ${cs-sponge:t-live}",
+                            "&7存活:",
+                            "&4⭐ ${cs-sponge:ct-live}",
+                            "&9💣 ${cs-sponge:t-live}",
                             "",
-                            "金钱: ${cs-sponge:eco}",
-                            "你是: ${cs-sponge:player-team}",
+                            "&7金钱: &f${cs-sponge:eco}",
+                            "&7你是: &f${cs-sponge:player-team}",
                             "",
-                            server).stream().map(resolve).toList()
-                    : lines(
+                            server)
+                    : List.of(
                             scoreLine,
                             "",
-                            "爆炸时间: ${cs-sponge:cd_c4-time}",
+                            "&e爆炸时间: &c${cs-sponge:cd_c4-time}",
                             "",
-                            "存活:",
-                            "⭐ ${cs-sponge:ct-live}",
-                            "💣 ${cs-sponge:t-live}",
+                            "&7存活:",
+                            "&4⭐ ${cs-sponge:ct-live}",
+                            "&9💣 ${cs-sponge:t-live}",
                             "",
-                            "金钱: ${cs-sponge:eco}",
-                            "你是: ${cs-sponge:player-team}",
+                            "&7金钱: &f${cs-sponge:eco}",
+                            "&7你是: &f${cs-sponge:player-team}",
                             "",
-                            server).stream().map(resolve).toList();
-            case CHECK -> lines(
+                            server);
+            case CHECK -> List.of(
                     scoreLine,
                     "",
                     "",
                     "",
-                    "存活:",
-                    "⭐ ${cs-sponge:ct-live}",
-                    "💣 ${cs-sponge:t-live}",
+                    "&7存活:",
+                    "&4⭐ ${cs-sponge:ct-live}",
+                    "&9💣 ${cs-sponge:t-live}",
                     "",
-                    "金钱: ${cs-sponge:eco}",
-                    "你是: ${cs-sponge:player-team}",
+                    "&7金钱: &f${cs-sponge:eco}",
+                    "&7你是: &f${cs-sponge:player-team}",
                     "",
-                    server).stream().map(resolve).toList();
-            case FINAL -> lines(
+                    server);
+            case FINAL -> List.of(
                     scoreLine,
                     "",
-                    "胜利队伍: ${cs-sponge:winner}",
+                    "&7胜利队伍: &f${cs-sponge:winner}",
                     "",
-                    "存活:",
-                    "⭐ ${cs-sponge:ct-live}",
-                    "💣 ${cs-sponge:t-live}",
+                    "&7存活:",
+                    "&4⭐ ${cs-sponge:ct-live}",
+                    "&9💣 ${cs-sponge:t-live}",
                     "",
-                    "金钱: ${cs-sponge:eco}",
-                    "你是: ${cs-sponge:player-team}",
+                    "&7金钱: &f${cs-sponge:eco}",
+                    "&7你是: &f${cs-sponge:player-team}",
                     "",
-                    server).stream().map(resolve).toList();
+                    server);
         };
     }
 
