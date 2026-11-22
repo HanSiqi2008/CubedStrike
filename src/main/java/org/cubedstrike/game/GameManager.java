@@ -238,7 +238,7 @@ public final class GameManager {
         this.inventories.clear(player);
         this.scoreboards.clear(player);
         this.shops.closeFor(player.uniqueId());
-        this.setGameMode(player, "survival");
+        this.setGameMode(player, this.worldDefaultGameMode());
         player.offer(Keys.DISPLAY_NAME, Component.text(player.name()));
         if (!disconnected && player.isOnline()) {
             this.maps.teleportOut(player).exceptionally(error -> {
@@ -290,7 +290,7 @@ public final class GameManager {
         this.inventories.clear(online);
         this.scoreboards.clear(online);
         this.shops.closeFor(playerId);
-        this.setGameMode(online, "survival");
+        this.setGameMode(online, this.worldDefaultGameMode());
         online.offer(Keys.DISPLAY_NAME, Component.text(online.name()));
         online.offer(Keys.POTION_EFFECTS, List.of());
     }
@@ -445,7 +445,7 @@ public final class GameManager {
         player.offer(Keys.POTION_EFFECTS, List.of());
         player.offer(Keys.HEALTH, player.maxHealth().get());
         player.offer(Keys.FOOD_LEVEL, 20);
-        this.setGameMode(player, "survival");
+        this.setGameMode(player, this.worldDefaultGameMode());
         this.ensureOverworldSpawn(playerId);
         this.plugin.logger().info(
                 "Player {} rejoined with leftover arena state; reset to overworld spawn",
@@ -1188,10 +1188,43 @@ public final class GameManager {
             case "spectator" -> GameModes.SPECTATOR.get();
             default -> GameModes.SURVIVAL.get();
         };
+        this.setGameMode(player, target);
+    }
+
+    private void setGameMode(final ServerPlayer player, final GameMode target) {
         player.offer(Keys.GAME_MODE, target);
         if (player.gameMode().get() != target) {
-            this.runConsoleCommand("gamemode " + mode + " " + player.name());
+            this.runConsoleCommand("gamemode " + legacyName(target) + " "
+                    + player.name());
         }
+    }
+
+    /** 主世界（level.dat）配置的默认游戏模式；用于玩家离开竞技场后还原。 */
+    private GameMode worldDefaultGameMode() {
+        try {
+            return Sponge.server().worldManager()
+                    .world(ResourceKey.minecraft("overworld"))
+                    .map(world -> world.properties().gameMode())
+                    .orElse(GameModes.SURVIVAL.get());
+        } catch (final RuntimeException error) {
+            this.plugin.logger().warn(
+                    "Could not read overworld default game mode: {}",
+                    rootMessage(error));
+            return GameModes.SURVIVAL.get();
+        }
+    }
+
+    private static String legacyName(final GameMode mode) {
+        if (mode == GameModes.ADVENTURE.get()) {
+            return "adventure";
+        }
+        if (mode == GameModes.CREATIVE.get()) {
+            return "creative";
+        }
+        if (mode == GameModes.SPECTATOR.get()) {
+            return "spectator";
+        }
+        return "survival";
     }
 
     private void tickLobby(final ArenaRuntime arena) {
@@ -1273,7 +1306,7 @@ public final class GameManager {
             Sponge.server().player(id).ifPresent(player -> {
                 this.inventories.clear(player);
                 this.scoreboards.clear(player);
-                this.setGameMode(player, "survival");
+                this.setGameMode(player, this.worldDefaultGameMode());
                 this.playerArenas.remove(id);
                 teleports.add(this.maps.teleportOut(player));
             });
