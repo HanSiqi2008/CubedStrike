@@ -444,6 +444,12 @@ Current local test data:
 - 未完成：一次完整的真人整局验收（按 `CLIENT-TEST.md` 全项）、TACZ/LRTactical
   正式物品配置、LuckPerms 组/前缀配置。
 
+### 2026-11-23 补记
+
+- 离场（`/cs leave`、断线清理、重连重置、比赛结束 `closeArena`）不再写死
+  `survival`，改为读取主世界 `world.properties().gameMode()`（`ac6df0b`）；
+  用户实测通过后 01:04 正常停服。
+
 
 
 

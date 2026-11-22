@@ -117,3 +117,10 @@ used by the production item configuration.
 - 仍未完成：一次完整整局验收（`CLIENT-TEST.md` 全项）、TACZ/LRTactical
   正式物品配置、LuckPerms 组/前缀配置。
 - 详细过程与启停规范见 `SESSION.md` 的“2026-11-02 晚 ~ 2026-11-04 续记”。
+
+## 2026-11-23 状态
+
+- 离场游戏模式改为读取主世界默认模式（`world.properties().gameMode()`），
+  `/cs leave`、断线清理、重连、比赛结束统一使用（提交 `ac6df0b`）。
+- 用户实测通过后于 2026-11-23 01:04 正常停服，`All dimensions are saved`。
+- 部署 JAR / `output/`：`05393C0F24DBBB2E`。
