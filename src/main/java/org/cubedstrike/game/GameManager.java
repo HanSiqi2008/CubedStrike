@@ -69,8 +69,6 @@ public final class GameManager {
     private final Set<UUID> teleporting = new HashSet<>();
     /** 断线时未能完成清理、需要在重新加入时重置的玩家。 */
     private final Set<UUID> rejoinResets = new HashSet<>();
-    /** 是否已经把全部世界的命令反馈关闭（只做一次）。 */
-    private boolean commandFeedbackMuted;
     /** 重生落点最多尝试次数（每次间隔 {@link #RESPAWN_RETRY_TICKS} tick）。 */
     private static final int RESPAWN_PLACE_ATTEMPTS = 4;
     /** 游戏模式命令的复查次数：命令是异步执行的，需隔 tick 复核。 */
@@ -155,7 +153,7 @@ public final class GameManager {
     }
 
     public void tick() {
-        this.muteCommandFeedback();
+        this.reconcileArenaOwnership();
         this.detectMissingPlayers();
         final Map<UUID, ServerPlayer> online = new HashMap<>();
         for (final ServerPlayer player : Sponge.server().onlinePlayers()) {
@@ -179,12 +177,112 @@ public final class GameManager {
         }
     }
 
+    /**
+     * 每 tick 核对权威索引（{@link #playerArenas}）与各竞技场名册的一致性。
+     * 索引→名册缺失时清索引；名册→索引缺失时补索引；名册指向另一竞技场时
+     * 删除该幽灵名册。任何修正都带 uuid/arena/名册大小告警，防止双归属或
+     * 幽灵记录长期存在。
+     */
+    private void reconcileArenaOwnership() {
+        for (final Map.Entry<UUID, String> entry :
+                List.copyOf(this.playerArenas.entrySet())) {
+            final UUID playerId = entry.getKey();
+            final ArenaRuntime arena = this.arenas.get(entry.getValue());
+            if (arena != null && arena.player(playerId) != null) {
+                continue;
+            }
+            this.plugin.logger().warn(
+                    "Arena index for player {} pointed to '{}' but the roster"
+                            + " entry was missing; clearing the index"
+                            + " (roster size {})",
+                    playerId, entry.getValue(),
+                    arena == null ? 0 : arena.players().size());
+            this.playerArenas.remove(playerId);
+        }
+        for (final ArenaRuntime arena : this.arenas.values()) {
+            for (final UUID playerId : List.copyOf(arena.players().keySet())) {
+                final String indexed = this.playerArenas.get(playerId);
+                if (arena.name().equals(indexed)) {
+                    continue;
+                }
+                if (indexed == null) {
+                    this.plugin.logger().warn(
+                            "Player {} was in arena '{}' roster without an index"
+                                    + " entry; restoring the index"
+                                    + " (roster size {})",
+                            playerId, arena.name(), arena.players().size());
+                    this.playerArenas.put(playerId, arena.name());
+                } else {
+                    this.plugin.logger().warn(
+                            "Player {} was in arena '{}' roster but indexed to"
+                                    + " '{}'; removing the ghost roster entry"
+                                    + " (roster size {})",
+                            playerId, arena.name(), indexed,
+                            arena.players().size());
+                    this.releasePlayer(playerId, arena);
+                }
+            }
+        }
+    }
+
+    /**
+     * 原子释放：把玩家从指定竞技场名册与权威索引成对移除。所有
+     * leave/disconnect/detach/closeArena/startMatch 清理都走这里；玩家
+     * 离线时同样生效（调用方不得把它包在在线判断里）。
+     *
+     * <p>若索引指向的是另一个竞技场，则本场只是幽灵名册：只删本场名册，
+     * 保留权威归属，交给另一竞技场处理。</p>
+     */
+    private void releasePlayer(final UUID playerId, final ArenaRuntime arena) {
+        if (arena == null) {
+            final String stale = this.playerArenas.remove(playerId);
+            if (stale != null) {
+                this.plugin.logger().warn(
+                        "Cleared stale arena index '{}' for player {}",
+                        stale, playerId);
+            }
+            return;
+        }
+        arena.removePlayer(playerId);
+        final String indexed = this.playerArenas.get(playerId);
+        if (indexed == null) {
+            return;
+        }
+        final ArenaRuntime indexedArena = this.arenas.get(indexed);
+        if (indexedArena != null && indexedArena != arena) {
+            this.plugin.logger().warn(
+                    "Player {} released from arena '{}' but indexed to '{}';"
+                            + " keeping the authoritative index",
+                    playerId, arena.name(), indexed);
+            return;
+        }
+        this.playerArenas.remove(playerId);
+    }
+
     public Optional<String> join(final ServerPlayer player, final String arenaName) {
         final ArenaRuntime arena = this.arenas.get(arenaName);
         if (arena == null) {
             return Optional.of("竞技场不存在。");
         }
-        if (this.playerArenas.containsKey(player.uniqueId())) {
+        // 双归属防护：权威索引与任一名册都必须为空才能加入。两者不一致时
+        // （例如索引丢失但名册还在）先按离场彻底清理，再要求重新加入，
+        // 绝不允许带着旧名册进入另一竞技场。
+        final UUID playerId = player.uniqueId();
+        final String indexed = this.playerArenas.get(playerId);
+        final Optional<ArenaRuntime> rosterOwner =
+                this.arenaContaining(playerId);
+        if (indexed != null || rosterOwner.isPresent()) {
+            if (indexed == null || rosterOwner.isEmpty()
+                    || !rosterOwner.get().name().equals(indexed)) {
+                this.plugin.logger().warn(
+                        "Player {} tried to join '{}' with inconsistent arena"
+                                + " ownership (index={}, roster={});"
+                                + " cleaning up first",
+                        playerId, arenaName, indexed,
+                        rosterOwner.map(ArenaRuntime::name).orElse("<none>"));
+                this.detachFromArena(playerId);
+                return Optional.of("检测到残留的竞技场记录，已清理，请重新加入。");
+            }
             return Optional.of("你已在竞技场中。");
         }
         if (this.setupPlayers.containsKey(player.uniqueId())) {
@@ -302,20 +400,57 @@ public final class GameManager {
      * @return 玩家此前所在的竞技场；不在对局中时返回 {@code null}
      */
     private ArenaRuntime detachFromArena(final UUID playerId) {
-        final String arenaName = this.playerArenas.remove(playerId);
-        ArenaRuntime arena = arenaName == null ? null : this.arenas.get(arenaName);
-        if (arena == null) {
-            arena = this.arenaContaining(playerId).orElse(null);
+        // 先收集所有仍登记该玩家的竞技场：权威索引可能丢失，名册也可能
+        // 同时出现在两个竞技场（双归属），必须一次清理干净。
+        final List<ArenaRuntime> rosterOwners = new ArrayList<>();
+        for (final ArenaRuntime candidate : this.arenas.values()) {
+            if (candidate.player(playerId) != null) {
+                rosterOwners.add(candidate);
+            }
         }
+        final String indexedName = this.playerArenas.get(playerId);
+        final ArenaRuntime indexedArena =
+                indexedName == null ? null : this.arenas.get(indexedName);
+        if (rosterOwners.size() > 1) {
+            this.plugin.logger().warn(
+                    "Player {} was present in {} arena rosters ({}); cleaning"
+                            + " every entry before detaching",
+                    playerId, rosterOwners.size(),
+                    rosterOwners.stream().map(ArenaRuntime::name).toList());
+        }
+        // 索引指向的竞技场只有在名册里确实有该玩家时才算主场；否则以名册
+        // 实际所在的竞技场为准，避免把正在进行的另一场对局漏掉。
+        final ArenaRuntime arena = indexedArena != null
+                && indexedArena.player(playerId) != null
+                ? indexedArena
+                : rosterOwners.stream().findFirst().orElse(indexedArena);
         if (arena == null) {
+            this.playerArenas.remove(playerId);
             return null;
         }
+        // 名册清理前先取出状态：releasePlayer 会把它移除。
         final PlayerMatchState state = arena.player(playerId);
         final boolean carried = arena.carrier().filter(playerId::equals).isPresent();
         if (state != null) {
             state.connected(false);
             state.alive(false);
-            arena.removePlayer(playerId);
+        }
+        for (final ArenaRuntime owner : rosterOwners) {
+            if (owner == arena) {
+                continue;
+            }
+            owner.removePlayer(playerId);
+            this.plugin.logger().warn(
+                    "Removed ghost roster entry for player {} from arena '{}'"
+                            + " (roster {}); authoritative arena is '{}'",
+                    playerId, owner.name(), owner.players().size(),
+                    arena.name());
+        }
+        // 原子释放：主场名册 + 权威索引成对移除，离线玩家同样生效。
+        this.releasePlayer(playerId, arena);
+        // 离场是整体退出：索引若还指向别的竞技场（幽灵索引）也必须清掉。
+        if (this.playerArenas.containsKey(playerId)) {
+            this.releasePlayer(playerId, null);
         }
         if (carried) {
             arena.c4Carrier(null);
@@ -870,8 +1005,12 @@ public final class GameManager {
     public boolean blockIsC4(final ServerPlayer player,
             final ServerLocation location) {
         final ArenaRuntime arena = this.arenaFor(player).orElse(null);
-        return arena != null && arena.c4() != null
-                && arena.c4().blockPosition().equals(location.blockPosition());
+        if (arena == null || arena.c4() == null) {
+            return false;
+        }
+        final C4State c4 = arena.c4();
+        return c4.world().equals(location.world().key())
+                && c4.blockPosition().equals(location.blockPosition());
     }
 
     /**
@@ -882,16 +1021,13 @@ public final class GameManager {
     public void c4BlockRemoved(final ServerLocation location) {
         for (final ArenaRuntime arena : this.arenas.values()) {
             final C4State c4 = arena.c4();
-            if (c4 == null || !c4.blockPosition().equals(location.blockPosition())) {
+            if (c4 == null
+                    || !c4.world().equals(location.world().key())
+                    || !c4.blockPosition().equals(location.blockPosition())) {
                 continue;
             }
-            final boolean sameWorld = this.arenaWorld(arena)
-                    .map(world -> world.key().equals(location.world().key()))
-                    .orElse(false);
-            if (sameWorld) {
-                arena.c4(null);
-                this.broadcast(arena, "C4 方块被破坏，计时停止。", NamedTextColor.RED);
-            }
+            arena.c4(null);
+            this.broadcast(arena, "C4 方块被破坏，计时停止。", NamedTextColor.RED);
         }
     }
 
@@ -1272,9 +1408,9 @@ public final class GameManager {
             return;
         }
         if (arena.c4() != null) {
-            final Vector3i position = arena.c4().blockPosition();
+            final C4State planted = arena.c4();
             this.endRound(arena, GameTeam.T, RoundEndReason.C4_EXPLODED);
-            this.explodeC4(arena, position);
+            this.explodeC4(arena, planted);
         } else {
             this.endRound(arena, GameTeam.CT, RoundEndReason.TIME_EXPIRED);
         }
@@ -1303,11 +1439,24 @@ public final class GameManager {
         final List<java.util.concurrent.CompletableFuture<Void>> teleports =
                 new java.util.ArrayList<>();
         for (final UUID id : List.copyOf(arena.players().keySet())) {
+            final String indexed = this.playerArenas.get(id);
+            if (!arena.name().equals(indexed)) {
+                // 名册与索引不一致：本场只是幽灵，绝不能把属于另一竞技场
+                // 的玩家传送出去或清背包。
+                this.plugin.logger().warn(
+                        "Skipped arena '{}' close teleport for player {}:"
+                                + " authoritative index was '{}' (roster size {});"
+                                + " removing the ghost entry",
+                        arena.name(), id, indexed, arena.players().size());
+                this.releasePlayer(id, arena);
+                continue;
+            }
+            // 名册 + 索引成对释放；离线玩家也必须清索引，不能放在 ifPresent 内。
+            this.releasePlayer(id, arena);
             Sponge.server().player(id).ifPresent(player -> {
                 this.inventories.clear(player);
                 this.scoreboards.clear(player);
                 this.setGameMode(player, this.worldDefaultGameMode());
-                this.playerArenas.remove(id);
                 teleports.add(this.maps.teleportOut(player));
             });
         }
@@ -1345,8 +1494,22 @@ public final class GameManager {
     private void startMatch(final ArenaRuntime arena) {
         arena.config().validatePlayable();
         arena.resetMatchScores();
-        arena.players().entrySet().removeIf(entry ->
-                Sponge.server().player(entry.getKey()).isEmpty());
+        // 离线玩家和归属不一致的幽灵名册都在开赛前原子清理。
+        for (final UUID id : List.copyOf(arena.players().keySet())) {
+            if (Sponge.server().player(id).isEmpty()) {
+                this.releasePlayer(id, arena);
+                continue;
+            }
+            final String indexed = this.playerArenas.get(id);
+            if (!arena.name().equals(indexed)) {
+                this.plugin.logger().warn(
+                        "Removed player {} from arena '{}' roster before match"
+                                + " start: authoritative index was '{}'"
+                                + " (roster size {})",
+                        id, arena.name(), indexed, arena.players().size());
+                this.releasePlayer(id, arena);
+            }
+        }
         final List<UUID> ids = new ArrayList<>(arena.players().keySet());
         Collections.shuffle(ids, ThreadLocalRandom.current());
         final GameTeam first = ThreadLocalRandom.current().nextBoolean()
@@ -1374,8 +1537,20 @@ public final class GameManager {
         this.removeCarrierItems(arena);
         this.clearDroppedItems(arena);
         this.clearProjectiles(arena);
-        for (final PlayerMatchState state : arena.players().values()) {
-            Sponge.server().player(state.playerId()).ifPresent(player -> {
+        for (final PlayerMatchState state : List.copyOf(arena.players().values())) {
+            final UUID playerId = state.playerId();
+            if (!arena.name().equals(this.playerArenas.get(playerId))) {
+                // 名册里的玩家不属于本竞技场：不能传送/清背包/发套件。
+                this.plugin.logger().warn(
+                        "Skipped round setup for player {}: authoritative arena"
+                                + " is '{}' but roster belongs to '{}'"
+                                + " (roster size {}); removing the stale entry",
+                        playerId, this.playerArenas.get(playerId), arena.name(),
+                        arena.players().size());
+                this.releasePlayer(playerId, arena);
+                continue;
+            }
+            Sponge.server().player(playerId).ifPresent(player -> {
                 final boolean respawning = !state.alive();
                 if (resetAll || respawning) {
                     this.inventories.clear(player);
@@ -1589,18 +1764,26 @@ public final class GameManager {
         }
         this.inventories.removeC4(player);
         world.setBlock(position, BlockTypes.OBSIDIAN.get().defaultState());
-        arena.c4(new C4State(position, player.uniqueId()));
+        arena.c4(new C4State(world.key(), position, player.uniqueId()));
         arena.countdown(this.configs.main().time().c4Time());
         this.addMoney(player, arena,
                 this.configs.main().economy().plantDefuseBonus());
         this.broadcast(arena, "C4 已被安放！", NamedTextColor.RED);
     }
 
-    private void explodeC4(final ArenaRuntime arena, final Vector3i position) {
-        final Optional<ServerWorld> world = this.arenaWorld(arena);
+    private void explodeC4(final ArenaRuntime arena, final C4State planted) {
+        // 用安放时记录的世界，而不是“当前竞技场世界”：世界可能已被还原/替换，
+        // 不能再拿坐标在本世界以外生效。
+        final Optional<ServerWorld> world =
+                Sponge.server().worldManager().world(planted.world());
         if (world.isEmpty()) {
+            this.plugin.logger().warn(
+                    "C4 in arena '{}' exploded but its world '{}' is not loaded;"
+                            + " skipping the explosion",
+                    arena.name(), planted.world());
             return;
         }
+        final Vector3i position = planted.blockPosition();
         final ServerLocation center = ServerLocation.of(world.get(), position);
         final MainConfig main = this.configs.main();
         for (final PlayerMatchState state : arena.players().values()) {
@@ -1631,10 +1814,15 @@ public final class GameManager {
                 }
             });
         }
-        this.playExplosionEffects(world.get(), position);
+        this.playExplosionEffects(arena, world.get(), position);
     }
 
-    private void playExplosionEffects(final ServerWorld world, final Vector3i position) {
+    /**
+     * 爆炸粒子留在 C4 所在世界的坐标；音效只发给本场玩家，不再用 {@code @a}
+     * 让全服（含主世界和其它竞技场）都听到。
+     */
+    private void playExplosionEffects(final ArenaRuntime arena,
+            final ServerWorld world, final Vector3i position) {
         final String dimension = world.key().asString();
         final String x = Integer.toString(position.x());
         final String y = Integer.toString(position.y());
@@ -1642,23 +1830,15 @@ public final class GameManager {
         this.runConsoleCommand("execute in " + dimension
                 + " run particle minecraft:explosion " + x + " " + y + " " + z
                 + " 1 1 1 0 5 force");
-        this.runConsoleCommand("execute in " + dimension
-                + " run playsound minecraft:entity.generic.explode master @a "
-                + x + " " + y + " " + z + " 1 1");
-    }
-
-    /**
-     * 关闭各世界的命令反馈：插件用 {@code /item replace} 发装备时，原版会向
-     * 玩家聊天栏回显“已用[xxx]替换xxx的槽位”，影响观感。
-     */
-    private void muteCommandFeedback() {
-        if (this.commandFeedbackMuted) {
-            return;
-        }
-        this.commandFeedbackMuted = true;
-        for (final ServerWorld world : Sponge.server().worldManager().worlds()) {
-            this.runConsoleCommand("execute in " + world.key().asString()
-                    + " run gamerule sendCommandFeedback false");
+        for (final PlayerMatchState state : arena.players().values()) {
+            final ServerPlayer player =
+                    Sponge.server().player(state.playerId()).orElse(null);
+            if (player == null) {
+                continue;
+            }
+            this.runConsoleCommand("execute in " + dimension
+                    + " run playsound minecraft:entity.generic.explode master "
+                    + player.name() + " " + x + " " + y + " " + z + " 1 1");
         }
     }
 
@@ -1673,13 +1853,19 @@ public final class GameManager {
     }
 
     private void clearC4Block(final ArenaRuntime arena) {
-        if (arena.c4() == null) {
+        final C4State c4 = arena.c4();
+        if (c4 == null) {
             return;
         }
-        final Vector3i position = arena.c4().blockPosition();
         arena.c4(null);
-        this.arenaWorld(arena).ifPresent(world -> world.setBlock(
-                position, BlockTypes.AIR.get().defaultState()));
+        // 只清理记录里的那个世界；世界不在了就不要在别处写空气。
+        Sponge.server().worldManager().world(c4.world()).ifPresentOrElse(
+                world -> world.setBlock(c4.blockPosition(),
+                        BlockTypes.AIR.get().defaultState()),
+                () -> this.plugin.logger().warn(
+                        "C4 world '{}' for arena '{}' is not loaded;"
+                                + " cannot clear the planted block",
+                        c4.world(), arena.name()));
     }
 
     private void clearDroppedItems(final ArenaRuntime arena) {
@@ -1726,11 +1912,23 @@ public final class GameManager {
     }
 
     private void refreshC4Appearance(final ArenaRuntime arena) {
-        for (final PlayerMatchState state : arena.players().values()) {
+        for (final PlayerMatchState state : List.copyOf(arena.players().values())) {
+            final UUID playerId = state.playerId();
+            if (!arena.name().equals(this.playerArenas.get(playerId))) {
+                // 不能让另一竞技场的回合刷新/接管本场的 C4 外观。
+                this.plugin.logger().warn(
+                        "Skipped C4 refresh for player {}: authoritative arena"
+                                + " is '{}' but roster belongs to '{}'"
+                                + " (roster size {}); removing the stale entry",
+                        playerId, this.playerArenas.get(playerId), arena.name(),
+                        arena.players().size());
+                this.releasePlayer(playerId, arena);
+                continue;
+            }
             if (state.team() != GameTeam.T) {
                 continue;
             }
-            Sponge.server().player(state.playerId()).ifPresent(player -> {
+            Sponge.server().player(playerId).ifPresent(player -> {
                 if (this.inventories.findCarrierSlot(player).isPresent()) {
                     this.inventories.updateC4(player,
                             this.inPlantZone(arena, player));
@@ -1820,6 +2018,10 @@ public final class GameManager {
     }
 
     private void endEmptyArena(final ArenaRuntime arena) {
+        // 空场收尾：名册里的离线/残留玩家同样要成对清掉索引，避免幽灵。
+        for (final UUID id : List.copyOf(arena.players().keySet())) {
+            this.releasePlayer(id, arena);
+        }
         if (arena.phase() == GamePhase.LOBBY) {
             arena.players().clear();
             arena.status(arena.config().map().enabled()
