@@ -124,3 +124,17 @@ used by the production item configuration.
   `/cs leave`、断线清理、重连、比赛结束统一使用（提交 `ac6df0b`）。
 - 用户实测通过后于 2026-11-23 01:04 正常停服，`All dimensions are saved`。
 - 部署 JAR / `output/`：`05393C0F24DBBB2E`。
+
+## 2026-12-02 竞技场隔离修复
+
+- 基线标签 `pre-arena-isolation`（`1c71840`）。
+- 提交 `44630be`：
+  - `playerArenas` 为唯一权威索引；tick 双向核对索引↔名册，自动修正并告警；
+  - `releasePlayer` 原子成对移除名册+索引（含离线玩家）；
+  - join 同时校验索引与任一名册，不一致先清理；`beginRound`/`refreshC4Appearance`/
+    `closeArena` 传送前校验归属，避免被另一竞技场拉走。
+- `C4State` 增加 world key；安放/比较/清块/爆炸按世界隔离，音效只对本场玩家。
+- 删除对所有世界下发 `sendCommandFeedback` 的全局逻辑，仅 `configureArena`
+  对本竞技场世界设置 gamerule。
+- 部署 JAR：`1DAB90A0A7C64B54`；服务端 2026-12-02 00:29 启动，
+  `2 arena definitions and 19 shop entries`。

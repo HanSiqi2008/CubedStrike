@@ -450,6 +450,26 @@ Current local test data:
   `survival`，改为读取主世界 `world.properties().gameMode()`（`ac6df0b`）；
   用户实测通过后 01:04 正常停服。
 
+### 2026-12-02 竞技场隔离
+
+用户实测发现“加入竞技场 X 后，Y 开启时也被拉进 Y”。两个只读子代理结论：
+状态层（比分/存活/经济/C4/倒计时）确实 per-arena 隔离，不存在战况合并；
+问题在“名册与索引双写非原子 + 清理路径漏离线玩家”，一旦出现双归属/幽灵，
+名册驱动的 `beginRound` 会无条件传送/清背包，表现即被另一场拉走。
+
+修复（提交 `44630be`，基线标签 `pre-arena-isolation`）：
+
+- `reconcileArenaOwnership()` 每 tick 双向核对并自动修正/告警；
+- `releasePlayer(id, arena)` 原子成对移除名册+索引，所有清理路径（含离屏）
+  统一走它；join 同时校验 `playerArenas` 与 `arenaContaining`；
+- `beginRound`、`refreshC4Appearance`、`closeArena` 传送/发物前校验权威归属；
+- `C4State` 增加 `world`，安放/比较/清块/爆炸伤害与粒子按世界，
+  音效从 `@a` 改为本场玩家逐个播放；
+- 删除全服 `sendCommandFeedback` 全局设置，只由 `configureArena` 对本场世界设置。
+
+验证待办：两竞技场同时开局/回合切换、来回 join/leave/断线重连、C4 异世界
+同坐标、主世界 gamerule 是否保持原值。
+
 
 
 
