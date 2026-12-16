@@ -43,7 +43,7 @@ console and other system invocations, `root()` may be a server object.
 旧实现只判断 `instanceof SystemSubject`，于是 RCON 执行 `cs.*` 管理命令时会
 落到“玩家 OP 等级”分支并被拒绝（实机复现见 `SESSION.md`）。
 
-当前策略（`CommandPermissionGate`，提交 `08eaf69`）：
+当前策略（`CommandPermissionGate`，提交 `77a8a3b`）：
 
 1. `cause.subject()` 是 `SystemSubject` → 放行；
 2. 存在外部权限提供者（如 LuckPerms）→ 以 `cause.hasPermission(node)` 为准；
