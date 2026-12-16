@@ -1,4 +1,7 @@
-# CubedStrike
+# CubedStrike — AI / 维护向说明
+
+> 本文件是面向 AI 代理与维护者的工程说明；面向玩家的 README 由仓库根目录
+> `README.md` 单独提供（人工撰写，不在本文件范围内）。
 
 CubedStrike is a Counter-Strike style bomb-defusal minigame for Minecraft 1.21.1
 on SpongeNeo. It registers as Sponge plugin `cubedstrike` and targets Sponge

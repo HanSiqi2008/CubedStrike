@@ -385,7 +385,7 @@ Current local test data:
   LRTactical 0.4.3、Berezka API、Quantified API、ysm 等；TACZ 用
   `tacz reload` 可热重载，日志显示识别 `mcs2` 与 `tacz` 两个枪包。
 - 测试竞技场：`test`、`de_dust2`，均 `enabled = true`；5 个测试商品。
-- 管理与调试主要走 RCON（25575，密码 `<REDACTED_RCON_PASSWORD>`），
+- 管理与调试主要走 RCON（25575，密码见本地未入库的测试服配置，不在仓库中记录），
   工具 `.tools\rcon.ps1`；LuckPerms 命令输出只写控制台、不回 RCON。
 
 ### 主要修复批次（按提交顺序，详见 `git log`）
