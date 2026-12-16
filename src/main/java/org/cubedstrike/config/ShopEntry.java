@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 package org.cubedstrike.config;
 
 public record ShopEntry(String gotItem, String component, int count,

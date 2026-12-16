@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 package org.cubedstrike.item;
 
 import net.kyori.adventure.text.Component;

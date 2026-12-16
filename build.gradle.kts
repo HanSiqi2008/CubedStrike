@@ -79,6 +79,10 @@ tasks.jar {
     manifest {
         attributes["Implementation-Title"] = "CubedStrike"
         attributes["Implementation-Version"] = project.version
+        attributes["Implementation-License"] = "GPL-3.0-only"
+    }
+    from("LICENSE") {
+        into("META-INF")
     }
 }
 

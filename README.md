@@ -81,3 +81,9 @@ the GameMode/DataHolder investigation is archived at
 [docs/RESEARCH-GAMEMODE.md](docs/RESEARCH-GAMEMODE.md), and the acceptance
 checklist is [docs/CLIENT-TEST.md](docs/CLIENT-TEST.md).
 
+## License
+
+CubedStrike is licensed under the **GNU General Public License v3.0 only**
+(`GPL-3.0-only`). See [LICENSE](LICENSE) for the full text. Source files carry
+`SPDX-License-Identifier: GPL-3.0-only` headers.
+
