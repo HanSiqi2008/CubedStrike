@@ -28,3 +28,13 @@ Communicate with the user in Chinese. Preserve server/world data, use
 `apply_patch` for source/document edits, and tell the user promptly about
 missing runtime libraries or dependencies. RCON is authorized for the local
 test server only.
+
+Public-repository hygiene (user decision, 2026-12-17):
+
+- Redact local RCON passwords, machine paths, OS account names and personal
+  e-mail addresses from tracked files and commit metadata.
+- **Do not redact player names** (e.g. `HanSiqi2008`, `PlayerA`); they are
+  ordinary in-game names and may stay as-is. Earlier history was already
+  rewritten once; no need to restore those names retroactively.
+- Git identity in this repository is intentionally neutral:
+  `CubedStrike Maintainer <maintainer@example.com>`.
