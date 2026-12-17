@@ -188,7 +188,7 @@ Previously verified against the local SpongeNeo server:
 本轮还修复了一个实机发现的缺陷：`CommandPermissionGate` 只把 `SystemSubject`
 （服务器控制台）当作系统权限，而 RCON 的控制台源并不实现该接口，导致 RCON
 执行 `cs.*` 管理命令被判无权限。现改为无外部权限插件时非玩家发送者按控制台
-授权，玩家仍按 OP 等级 ≥3 判定（提交 `77a8a3b`）。
+授权，玩家仍按 OP 等级 ≥3 判定（提交 `af6d772`）。
 
 ### 污染窗口源码核查（02:10）
 
@@ -199,7 +199,7 @@ Previously verified against the local SpongeNeo server:
 - 发现并修复 **1 处错误改动**：`GameManager.damageAllowed` 把攻击者条件误写
   成 `!attacker.uniqueId().equals(victim.uniqueId())`，使 LIVE 阶段的玩家互伤
   被整体取消（friendly-fire 与队伍判定都执行不到）。修复为“同一竞技场校验 +
-  自杀放行”，提交 `019a205`。
+  自杀放行”，提交 `e54966d`。
 - 其余差异均能对应到有记录的修复（权限回退、reload 后补还原、enable/disable
   状态同步、地图还原分步报错、failedMarker 顺序、背包锁定、替换购买记录、
   占位符渲染等），未再发现错误改动。
@@ -213,22 +213,22 @@ Previously verified against the local SpongeNeo server:
 
 已修复并提交：
 
-- `a384fbb`：拾取按标记类型归类；离场玩家不再残留下回合；C4 不再重复发放、
+- `3930c06`：拾取按标记类型归类；离场玩家不再残留下回合；C4 不再重复发放、
   PREPARE 阶段可转移；终局禁止互伤；换边同步交换胜场；部分拾取生效；
   护甲槽按引擎顺序；商店点击校验槽位归属；购买样品带标记；计分板按玩家隔离；
   重复 enable 拒绝；`/cs leave`、`/shout` 给出提示。
-- `2def5e1`：还原前校验缓存完整性（实机用伪造 zip 验证：拒绝且不删除旧世界）；
+- `3985666`：还原前校验缓存完整性（实机用伪造 zip 验证：拒绝且不删除旧世界）；
   还原 in-flight 守卫与 RESTORING 状态；`/cs setuparena` 加载失败回退超平坦；
   `/cs save` 清理 export 残留；终局先传送再还原。
-- `ff56b62`：主/商店/竞技场/kit 配置拒绝未知字段（实机用 bogus-field 验证）；
+- `64f52d3`：主/商店/竞技场/kit 配置拒绝未知字段（实机用 bogus-field 验证）；
   `/cs gui` 加入前检查 `cs.join` 且校验菜单槽位；设置模式与对局互斥；
   还原前拦截 `world/<arena>.zip` 外部同名包（实机验证冲突与恢复）。
-- `27495b2`：阵亡重生保持竞技场世界旁观；发放 C4/商店物品前把预留槽位的
+- `f4b193b`：阵亡重生保持竞技场世界旁观；发放 C4/商店物品前把预留槽位的
   外来物品掉落，不再静默删除。
-- `17c1005`：竞技场/商店重载按文件容错——单个坏文件只报错并保留其上次
+- `2640272`：竞技场/商店重载按文件容错——单个坏文件只报错并保留其上次
   配置，其它合法配置继续生效（实机验证：坏文件存在时 test 竞技场仍可
   启停）。
-- `09541c4`：计分板每位玩家只挂载一次侧栏（之后每秒仅更新分数）；
+- `1c109f3`：计分板每位玩家只挂载一次侧栏（之后每秒仅更新分数）；
   `/cs save` 失败同时写控制台日志（竞技场名 + 原因）。
 
 已知限制：NightConfig 重写路径不保留管理员手写注释（实测复用已解析文档后
@@ -237,8 +237,8 @@ Previously verified against the local SpongeNeo server:
 
 ### 独立回归审查（02:45–02:55）
 
-另起只读审查子代理复查 `c37877c..HEAD` 的修复提交，发现 8 条回归/边界问题，
-已全部修复并提交 `5b41277`：撤回“计分板只挂载一次”的优化（断线离线分支不
+另起只读审查子代理复查 `51191b3..HEAD` 的修复提交，发现 8 条回归/边界问题，
+已全部修复并提交 `094b5df`：撤回“计分板只挂载一次”的优化（断线离线分支不
 clear，重连后侧栏不显示）、商店重载保留坏文件上一版定义、终局传送失败时中止
 还原、掉线离线分支补 `removePlayer`、FINAL 只允许 C4 爆炸伤害、还原 in-flight
 复用同一 future、`/cs save` 清理失败只告警、主配置未知键改为“报错 + 内置默认
@@ -257,7 +257,7 @@ clear，重连后侧栏不显示）、商店重载保留坏文件上一版定义
 ### 最后一轮审计（03:00–03:10）
 
 只读审计专查 §2.7 与 §2.6.3，确认计分板七态/16 占位符、7:7 加时、半场换边
-均正确，另发现 3 条并已修复（`51a4eff`）：
+均正确，另发现 3 条并已修复（`c06fe8b`）：
 
 - 阵亡后未点重生、下一回合被 beginRound 复活者，重生时送回队伍出生点；
 - 竞技场强制 `keepInventory=false`，死亡掉落不依赖缓存地图设置；
@@ -290,7 +290,7 @@ Current local test data:
   注册，导致伤害/死亡/物品/拾取/方块/重生/聊天/断线逻辑全部没有运行。
   已在插件构造时调用 `Sponge.eventManager().registerListeners(plugin, listener)`，
   提交 `8343F20B` 构建并重启部署。待玩家按同一路径复测。
-- 2026-11-02 13:35，客户端第二轮反馈 8 条，已修复（提交 `ea2944e`）：
+- 2026-11-02 13:35，客户端第二轮反馈 8 条，已修复（提交 `273d975`）：
   商店物品可被光标拖出丢弃、阵亡后重生在远处/主世界、C4 到点不爆炸
   （`DamageSource.block()` 触发 `BlockSnapshot is null`）、商店点击买不了
   （会话按菜单 UUID 查找失败）、一队全员退出不判负、拆弹镐不能挖黑曜石
@@ -310,9 +310,9 @@ Current local test data:
 
 `CubedStrike` 已初始化 Git（`main`）：
 
-- `f035c16` 接手基线：源码、文档与需求原文快照，与 00:50 构建逐条一致。
-- `77a8a3b` 修复 RCON/控制台权限回退并附实机验证记录。
-- 之后为文档与注释提交（`813f619`、`b8c337f`、`416f2a6`），源码逻辑未再变化。
+- `aa7eb5b` 接手基线：源码、文档与需求原文快照，与 00:50 构建逐条一致。
+- `af6d772` 修复 RCON/控制台权限回退并附实机验证记录。
+- 之后为文档与注释提交（`9367440`、`0fc7a8c`、`75919a9`），源码逻辑未再变化。
 
 约定：每次经实机或测试验证的改动都单独提交；`build/`、Gradle 缓存、日志与
 测试服数据不进版本库（见 `.gitignore`）。
@@ -392,30 +392,30 @@ Current local test data:
 
 1. `8343F20B` 之前：`GameEventListener` 从未注册导致伤害/死亡/物品/拾取/
    方块/重生/聊天/断线逻辑全部失效——在插件构造时
-   `Sponge.eventManager().registerListeners(plugin, listener)`（`45d7451`）。
+   `Sponge.eventManager().registerListeners(plugin, listener)`（`c796535`）。
 2. 商店物品指南针与 WorldEdit 导航魔杖冲突（右键商店被传送）：测试服与代码
-   默认改为 `minecraft:clock`（`eb478a8`）；同时记录 `/cs` 会被 WorldEdit
+   默认改为 `minecraft:clock`（`7ba0f9c`）；同时记录 `/cs` 会被 WorldEdit
    的 `//cs` 截获，RCON 上应使用 `/cubedstrike`。
 3. `Value.set()` 在 SpongeNeo 12 是脱钩快照：`gameMode()/health()/foodLevel()`
-   全部改为 `offer(Keys.*)`，并保留 `gamemode` 命令回退（`b279ef8`）。
+   全部改为 `offer(Keys.*)`，并保留 `gamemode` 命令回退（`d552d0f`）。
    对应研究见 `docs/RESEARCH-GAMEMODE.md`。
 4. 掉落/重生/商店：
-   - 商店会话改按玩家/菜单清单实例保存，单击购买（`341efda`、`72cbb60`）；
+   - 商店会话改按玩家/菜单清单实例保存，单击购买（`30d88b4`、`fdef8cd`）；
    - 掉落读取 `SlotTransaction.original()`，Q/光标拖出均丢不掉商店物品；
    - `RespawnPlayerEvent.Post` 设置旁观与落点，重生落点带重试/校验；
    - 断线不触发离场：新增 `Leave/Login/Join` 监听、`detachFromArena` 与
-     每秒离线兜底，重连清背包并回主世界出生点（`b6da60c`）。
+     每秒离线兜底，重连清背包并回主世界出生点（`5c0689e`）。
 5. 体验项：
    - 队伍头顶名/Tab 隐藏（per-player 记分板 Team + `nameTagVisibility`）；
    - 竞技场世界 `doImmediateRespawn=true`，死亡无界面直接旁观；
    - 回合结束/新回清理箭矢；
-   - `/cs gui` 单击加入、展示物不可拿取（`c44f985`）；
+   - `/cs gui` 单击加入、展示物不可拿取（`2cefe5b`）；
    - 菜单标题改为“竞技场菜单”“商店”，必须用
-     `openInventory(inventory, Component)` 重载（`c97a133`）；
+     `openInventory(inventory, Component)` 重载（`1342f57`）；
    - 关闭命令反馈，消除 `/item replace` 的“已用[…]替换…的槽位”刷屏
-     （`cd39955`）；
+     （`5ef0301`）；
    - 计分板按用户给的七套模板重做，新增 `&0-&f/&r` 分段颜色解析
-     （`d9fdd96`、`b702b68`、`786b019`、`3a5629c`、`12e7722`）。
+     （`7857ac7`、`91ed583`、`164ecf0`、`e8594a8`、`940a75f`）。
 
 ### LuckPerms 只读事件（已处理）
 
@@ -438,7 +438,7 @@ Current local test data:
 ### 当前状态快照（2026-11-04 01:57）
 
 - 服务器已由用户确认关闭，日志 `All dimensions are saved`，无残留 java 进程。
-- 最新提交 `12e7722`；部署 JAR 与 `output/` 均为 `6D2E773A…`。
+- 最新提交 `940a75f`；部署 JAR 与 `output/` 均为 `6D2E773A…`。
 - 已实测通过：加入/离场、商店单击与防丢、阵亡旁观、立即重生、队伍颜色与
   头顶名/Tab 隐藏、C4 爆炸、单队弃权、拆弹镐、计分板、菜单标题、命令反馈屏蔽。
 - 未完成：一次完整的真人整局验收（按 `CLIENT-TEST.md` 全项）、TACZ/LRTactical
@@ -447,7 +447,7 @@ Current local test data:
 ### 2026-11-23 补记
 
 - 离场（`/cs leave`、断线清理、重连重置、比赛结束 `closeArena`）不再写死
-  `survival`，改为读取主世界 `world.properties().gameMode()`（`dd693c0`）；
+  `survival`，改为读取主世界 `world.properties().gameMode()`（`e1c375a`）；
   用户实测通过后 01:04 正常停服。
 
 ### 2026-12-02 竞技场隔离
@@ -457,7 +457,7 @@ Current local test data:
 问题在“名册与索引双写非原子 + 清理路径漏离线玩家”，一旦出现双归属/幽灵，
 名册驱动的 `beginRound` 会无条件传送/清背包，表现即被另一场拉走。
 
-修复（提交 `181a088`，基线标签 `pre-arena-isolation`）：
+修复（提交 `3dda21d`，基线标签 `pre-arena-isolation`）：
 
 - `reconcileArenaOwnership()` 每 tick 双向核对并自动修正/告警；
 - `releasePlayer(id, arena)` 原子成对移除名册+索引，所有清理路径（含离屏）

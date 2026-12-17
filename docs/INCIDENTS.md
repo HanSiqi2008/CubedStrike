@@ -110,7 +110,7 @@ against the original outline".
   任何文件。
 - 当前源码重建的 61 个 JAR 条目与 00:50 构建逐条 SHA-256 一致，可确认
   00:50 之后没有未记录的源码变化。
-- `CubedStrike` 已初始化 Git：`f035c16` 为接手基线，`77a8a3b` 为 RCON
+- `CubedStrike` 已初始化 Git：`aa7eb5b` 为接手基线，`af6d772` 为 RCON
   权限回退修复。此后任何已实机验证的改动都应单独提交。
 
 ## 错误改动核查结果（2026-11-02 02:10）

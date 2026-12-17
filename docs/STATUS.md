@@ -38,20 +38,20 @@ and resume checklist.
 - No CubedStrike stack trace during these smoke tests
 - 按纲要 2.2.3 完成 4 份只读审计（配置/命令/玩法/地图），报告在工程外
   `.recovery-check/audit-*.md`
-- 审计第一批修复（`a384fbb`）与地图还原安全修复（`2def5e1`）已提交；
+- 审计第一批修复（`3930c06`）与地图还原安全修复（`3985666`）已提交；
   坏缓存拒绝、正常还原、启动还原均实机验证
-- 严格配置校验与命令/导入边界修复（`ff56b62`）：未知字段拒绝、
+- 严格配置校验与命令/导入边界修复（`64f52d3`）：未知字段拒绝、
   `/cs gui` 权限与槽位校验、设置/对局互斥、`world/` 同名 zip 冲突拦截，
   均已实机验证
-- 阵亡重生与预留槽位物品保护（`27495b2`），需真人客户端复验
-- 配置重载按文件容错（`17c1005`）：坏文件不再使全部竞技场/商店配置失效；
+- 阵亡重生与预留槽位物品保护（`f4b193b`），需真人客户端复验
+- 配置重载按文件容错（`2640272`）：坏文件不再使全部竞技场/商店配置失效；
   已知限制：重写时丢失手写注释
-- 计分板挂载优化与保存失败日志（`09541c4`）
-- 独立回归审查（8 条）修复（`5b41277`）：计分板重连、商店容错、终局传送、
+- 计分板挂载优化与保存失败日志（`1c109f3`）
+- 独立回归审查（8 条）修复（`094b5df`）：计分板重连、商店容错、终局传送、
   掉线移除、FINAL 伤害判定、还原 in-flight、save 清理、主配置回退
 - 自动化测试扩展到 6 个（未知字段拒绝、坏配置保留旧定义、非法竞技场名），
   全部通过
-- 最后一轮审计修复（`51a4eff`）：重生落点、keepInventory、非玩家破坏 C4
+- 最后一轮审计修复（`c06fe8b`）：重生落点、keepInventory、非玩家破坏 C4
   的记录清理
 - 测试服预置 5 个测试商品并成功加载（启动日志 5 shop entries），验收清单见
   `docs/CLIENT-TEST.md`
@@ -67,10 +67,10 @@ and resume checklist.
   互相隐藏头顶名/Tab、回合间清理箭矢、商店单击与防丢、任务 2–6 全部正常
 - 2026-11-02 竞技场世界已启用 `doImmediateRespawn=true`（MUP 持久化，RCON
   实测 test/de_dust2 均为 true）；SpongeNeo 的 `Value.set()` 失效问题改用
-  `offer(Keys.GAME_MODE/HEALTH/FOOD_LEVEL)` 修复（提交 `b279ef8`）
+  `offer(Keys.GAME_MODE/HEALTH/FOOD_LEVEL)` 修复（提交 `d552d0f`）
 - 污染窗口内 10 个文件、44 个 hunk 已逐条核对；修复 1 处 PvP 误禁缺陷
-  （`019a205`，仅代码与编译验证，未经真人复验）
-- Git 基线已建立（`f035c16`），此后改动按提交记录可追溯
+  （`e54966d`，仅代码与编译验证，未经真人复验）
+- Git 基线已建立（`aa7eb5b`），此后改动按提交记录可追溯
 
 ## Checkpoint limitations
 
@@ -108,7 +108,7 @@ used by the production item configuration.
 - 服务端：2026-11-04 01:57 由用户确认关闭，`All dimensions are saved`，
   无残留 java 进程；端口 25565 已关闭。
 - 交付物：`output/CubedStrike-0.0.1.jar` 与部署 JAR 同为
-  `6D2E773AF5D6DD25`；最新提交 `12e7722`。
+  `6D2E773AF5D6DD25`；最新提交 `940a75f`。
 - 运行环境新增：LuckPerms 5.5.90、TACZ 1.1.8 + MCS2 枪包、LRTactical 0.4.3
   等；TACZ 可用 `tacz reload` 热重载。
 - 已由真人客户端确认：加入/离场、商店单击购买与防丢、阵亡旁观、立即重生、
@@ -121,14 +121,14 @@ used by the production item configuration.
 ## 2026-11-23 状态
 
 - 离场游戏模式改为读取主世界默认模式（`world.properties().gameMode()`），
-  `/cs leave`、断线清理、重连、比赛结束统一使用（提交 `dd693c0`）。
+  `/cs leave`、断线清理、重连、比赛结束统一使用（提交 `e1c375a`）。
 - 用户实测通过后于 2026-11-23 01:04 正常停服，`All dimensions are saved`。
 - 部署 JAR / `output/`：`05393C0F24DBBB2E`。
 
 ## 2026-12-02 竞技场隔离修复
 
-- 基线标签 `pre-arena-isolation`（`3bed684`）。
-- 提交 `181a088`：
+- 基线标签 `pre-arena-isolation`（`f52edf1`）。
+- 提交 `3dda21d`：
   - `playerArenas` 为唯一权威索引；tick 双向核对索引↔名册，自动修正并告警；
   - `releasePlayer` 原子成对移除名册+索引（含离线玩家）；
   - join 同时校验索引与任一名册，不一致先清理；`beginRound`/`refreshC4Appearance`/
