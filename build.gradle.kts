@@ -70,6 +70,10 @@ dependencies {
     testRuntimeOnly(serverMods)
     if (localNightConfigCore.exists() && localNightConfigToml.exists()) {
         testRuntimeOnly(files(localNightConfigCore, localNightConfigToml))
+    } else {
+        // compileOnly dependencies do not reach the test runtime classpath.
+        testRuntimeOnly("com.electronwill.night-config:core:3.8.3")
+        testRuntimeOnly("com.electronwill.night-config:toml:3.8.3")
     }
 }
 
