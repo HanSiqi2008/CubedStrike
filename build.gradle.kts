@@ -7,7 +7,10 @@ version = "0.0.1"
 
 val localSpongeApi = file("../Sponge-12.0.4-SNAPSHOT/SpongeAPI/build/libs/spongeapi-12.1.0-SNAPSHOT.jar")
 val localPlatform = file("../run-test-server/mods/spongeneo-1.21.1-21.1.211-12.0.4-RC0-universal.jar")
-val localMultiWorld = file("../MultiWorldPlatform/build/libs/MultiWorldPlatform-1.0.0.jar")
+// MultiWorldPlatform is vendored in libs/ for public builds. Local developers can
+// override it with -PmwpJar=<path> without editing this file.
+val multiWorldJar = (findProperty("mwpJar") as String?)?.let { file(it) }
+    ?: file("libs/MultiWorldPlatform-1.0.0.jar")
 val localNightConfigCore = file("../run-test-server/libraries/com/electronwill/night-config/core/3.8.3/core-3.8.3.jar")
 val localNightConfigToml = file("../run-test-server/libraries/com/electronwill/night-config/toml/3.8.3/toml-3.8.3.jar")
 val serverLibraries = fileTree("../run-test-server/libraries") {
@@ -18,6 +21,9 @@ val serverMods = fileTree("../run-test-server/mods") {
 }
 val log4jApi = fileTree("../run-test-server/libraries/org/apache/logging/log4j") {
     include("log4j-api/*/*.jar")
+}
+val log4jCore = fileTree("../run-test-server/libraries/org/apache/logging/log4j") {
+    include("log4j-core/*/*.jar")
 }
 
 repositories {
@@ -34,12 +40,12 @@ dependencies {
     if (localPlatform.exists()) {
         compileOnly(files(localPlatform))
     }
-    if (localMultiWorld.exists()) {
-        compileOnly(files(localMultiWorld))
-    } else {
+    if (!multiWorldJar.exists()) {
         throw GradleException("MultiWorldPlatform compile dependency is missing: "
-            + localMultiWorld)
+            + multiWorldJar
+            + " (place libs/MultiWorldPlatform-1.0.0.jar or pass -PmwpJar=<path>)")
     }
+    compileOnly(files(multiWorldJar))
     // The prepared test server contains the transitive API and plugin SPI
     // libraries. This keeps local verification fully offline.
     compileOnly(serverLibraries)
@@ -52,7 +58,14 @@ dependencies {
     }
     testImplementation(platform("org.junit:junit-bom:5.11.4"))
     testImplementation("org.junit.jupiter:junit-jupiter")
-    testImplementation(log4jApi)
+    if (!log4jApi.isEmpty) {
+        // Local test server supplies Log4j; keeps workspace builds offline.
+        testImplementation(log4jApi)
+        testRuntimeOnly(log4jCore)
+    } else {
+        testImplementation("org.apache.logging.log4j:log4j-api:2.22.1")
+        testRuntimeOnly("org.apache.logging.log4j:log4j-core:2.22.1")
+    }
     testRuntimeOnly(serverLibraries)
     testRuntimeOnly(serverMods)
     if (localNightConfigCore.exists() && localNightConfigToml.exists()) {

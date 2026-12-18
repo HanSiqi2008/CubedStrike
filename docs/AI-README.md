@@ -12,14 +12,24 @@ API 12.
 Requirements:
 
 - Java 21
-- This workspace's local Sponge API 12 and test-server libraries
-- `MultiWorldPlatform-1.0.0.jar`
+- Network access to Maven Central / Sponge repository for dependencies (unless
+  building inside the original development workspace, which can use prebuilt
+  local artifacts)
+- `libs/MultiWorldPlatform-1.0.0.jar` (vendored; BSD-3-Clause, see
+  `libs/LICENSE-MultiWorldPlatform`)
 
-The project uses the local artifacts prepared in this workspace:
+Public / clean clone build:
 
 ```powershell
-$env:GRADLE_USER_HOME='<workspace>\CubedStrike\.gradle-user'
-.\gradlew.bat clean test jar --no-daemon --offline
+.\gradlew.bat build --no-daemon
+```
+
+The build script also accepts local fallbacks when the original workspace is
+present: `../Sponge-12.0.4-SNAPSHOT`, `../run-test-server` and
+`../MultiWorldPlatform`. To override the vendored dependency:
+
+```powershell
+.\gradlew.bat build --no-daemon -PmwpJar=<path-to-MultiWorldPlatform-1.0.0.jar>
 ```
 
 The output JAR is `build/libs/CubedStrike-0.0.1.jar`.
