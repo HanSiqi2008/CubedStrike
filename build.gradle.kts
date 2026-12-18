@@ -7,7 +7,7 @@ version = "0.0.1"
 
 val localSpongeApi = file("../Sponge-12.0.4-SNAPSHOT/SpongeAPI/build/libs/spongeapi-12.1.0-SNAPSHOT.jar")
 val localPlatform = file("../run-test-server/mods/spongeneo-1.21.1-21.1.211-12.0.4-RC0-universal.jar")
-val localMultiWorld = file("../build-output/multiworldplatform/MultiWorldPlatform-1.0.0.jar")
+val localMultiWorld = file("../MultiWorldPlatform/build/libs/MultiWorldPlatform-1.0.0.jar")
 val localNightConfigCore = file("../run-test-server/libraries/com/electronwill/night-config/core/3.8.3/core-3.8.3.jar")
 val localNightConfigToml = file("../run-test-server/libraries/com/electronwill/night-config/toml/3.8.3/toml-3.8.3.jar")
 val serverLibraries = fileTree("../run-test-server/libraries") {
