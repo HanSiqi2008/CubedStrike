@@ -6,7 +6,7 @@
 
 ## 介绍
 
-这是一个面向 Sponge 12 平台的小游戏插件，其还原了 Hypixel 服务器中《警匪大战》游戏，及其灵感来源《反恐精英》的大部分游戏机制。尽管其很多设计与 [SpigotMC](https://spigotmc.org) 中的插件 [Cops and Crims](https://www.spigotmc.org/resources/cops-and-crims-minigame-now-supporting-templates.16641/)，我仍需强调这是一个完全独立的插件。
+这是一个面向 Sponge 12 平台的小游戏插件，其还原了 Hypixel 服务器中《警匪大战》游戏，及其灵感来源《反恐精英》的大部分游戏机制。尽管其很多设计与 [SpigotMC](https://spigotmc.org) 中的插件 [Cops and Crims](https://www.spigotmc.org/resources/cops-and-crims-minigame-now-supporting-templates.16641/) 类似，我仍需强调这是一个完全独立的插件。
 
 和《反恐精英》一样，阵营被分为"反恐精英"和"恐怖分子"，恐怖分子的任务是安置炸弹并使其引爆，反恐精英的任务是肃清恐怖分子，并阻止炸弹爆炸。单局游戏支持最多 5 vs 5 的对决。
 
