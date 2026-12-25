@@ -85,6 +85,7 @@ public final class GameManager {
     private final Map<UUID, String> spectatorArenas = new HashMap<>();
     private final Map<UUID, String> setupPlayers = new HashMap<>();
     private final Set<UUID> teleporting = new HashSet<>();
+    private final Set<String> c4ExplodingArenas = new HashSet<>();
     /** 断线时未能完成清理、需要在重新加入时重置的玩家。 */
     private final Set<UUID> rejoinResets = new HashSet<>();
     /** 重生落点最多尝试次数（每次间隔 {@link #RESPAWN_RETRY_TICKS} tick）。 */
@@ -1859,8 +1860,8 @@ public final class GameManager {
         }
         if (arena.c4() != null) {
             final C4State planted = arena.c4();
-            this.endRound(arena, GameTeam.T, RoundEndReason.C4_EXPLODED);
             this.explodeC4(arena, planted);
+            this.endRound(arena, GameTeam.T, RoundEndReason.C4_EXPLODED);
         } else {
             this.endRound(arena, GameTeam.CT, RoundEndReason.TIME_EXPIRED);
         }
@@ -2202,7 +2203,8 @@ public final class GameManager {
     }
 
     private void evaluateElimination(final ArenaRuntime arena) {
-        if (arena.phase() != GamePhase.LIVE) {
+        if (arena.phase() != GamePhase.LIVE
+                || this.c4ExplodingArenas.contains(arena.name())) {
             return;
         }
         final int ctAlive = arena.aliveCount(GameTeam.CT);
@@ -2263,33 +2265,38 @@ public final class GameManager {
         final Vector3i position = planted.blockPosition();
         final ServerLocation center = ServerLocation.of(world.get(), position);
         final MainConfig main = this.configs.main();
-        for (final PlayerMatchState state : arena.players().values()) {
-            Sponge.server().player(state.playerId()).ifPresent(player -> {
-                if (!state.alive()) {
-                    return;
-                }
-                final double distance = Math.sqrt(
-                        player.position().distanceSquared(center.position()));
-                if (distance > main.game().c4DamageFalloffRange()) {
-                    return;
-                }
-                final double damage = distance <= main.game().c4ExplodeRange()
-                        ? 1000.0
-                        : 1000.0 * (1.0 - (distance - main.game().c4ExplodeRange())
-                        / (main.game().c4DamageFalloffRange()
-                        - main.game().c4ExplodeRange()));
-                // 不带 block(ServerLocation)：SpongeNeo 在该 location 上取
-                // BlockSnapshot 会抛 “BlockSnapshot is null”，
-                // 导致整次爆炸伤害被中断。
-                final DamageSource source = DamageSource.builder()
-                        .type(DamageTypes.EXPLOSION)
-                        .build();
-                final boolean hurt = player.damage(Math.max(1.0, damage), source);
-                if (!hurt && distance <= main.game().c4ExplodeRange()) {
-                    // 极端情况下伤害事件被拒，范围内仍应直接死亡。
-                    player.offer(Keys.HEALTH, 0.0);
-                }
-            });
+        this.c4ExplodingArenas.add(arena.name());
+        try {
+            for (final PlayerMatchState state : arena.players().values()) {
+                Sponge.server().player(state.playerId()).ifPresent(player -> {
+                    if (!state.alive()) {
+                        return;
+                    }
+                    final double distance = Math.sqrt(
+                            player.position().distanceSquared(center.position()));
+                    if (distance > main.game().c4DamageFalloffRange()) {
+                        return;
+                    }
+                    final double damage = distance <= main.game().c4ExplodeRange()
+                            ? 1000.0
+                            : 1000.0 * (1.0 - (distance - main.game().c4ExplodeRange())
+                            / (main.game().c4DamageFalloffRange()
+                            - main.game().c4ExplodeRange()));
+                    // 不带 block(ServerLocation)：SpongeNeo 在该 location 上取
+                    // BlockSnapshot 会抛 “BlockSnapshot is null”，
+                    // 导致整次爆炸伤害被中断。
+                    final DamageSource source = DamageSource.builder()
+                            .type(DamageTypes.EXPLOSION)
+                            .build();
+                    final boolean hurt = player.damage(Math.max(1.0, damage), source);
+                    if (!hurt && distance <= main.game().c4ExplodeRange()) {
+                        // 极端情况下伤害事件被拒，范围内仍应直接死亡。
+                        player.offer(Keys.HEALTH, 0.0);
+                    }
+                });
+            }
+        } finally {
+            this.c4ExplodingArenas.remove(arena.name());
         }
         this.playExplosionEffects(arena, world.get(), position);
     }
