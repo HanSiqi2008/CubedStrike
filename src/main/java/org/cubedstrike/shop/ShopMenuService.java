@@ -244,6 +244,20 @@ public final class ShopMenuService {
             return;
         }
         state.money(state.money() - product.cost());
+        if (arena.analyzer() != null) {
+            final java.util.List<org.cubedstrike.analyzer.MatchAnalyzerRecorder.BoughtItem> boughtItems =
+                    new java.util.ArrayList<>(plan.stacks().size());
+            for (final InventoryService.ResolvedStack stack : plan.stacks()) {
+                boughtItems.add(new org.cubedstrike.analyzer.MatchAnalyzerRecorder.BoughtItem(
+                        stack.slot(),
+                        stack.quantity(),
+                        stack.itemId(),
+                        extractItemDetail(stack.component()),
+                        stack.component()));
+            }
+            arena.analyzer().recordBuy(
+                    player.uniqueId(), product.fileName(), product.cost(), boughtItems);
+        }
         this.plugin.logger().debug("[shop] buy {} ok: {} for {}", player.name(),
                 product.name(), product.cost());
         this.message(player, "已购买 " + product.name(), NamedTextColor.GREEN);
@@ -252,6 +266,18 @@ public final class ShopMenuService {
     private void message(final ServerPlayer player, final String text,
             final NamedTextColor color) {
         player.sendMessage(Component.text(text, color));
+    }
+
+    private static final java.util.regex.Pattern DETAIL_ID_PATTERN =
+            java.util.regex.Pattern.compile(
+                    "(?:GunId|AmmoId|MeleeWeaponId|ThrowableId|AttachmentId)\\s*:\\s*\"([^\"]+)\"");
+
+    private static String extractItemDetail(final String component) {
+        if (component == null || component.isBlank()) {
+            return null;
+        }
+        final java.util.regex.Matcher matcher = DETAIL_ID_PATTERN.matcher(component);
+        return matcher.find() ? matcher.group(1) : null;
     }
 
     private static String describe(final ItemStack stack) {

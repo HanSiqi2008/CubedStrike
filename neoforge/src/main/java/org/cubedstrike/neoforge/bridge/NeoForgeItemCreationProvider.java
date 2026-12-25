@@ -4,9 +4,12 @@ package org.cubedstrike.neoforge.bridge;
 import com.mojang.brigadier.StringReader;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import net.minecraft.commands.arguments.item.ItemParser;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.component.CustomData;
 import net.neoforged.neoforge.server.ServerLifecycleHooks;
 import org.cubedstrike.api.item.ItemCreationProvider;
 import org.cubedstrike.api.item.ItemCreationSpec;
@@ -60,12 +63,37 @@ public final class NeoForgeItemCreationProvider implements ItemCreationProvider 
         }
     }
 
+    private static final String[] DETAIL_KEYS = {
+            "GunId", "AmmoId", "MeleeWeaponId", "ThrowableId", "AttachmentId"
+    };
+
     @Override
     public int maxStackSize(final Object nativeItemStack) {
         if (nativeItemStack instanceof ItemStack stack && !stack.isEmpty()) {
             return stack.getMaxStackSize();
         }
         return -1;
+    }
+
+    @Override
+    public Optional<String> itemDetailId(final Object nativeItemStack) {
+        if (!(nativeItemStack instanceof ItemStack stack) || stack.isEmpty()) {
+            return Optional.empty();
+        }
+        final CustomData customData = stack.get(DataComponents.CUSTOM_DATA);
+        if (customData == null || customData.isEmpty()) {
+            return Optional.empty();
+        }
+        final CompoundTag tag = customData.copyTag();
+        for (final String key : DETAIL_KEYS) {
+            if (tag.contains(key)) {
+                final String value = tag.getString(key);
+                if (!value.isBlank()) {
+                    return Optional.of(value);
+                }
+            }
+        }
+        return Optional.empty();
     }
 
     @Override

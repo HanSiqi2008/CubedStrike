@@ -76,6 +76,17 @@ final class TomlConfigSupport {
         return (CommentedConfig) config;
     }
 
+    static CommentedConfig optionalSection(final UnmodifiableConfig root, final String name) {
+        final Object value = root.getRaw(List.of(name));
+        if (value == null) {
+            return null;
+        }
+        if (!(value instanceof Config config)) {
+            throw new IllegalArgumentException("[" + name + "] must be a table");
+        }
+        return (CommentedConfig) config;
+    }
+
     static CommentedConfig newDocument() {
         return TomlFormat.newConfig();
     }
@@ -131,6 +142,24 @@ final class TomlConfigSupport {
         final Object value = config.getRaw(List.of(key));
         if (!(value instanceof Boolean result)) {
             throw new IllegalArgumentException(key + " must be true or false");
+        }
+        return result;
+    }
+
+    static List<String> stringList(final UnmodifiableConfig config, final String key) {
+        final Object value = config.getRaw(List.of(key));
+        if (value == null) {
+            return List.of();
+        }
+        if (!(value instanceof List<?> values)) {
+            throw new IllegalArgumentException(key + " must be a string array");
+        }
+        final List<String> result = new ArrayList<>(values.size());
+        for (final Object element : values) {
+            if (!(element instanceof String text)) {
+                throw new IllegalArgumentException(key + " must contain only strings");
+            }
+            result.add(text);
         }
         return result;
     }

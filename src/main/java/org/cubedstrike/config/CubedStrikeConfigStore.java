@@ -257,6 +257,7 @@ public final class CubedStrikeConfigStore {
                         List.of(1_400, 1_900, 2_400, 2_900, 3_400), true),
                 new SpectatorSettings(true, true),
                 ChatSettings.defaults(),
+                AnalyzerSettings.defaults(),
                 List.of(
                         new KitItem("minecraft:stone_sword", "", 1,
                                 InventoryType.MAIN),
@@ -281,13 +282,15 @@ public final class CubedStrikeConfigStore {
     private MainConfig readMain(final Path file) throws IOException {
         final CommentedConfig root = TomlConfigSupport.read(file);
         TomlConfigSupport.requireOnly(root, file.getFileName().toString(),
-                Set.of("game", "time", "eco", "spectator", "chat", "t-kit", "ct-kit"));
+                Set.of("game", "time", "eco", "spectator", "chat", "analyzer",
+                        "t-kit", "ct-kit"));
         final CommentedConfig game = TomlConfigSupport.section(root, "game");
         final CommentedConfig time = TomlConfigSupport.section(root, "time");
         final CommentedConfig eco = TomlConfigSupport.section(root, "eco");
         final CommentedConfig spectator = TomlConfigSupport.section(root, "spectator");
         final CommentedConfig chat = TomlConfigSupport.section(root, "chat");
         final CommentedConfig roundDiagnostic = TomlConfigSupport.section(chat, "round_diagnostic");
+        final CommentedConfig analyzer = TomlConfigSupport.optionalSection(root, "analyzer");
         TomlConfigSupport.requireOnly(game, "config.toml [game]", Set.of(
                 "server-address", "shop-item", "shopping-range", "friendly-fire",
                 "c4-explode-range", "c4-damage-falloff-range", "c4-plant-range"));
@@ -338,8 +341,20 @@ public final class CubedStrikeConfigStore {
                 new ChatSettings.RoundDiagnosticSettings(
                         TomlConfigSupport.requiredBoolean(roundDiagnostic, "enable"),
                         TomlConfigSupport.requiredInt(roundDiagnostic, "max_entries")));
+        final AnalyzerSettings analyzerSettings;
+        if (analyzer == null) {
+            analyzerSettings = AnalyzerSettings.defaults();
+        } else {
+            TomlConfigSupport.requireOnly(analyzer, "config.toml [analyzer]",
+                    Set.of("enable", "directory", "stream", "post_hooks"));
+            analyzerSettings = new AnalyzerSettings(
+                    TomlConfigSupport.requiredBoolean(analyzer, "enable"),
+                    TomlConfigSupport.requiredString(analyzer, "directory"),
+                    TomlConfigSupport.requiredBoolean(analyzer, "stream"),
+                    TomlConfigSupport.stringList(analyzer, "post_hooks"));
+        }
         return new MainConfig(gameSettings, timeSettings, economy, spectatorSettings,
-                chatSettings, readKit(root, "t-kit"), readKit(root, "ct-kit"));
+                chatSettings, analyzerSettings, readKit(root, "t-kit"), readKit(root, "ct-kit"));
     }
 
     private List<KitItem> readKit(final CommentedConfig root, final String key) {
@@ -481,6 +496,12 @@ public final class CubedStrikeConfigStore {
                 TomlConfigSupport.subsection(chat, "round_diagnostic");
         roundDiagnostic.set("enable", config.chat().roundDiagnostic().enable());
         roundDiagnostic.set("max_entries", config.chat().roundDiagnostic().maxEntries());
+
+        final CommentedConfig analyzer = TomlConfigSupport.subsection(root, "analyzer");
+        analyzer.set("enable", config.analyzer().enable());
+        analyzer.set("directory", config.analyzer().directory());
+        analyzer.set("stream", config.analyzer().stream());
+        analyzer.set("post_hooks", config.analyzer().postHooks());
 
         writeKit(root, "t-kit", config.tKit());
         writeKit(root, "ct-kit", config.ctKit());

@@ -171,6 +171,12 @@ public final class CubedStrikePlugin {
                 activeCleanupProvider, activeCombatGuard, activeExtraActionProvider);
     }
 
+    @Listener
+    public void onServerStopping(
+            final org.spongepowered.api.event.lifecycle.StoppingEngineEvent<Server> event) {
+        this.games.shutdownAnalyzers();
+    }
+
     private void registerPermissions() {
         final PermissionService permissions =
                 Sponge.server().serviceProvider().permissionService();

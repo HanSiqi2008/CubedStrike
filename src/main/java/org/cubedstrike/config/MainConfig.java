@@ -4,7 +4,7 @@ package org.cubedstrike.config;
 import java.util.List;
 
 public record MainConfig(GameSettings game, TimeSettings time, EconomySettings economy,
-        SpectatorSettings spectator, ChatSettings chat,
+        SpectatorSettings spectator, ChatSettings chat, AnalyzerSettings analyzer,
         List<KitItem> tKit, List<KitItem> ctKit) {
 
     public MainConfig {
@@ -13,6 +13,7 @@ public record MainConfig(GameSettings game, TimeSettings time, EconomySettings e
         economy = java.util.Objects.requireNonNull(economy, "economy");
         spectator = java.util.Objects.requireNonNull(spectator, "spectator");
         chat = java.util.Objects.requireNonNull(chat, "chat");
+        analyzer = java.util.Objects.requireNonNull(analyzer, "analyzer");
         tKit = List.copyOf(tKit);
         ctKit = List.copyOf(ctKit);
         for (final KitItem item : tKit) {

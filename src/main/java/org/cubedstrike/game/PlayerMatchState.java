@@ -21,6 +21,8 @@ public final class PlayerMatchState {
     private int comboCount;
     private LocationPoint deathLocation;
     private boolean awaitingRespawn;
+    private double lastTrackedHealth = Double.NaN;
+    private boolean fusingC4;
 
     public PlayerMatchState(final UUID playerId, final int money) {
         this.playerId = playerId;
@@ -130,5 +132,21 @@ public final class PlayerMatchState {
 
     public void awaitingRespawn(final boolean awaitingRespawn) {
         this.awaitingRespawn = awaitingRespawn;
+    }
+
+    public double lastTrackedHealth() {
+        return this.lastTrackedHealth;
+    }
+
+    public void lastTrackedHealth(final double lastTrackedHealth) {
+        this.lastTrackedHealth = lastTrackedHealth;
+    }
+
+    public boolean fusingC4() {
+        return this.fusingC4;
+    }
+
+    public void fusingC4(final boolean fusingC4) {
+        this.fusingC4 = fusingC4;
     }
 }

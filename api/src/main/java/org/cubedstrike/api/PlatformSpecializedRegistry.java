@@ -206,6 +206,19 @@ public final class PlatformSpecializedRegistry {
     }
 
     /**
+     * Extracts a modded sub-identifier (e.g. {@code GunId}, {@code MeleeWeaponId},
+     * {@code ThrowableId}) from a native item stack via the active
+     * {@link ItemCreationProvider}.
+     */
+    public static Optional<String> itemDetailId(final Object nativeItemStack) {
+        if (nativeItemStack == null) {
+            return Optional.empty();
+        }
+        final ItemCreationProvider provider = ITEM_CREATION_SLOT.activeOrNull();
+        return provider == null ? Optional.empty() : provider.itemDetailId(nativeItemStack);
+    }
+
+    /**
      * Requests an immediate client sync of the player's inventory (armor/offhand slots)
      * through the currently active {@link ItemCreationProvider}.
      */

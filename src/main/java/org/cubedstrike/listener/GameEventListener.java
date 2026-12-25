@@ -54,6 +54,33 @@ public final class GameEventListener {
     }
 
     @Listener
+    public void onStartItemUse(final UseItemStackEvent.Start event) {
+        final ServerPlayer player = event.cause().first(ServerPlayer.class)
+                .orElse(null);
+        if (player != null) {
+            this.games.startItemUse(player, event.itemStackInUse().asMutable());
+        }
+    }
+
+    @Listener
+    public void onStopItemUse(final UseItemStackEvent.Stop event) {
+        final ServerPlayer player = event.cause().first(ServerPlayer.class)
+                .orElse(null);
+        if (player != null) {
+            this.games.interruptItemUse(player, event.itemStackInUse().asMutable());
+        }
+    }
+
+    @Listener
+    public void onResetItemUse(final UseItemStackEvent.Reset event) {
+        final ServerPlayer player = event.cause().first(ServerPlayer.class)
+                .orElse(null);
+        if (player != null) {
+            this.games.interruptItemUse(player, event.itemStackInUse().asMutable());
+        }
+    }
+
+    @Listener
     public void onFinishItemUse(final UseItemStackEvent.Finish event) {
         final ServerPlayer player = event.cause().first(ServerPlayer.class)
                 .orElse(null);
@@ -85,6 +112,11 @@ public final class GameEventListener {
             event.droppedItems().addAll(keep);
             if (keep.isEmpty()) {
                 event.setCancelled(true);
+            }
+        }
+        if (!event.isCancelled()) {
+            for (final ItemStackSnapshot snapshot : keep) {
+                this.games.recordPlayerDrop(player, snapshot.asMutable());
             }
         }
     }
@@ -226,6 +258,8 @@ public final class GameEventListener {
                 .map(arena -> arena.player(player.uniqueId())).orElse(null);
         if (state == null || state.team() != GameTeam.CT) {
             event.setCancelled(true);
+        } else {
+            this.games.startDefuse(player, event.block().location().orElseThrow());
         }
     }
 

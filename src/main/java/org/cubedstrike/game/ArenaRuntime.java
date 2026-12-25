@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package org.cubedstrike.game;
 
+import org.cubedstrike.analyzer.MatchAnalyzerRecorder;
 import org.cubedstrike.chat.RoundStats;
 import org.cubedstrike.config.ArenaConfig;
 
@@ -25,6 +26,7 @@ public final class ArenaRuntime {
     private final Set<UUID> spectators = new LinkedHashSet<>();
     private final RoundStats roundStats = new RoundStats();
     private final RoundActionTracker extraActions = new RoundActionTracker();
+    private MatchAnalyzerRecorder analyzer;
     private int ctWins;
     private int tWins;
     private int roundNumber;
@@ -98,6 +100,14 @@ public final class ArenaRuntime {
 
     public RoundActionTracker extraActions() {
         return this.extraActions;
+    }
+
+    public MatchAnalyzerRecorder analyzer() {
+        return this.analyzer;
+    }
+
+    public void analyzer(final MatchAnalyzerRecorder analyzer) {
+        this.analyzer = analyzer;
     }
 
     public PlayerMatchState player(final UUID playerId) {

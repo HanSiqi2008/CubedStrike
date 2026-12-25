@@ -3,6 +3,7 @@ package org.cubedstrike.game;
 
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
+import org.cubedstrike.analyzer.MatchAnalyzerRecorder;
 import org.cubedstrike.api.PlatformSpecializedRegistry;
 import org.cubedstrike.api.action.ExtraGameActionEvent;
 import org.cubedstrike.api.action.ExtraGameActionType;
@@ -12,10 +13,12 @@ import org.cubedstrike.api.combat.CombatActionType;
 import org.cubedstrike.api.damage.DamageInfo;
 import org.cubedstrike.api.damage.DamageResult;
 import org.cubedstrike.api.damage.DeathInfo;
+import org.cubedstrike.api.damage.HitZone;
 import org.cubedstrike.api.world.ArenaCleanupScope;
 import org.cubedstrike.chat.DeathMessageContext;
 import org.cubedstrike.chat.DeathMessageFormatter;
 import org.cubedstrike.chat.RoundDiagnosticEngine;
+import org.cubedstrike.config.AnalyzerSettings;
 import org.cubedstrike.config.ArenaConfig;
 import org.cubedstrike.config.ChatSettings;
 import org.cubedstrike.config.CubedStrikeConfigStore;
@@ -187,6 +190,10 @@ public final class GameManager {
                 case LIVE -> this.tickLive(arena);
                 case CHECK -> this.tickCheck(arena);
                 case FINAL -> this.tickFinal(arena);
+            }
+            if (arena.analyzer() != null
+                    && (arena.phase() == GamePhase.LIVE || arena.phase() == GamePhase.CHECK)) {
+                this.trackHealthIncreases(arena);
             }
             for (final UUID spectatorId : List.copyOf(arena.spectators())) {
                 if (!online.containsKey(spectatorId)) {
@@ -617,6 +624,9 @@ public final class GameManager {
             state.connected(false);
             state.alive(false);
         }
+        if (arena.analyzer() != null && arena.phase() != GamePhase.LOBBY) {
+            arena.analyzer().recordPlayerLeave(playerId);
+        }
         for (final ArenaRuntime owner : rosterOwners) {
             if (owner == arena) {
                 continue;
@@ -1036,6 +1046,8 @@ public final class GameManager {
         }
         state.lastDamager(info.attackerId());
         state.lastDamageInfo(info);
+        final double currentHealth = victim.health().get();
+        state.lastTrackedHealth(Math.max(0.0, currentHealth - effectiveDamage));
         if (arena.phase() == GamePhase.LIVE) {
             final String attackerName = info.attackerId() == null ? null
                     : Sponge.server().player(info.attackerId())
@@ -1044,6 +1056,19 @@ public final class GameManager {
                     victim.uniqueId(), victim.name(),
                     info.attackerId(), attackerName,
                     effectiveDamage, System.currentTimeMillis());
+        }
+        final MatchAnalyzerRecorder recorder = arena.analyzer();
+        if (recorder != null
+                && (arena.phase() == GamePhase.LIVE || arena.phase() == GamePhase.CHECK)) {
+            final ServerPlayer attacker = info.attackerId() == null ? null
+                    : Sponge.server().player(info.attackerId()).orElse(null);
+            final String cause = this.analyzerDamageCause(arena, info, attacker);
+            final String damageText = formatAnalyzerDamage(effectiveDamage, info.hitZone());
+            final double[] posBy = attacker != null ? playerPos(attacker) : null;
+            recorder.recordDamage(
+                    cause, info.attackerId(), victim.uniqueId(), damageText,
+                    analyzerWeaponDescriptor(attacker, info, cause),
+                    posBy, playerPos(victim));
         }
     }
 
@@ -1158,6 +1183,16 @@ public final class GameManager {
                     Double.NaN, Double.NaN, false);
             this.broadcastComponent(arena, this.deathMessages.format(mode, ctx));
         }
+        final MatchAnalyzerRecorder killRecorder = arena.analyzer();
+        if (killRecorder != null
+                && (arena.phase() == GamePhase.LIVE || arena.phase() == GamePhase.CHECK)) {
+            final String cause = this.analyzerDamageCause(arena, fatalDamage, killer);
+            final UUID killerId = killer != null ? killer.uniqueId() : null;
+            final boolean headshot = fatalDamage != null && fatalDamage.isHeadshot();
+            killRecorder.recordKill(cause, killerId, victim.uniqueId(),
+                    analyzerWeaponDescriptor(killer, fatalDamage, cause),
+                    headshot, playerPos(victim));
+        }
         if (arena.phase() == GamePhase.LIVE) {
             this.recordClutchIfApplicable(arena, GameTeam.CT);
             this.recordClutchIfApplicable(arena, GameTeam.T);
@@ -1206,6 +1241,10 @@ public final class GameManager {
         if (target != null && (target.phase() == GamePhase.LIVE
                 || target.phase() == GamePhase.PREPARE)) {
             target.extraActions().record(event);
+            final MatchAnalyzerRecorder recorder = target.analyzer();
+            if (recorder != null) {
+                this.recordAnalyzerExtraAction(recorder, event);
+            }
             if (target.phase() == GamePhase.LIVE) {
                 if (event.type() == ExtraGameActionType.GUN_FIRED && event.actorId() != null) {
                     final String actorName = Sponge.server().player(event.actorId())
@@ -1316,6 +1355,58 @@ public final class GameManager {
         return arena.phase() == GamePhase.PREPARE;
     }
 
+    public void startItemUse(final ServerPlayer player, final ItemStack stack) {
+        if (this.items.marker(stack).filter(marker -> marker == ItemMarker.C4).isEmpty()) {
+            return;
+        }
+        final ArenaRuntime arena = this.arenaFor(player).orElse(null);
+        if (arena == null || arena.phase() != GamePhase.LIVE || arena.c4() != null) {
+            return;
+        }
+        final PlayerMatchState state = arena.player(player.uniqueId());
+        if (state == null || state.team() != GameTeam.T || !state.alive()
+                || !this.inPlantZone(arena, player)) {
+            return;
+        }
+        state.fusingC4(true);
+        if (arena.analyzer() != null) {
+            arena.analyzer().recordStartFuse(player.uniqueId(), playerPos(player));
+        }
+    }
+
+    public void interruptItemUse(final ServerPlayer player, final ItemStack stack) {
+        if (this.items.marker(stack).filter(marker -> marker == ItemMarker.C4).isEmpty()) {
+            return;
+        }
+        final ArenaRuntime arena = this.arenaFor(player).orElse(null);
+        if (arena == null) {
+            return;
+        }
+        final PlayerMatchState state = arena.player(player.uniqueId());
+        if (state == null || !state.fusingC4()) {
+            return;
+        }
+        state.fusingC4(false);
+        if (arena.analyzer() != null && arena.c4() == null) {
+            arena.analyzer().recordFuseInterrupted(player.uniqueId(), playerPos(player));
+        }
+    }
+
+    public void startDefuse(final ServerPlayer player, final ServerLocation location) {
+        final ArenaRuntime arena = this.arenaFor(player).orElse(null);
+        if (arena == null || arena.phase() != GamePhase.LIVE || arena.c4() == null) {
+            return;
+        }
+        final PlayerMatchState state = arena.player(player.uniqueId());
+        if (state == null || state.team() != GameTeam.CT || !state.alive()) {
+            return;
+        }
+        if (arena.analyzer() != null) {
+            arena.analyzer().recordStartDefuse(player.uniqueId(), new double[] {
+                    location.x(), location.y(), location.z() });
+        }
+    }
+
     /**
      * Completes a C4 interaction after the item-use duration has elapsed.
      *
@@ -1385,11 +1476,38 @@ public final class GameManager {
         }
         final InventoryService.PickupResult result =
                 this.inventories.pickup(player, stack, type);
-        if (result.placed() > 0 && marker.filter(value -> value == ItemMarker.C4)
-                .isPresent()) {
-            arena.c4Carrier(player.uniqueId());
+        if (result.placed() > 0) {
+            if (marker.filter(value -> value == ItemMarker.C4).isPresent()) {
+                arena.c4Carrier(player.uniqueId());
+            }
+            if (arena.analyzer() != null) {
+                final MatchAnalyzerRecorder.ItemDescriptor desc = describeItemStack(stack);
+                if (desc != null) {
+                    arena.analyzer().recordPickup(player.uniqueId(), result.placed(), desc);
+                }
+            }
         }
         return result;
+    }
+
+    public void recordPlayerDrop(final ServerPlayer player, final ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return;
+        }
+        final ArenaRuntime arena = this.arenaFor(player).orElse(null);
+        if (arena == null || arena.analyzer() == null
+                || arena.phase() == GamePhase.LOBBY
+                || arena.phase() == GamePhase.FINAL) {
+            return;
+        }
+        final PlayerMatchState state = arena.player(player.uniqueId());
+        if (state == null || !state.alive()) {
+            return;
+        }
+        final MatchAnalyzerRecorder.ItemDescriptor desc = describeItemStack(stack);
+        if (desc != null) {
+            arena.analyzer().recordDrop(player.uniqueId(), stack.quantity(), desc);
+        }
     }
 
     public boolean allowDrop(final ServerPlayer player, final ItemStack stack) {
@@ -1430,6 +1548,12 @@ public final class GameManager {
         }
         arena.roundStats().recordDefuse(player.uniqueId(), player.name(),
                 arena.countdown());
+        final C4State defusedC4 = arena.c4();
+        if (arena.analyzer() != null && defusedC4 != null) {
+            final Vector3i pos = defusedC4.blockPosition();
+            arena.analyzer().recordDefused(player.uniqueId(),
+                    new double[] { pos.x(), pos.y(), pos.z() });
+        }
         this.clearC4Block(arena);
         this.addMoney(player, arena,
                 this.configs.main().economy().plantDefuseBonus());
@@ -1847,6 +1971,9 @@ public final class GameManager {
                     System.currentTimeMillis(),
                     arena.aliveCount(GameTeam.CT),
                     arena.aliveCount(GameTeam.T));
+            if (arena.analyzer() != null) {
+                arena.analyzer().recordRoundStart();
+            }
             this.broadcast(arena, "回合开始！", NamedTextColor.GREEN);
         }
     }
@@ -1930,6 +2057,7 @@ public final class GameManager {
         }
         arena.spectators().clear();
         arena.extraActions().clear();
+        this.finalizeAnalyzer(arena, arena.finalWinner() == null);
         arena.phase(GamePhase.LOBBY);
         arena.status(ArenaStatus.RESTORING);
         // 先等所有玩家真正离开竞技场世界，再还原地图，避免先删世界后传送。
@@ -1999,6 +2127,7 @@ public final class GameManager {
         }
         arena.roundNumber(1);
         arena.status(ArenaStatus.IN_GAME);
+        this.startAnalyzerIfEnabled(arena);
         this.beginRound(arena, true);
         for (final UUID rebalancedId : assignment.rebalancedPlayers()) {
             final GameTeam assigned = assignment.teams().get(rebalancedId);
@@ -2072,8 +2201,11 @@ public final class GameManager {
                 // 否则稍后点重生会用到上一回合的坐标。
                 state.awaitingRespawn(false);
                 state.deathLocation(null);
+                state.fusingC4(false);
                 this.setGameMode(player, "adventure");
-                player.offer(Keys.HEALTH, player.maxHealth().get());
+                final double maxHealth = player.maxHealth().get();
+                player.offer(Keys.HEALTH, maxHealth);
+                state.lastTrackedHealth(maxHealth);
                 player.offer(Keys.FOOD_LEVEL, 20);
                 player.offer(Keys.POTION_EFFECTS, List.of());
                 player.offer(Keys.DISPLAY_NAME, Component.text(player.name(),
@@ -2089,6 +2221,13 @@ public final class GameManager {
             });
         }
         this.assignC4(arena);
+        if (arena.analyzer() != null) {
+            final Map<UUID, Integer> economy = new LinkedHashMap<>();
+            for (final PlayerMatchState state : arena.players().values()) {
+                economy.put(state.playerId(), state.money());
+            }
+            arena.analyzer().recordNextRound(arena.roundNumber(), economy);
+        }
         this.broadcast(arena, "第 " + arena.roundNumber() + " 回合：准备阶段",
                 NamedTextColor.AQUA);
     }
@@ -2104,6 +2243,9 @@ public final class GameManager {
             arena.overtime(true);
             arena.roundNumber(arena.roundNumber() + 1);
             arena.resetLossStreaks();
+            if (arena.analyzer() != null) {
+                arena.analyzer().recordOvertimeStart();
+            }
             if (arena.config().rule().halftimeSwitch()) {
                 this.swapSides(arena);
             }
@@ -2139,6 +2281,11 @@ public final class GameManager {
         arena.phase(GamePhase.CHECK);
         arena.lastResult(RoundResult.win(winner, reason));
         arena.score(winner);
+        if (arena.analyzer() != null) {
+            arena.analyzer().recordWon(
+                    winner == GameTeam.CT ? "ct" : "t",
+                    analyzerWinReason(reason));
+        }
         if (arena.overtime()) {
             arena.overtimeRoundPlayed();
         }
@@ -2287,9 +2434,14 @@ public final class GameManager {
             return;
         }
         this.inventories.removeC4(player);
+        state.fusingC4(false);
         world.setBlock(position, BlockTypes.OBSIDIAN.get().defaultState());
         arena.c4(new C4State(world.key(), position, player.uniqueId()));
         arena.roundStats().markC4Planted();
+        if (arena.analyzer() != null) {
+            arena.analyzer().recordFused(player.uniqueId(),
+                    new double[] { position.x(), position.y(), position.z() });
+        }
         arena.countdown(this.configs.main().time().c4Time());
         this.addMoney(player, arena,
                 this.configs.main().economy().plantDefuseBonus());
@@ -2309,6 +2461,10 @@ public final class GameManager {
             return;
         }
         final Vector3i position = planted.blockPosition();
+        if (arena.analyzer() != null) {
+            arena.analyzer().recordBoom(
+                    new double[] { position.x(), position.y(), position.z() });
+        }
         final ServerLocation center = ServerLocation.of(world.get(), position);
         final MainConfig main = this.configs.main();
         this.c4ExplodingArenas.add(arena.name());
@@ -2542,10 +2698,23 @@ public final class GameManager {
                         this.configs.main().game().shopItem());
             });
         }
+        if (arena.analyzer() != null) {
+            final List<UUID> ctIds = new ArrayList<>();
+            final List<UUID> tIds = new ArrayList<>();
+            for (final PlayerMatchState state : arena.players().values()) {
+                if (state.team() == GameTeam.CT) {
+                    ctIds.add(state.playerId());
+                } else if (state.team() == GameTeam.T) {
+                    tIds.add(state.playerId());
+                }
+            }
+            arena.analyzer().recordSwapCamp(ctIds, tIds);
+        }
     }
 
     private void endEmptyArena(final ArenaRuntime arena) {
         // 空场收尾：名册里的离线/残留玩家同样要成对清掉索引，避免幽灵。
+        this.finalizeAnalyzer(arena, arena.finalWinner() == null);
         for (final UUID id : List.copyOf(arena.players().keySet())) {
             this.releasePlayer(id, arena);
         }
@@ -2689,6 +2858,219 @@ public final class GameManager {
                 .plugin(this.plugin)
                 .execute(action)
                 .build());
+    }
+
+    public void shutdownAnalyzers() {
+        for (final ArenaRuntime arena : this.arenas.values()) {
+            this.finalizeAnalyzer(arena, true);
+        }
+    }
+
+    private void startAnalyzerIfEnabled(final ArenaRuntime arena) {
+        final AnalyzerSettings settings = this.configs.main().analyzer();
+        if (!settings.enable()) {
+            arena.analyzer(null);
+            return;
+        }
+        final List<MatchAnalyzerRecorder.PlayerIdentity> identities = new ArrayList<>();
+        final List<UUID> ctIds = new ArrayList<>();
+        final List<UUID> tIds = new ArrayList<>();
+        for (final PlayerMatchState state : arena.players().values()) {
+            final String name = Sponge.server().player(state.playerId())
+                    .map(ServerPlayer::name)
+                    .orElse(state.playerId().toString());
+            identities.add(new MatchAnalyzerRecorder.PlayerIdentity(state.playerId(), name));
+            if (state.team() == GameTeam.CT) {
+                ctIds.add(state.playerId());
+            } else if (state.team() == GameTeam.T) {
+                tIds.add(state.playerId());
+            }
+        }
+        final java.nio.file.Path serverDir = java.nio.file.Path.of("").toAbsolutePath().normalize();
+        arena.analyzer(new MatchAnalyzerRecorder(
+                settings,
+                serverDir,
+                arena.name(),
+                arena.config().map().displayName(),
+                identities,
+                ctIds,
+                tIds,
+                this.plugin.logger()));
+    }
+
+    private void finalizeAnalyzer(final ArenaRuntime arena, final boolean aborted) {
+        final MatchAnalyzerRecorder recorder = arena.analyzer();
+        if (recorder == null) {
+            return;
+        }
+        arena.analyzer(null);
+        final String winner = arena.finalWinner() == null ? null
+                : (arena.finalWinner() == GameTeam.CT ? "ct" : "t");
+        recorder.finalizeMatch(aborted, winner, arena.ctWins(), arena.tWins());
+    }
+
+    private void trackHealthIncreases(final ArenaRuntime arena) {
+        final MatchAnalyzerRecorder recorder = arena.analyzer();
+        if (recorder == null) {
+            return;
+        }
+        for (final PlayerMatchState state : arena.players().values()) {
+            if (!state.alive()) {
+                continue;
+            }
+            Sponge.server().player(state.playerId()).ifPresent(player -> {
+                final double current = player.health().get();
+                final double previous = state.lastTrackedHealth();
+                if (!Double.isNaN(previous) && current > previous + 0.01) {
+                    recorder.recordHealth(player.uniqueId(), current - previous, current);
+                }
+                state.lastTrackedHealth(current);
+            });
+        }
+    }
+
+    private void recordAnalyzerExtraAction(
+            final MatchAnalyzerRecorder recorder,
+            final ExtraGameActionEvent event
+    ) {
+        switch (event.type()) {
+            case GUN_FIRED -> {
+                if (event.actorId() == null) {
+                    return;
+                }
+                Sponge.server().player(event.actorId()).ifPresent(player -> {
+                    final org.spongepowered.math.vector.Vector3d pos = player.position();
+                    final org.spongepowered.math.vector.Vector3d rot = player.headRotation().get();
+                    final String itemId = event.itemOrWeaponId() != null
+                            ? event.itemOrWeaponId() : "tacz:modern_kinetic_gun";
+                    final String detail = event.attributes().get("detail");
+                    recorder.recordGunFire(
+                            event.actorId(),
+                            new MatchAnalyzerRecorder.ItemDescriptor(itemId, detail),
+                            pos.x(), pos.y(), pos.z(),
+                            rot.y(), rot.x());
+                });
+            }
+            case SMOKE_DEPLOYED -> recorder.recordUtility(
+                    "smoke",
+                    event.actorId(),
+                    event.hasPosition() ? new double[] { event.x(), event.y(), event.z() } : null,
+                    event.durationMs());
+            case SMOKE_CLEARED -> recorder.recordUtility(
+                    "smoke_clear",
+                    event.actorId(),
+                    event.hasPosition() ? new double[] { event.x(), event.y(), event.z() } : null,
+                    0L);
+            case FLASHBANG_DETONATED -> recorder.recordUtility(
+                    "flash",
+                    event.actorId(),
+                    event.hasPosition() ? new double[] { event.x(), event.y(), event.z() } : null,
+                    event.durationMs());
+            case HE_GRENADE_DETONATED -> recorder.recordUtility(
+                    "he",
+                    event.actorId(),
+                    event.hasPosition() ? new double[] { event.x(), event.y(), event.z() } : null,
+                    0L);
+            case INCENDIARY_DEPLOYED -> recorder.recordUtility(
+                    "incendiary",
+                    event.actorId(),
+                    event.hasPosition() ? new double[] { event.x(), event.y(), event.z() } : null,
+                    event.durationMs());
+            case PLAYER_FLASHED -> {
+                if (event.targetId() == null) {
+                    return;
+                }
+                recorder.recordFlashed(
+                        event.actorId(),
+                        event.targetId(),
+                        event.durationMs());
+            }
+            default -> {
+            }
+        }
+    }
+
+    private String analyzerDamageCause(
+            final ArenaRuntime arena,
+            final DamageInfo info,
+            final ServerPlayer attacker
+    ) {
+        if (this.c4ExplodingArenas.contains(arena.name())) {
+            return "c4";
+        }
+        if (info != null && info.explosion()) {
+            return "explosion";
+        }
+        if (attacker != null || (info != null && info.attackerId() != null)) {
+            return "direct";
+        }
+        return "environment";
+    }
+
+    private static String formatAnalyzerDamage(final double amount, final HitZone zone) {
+        final double rounded = Math.round(amount * 10.0) / 10.0;
+        final String num = rounded == Math.rint(rounded)
+                ? Long.toString((long) rounded)
+                : Double.toString(rounded);
+        if (zone == null || zone == HitZone.UNKNOWN) {
+            return num;
+        }
+        final String suffix = switch (zone) {
+            case HEAD -> "head";
+            case BODY -> "body";
+            case LIMB -> "limb";
+            case UNKNOWN -> "";
+        };
+        return suffix.isEmpty() ? num : num + "@" + suffix;
+    }
+
+    private static String analyzerWinReason(final RoundEndReason reason) {
+        return switch (reason) {
+            case ELIMINATION, CT_ELIMINATED_AFTER_PLANT -> "elimination";
+            case C4_EXPLODED -> "c4_exploded";
+            case C4_DEFUSED -> "c4_defused";
+            case TIME_EXPIRED -> "time_expired";
+            default -> reason.name().toLowerCase(java.util.Locale.ROOT);
+        };
+    }
+
+    private static MatchAnalyzerRecorder.ItemDescriptor analyzerWeaponDescriptor(
+            final ServerPlayer attacker,
+            final DamageInfo info,
+            final String cause
+    ) {
+        final String detail = info == null ? null : info.weaponId();
+        final MatchAnalyzerRecorder.ItemDescriptor handDesc = attacker == null ? null
+                : describeItemStack(attacker.itemInHand(
+                        org.spongepowered.api.data.type.HandTypes.MAIN_HAND));
+        if (detail != null && !detail.isBlank()) {
+            return new MatchAnalyzerRecorder.ItemDescriptor(
+                    handDesc != null ? handDesc.item() : "tacz:modern_kinetic_gun", detail);
+        }
+        if ("direct".equals(cause) && handDesc != null) {
+            return handDesc;
+        }
+        return null;
+    }
+
+    private static MatchAnalyzerRecorder.ItemDescriptor describeItemStack(final ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return null;
+        }
+        final String itemId = stack.type()
+                .findKey(org.spongepowered.api.registry.RegistryTypes.ITEM_TYPE)
+                .map(Object::toString)
+                .orElse(null);
+        if (itemId == null) {
+            return null;
+        }
+        final String detail = PlatformSpecializedRegistry.itemDetailId(stack).orElse(null);
+        return new MatchAnalyzerRecorder.ItemDescriptor(itemId, detail);
+    }
+
+    private static double[] playerPos(final ServerPlayer player) {
+        final org.spongepowered.math.vector.Vector3d p = player.position();
+        return new double[] { p.x(), p.y(), p.z() };
     }
 
     private static String rootMessage(final Throwable error) {

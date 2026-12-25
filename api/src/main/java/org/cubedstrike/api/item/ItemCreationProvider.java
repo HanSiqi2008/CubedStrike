@@ -38,6 +38,15 @@ public interface ItemCreationProvider {
     }
 
     /**
+     * Extracts a modded sub-identifier (such as TaCZ {@code GunId}/{@code AmmoId} or
+     * LRTactical {@code MeleeWeaponId}/{@code ThrowableId}) from a native {@code ItemStack}'s
+     * {@code minecraft:custom_data} component, if present.
+     */
+    default Optional<String> itemDetailId(final Object nativeItemStack) {
+        return Optional.empty();
+    }
+
+    /**
      * Forces an immediate client sync of the player's own inventory menu (including armor
      * slots 36-39 and offhand slot 40) even while another container menu (such as the shop
      * chest GUI) is currently open.

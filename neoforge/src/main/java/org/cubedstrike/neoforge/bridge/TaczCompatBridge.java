@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package org.cubedstrike.neoforge.bridge;
 
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.item.ItemStack;
@@ -42,6 +43,11 @@ public final class TaczCompatBridge {
             "com.tacz.guns.api.event.common.GunFireEvent";
     private static final String RELOAD_EVENT_CLASS =
             "com.tacz.guns.api.event.common.GunReloadEvent";
+    private static final String IGUN_CLASS =
+            "com.tacz.guns.api.item.IGun";
+
+    private static volatile Method getIGunOrNullMethod;
+    private static volatile Method getGunIdMethod;
 
     private TaczCompatBridge() {
     }
@@ -58,6 +64,7 @@ public final class TaczCompatBridge {
             return;
         }
         try {
+            initGunIdAccessors(loader);
             attachHurtPre(hurtPreClass, damageProvider);
             final Class<? extends Event> shootClass = loadEventClass(SHOOT_EVENT_CLASS, loader);
             if (shootClass != null) {
@@ -151,6 +158,7 @@ public final class TaczCompatBridge {
     ) throws NoSuchMethodException {
         final Method getLogicalSide = eventClass.getMethod("getLogicalSide");
         final Method getShooter = eventClass.getMethod("getShooter");
+        final Method getGunItemStack = eventClass.getMethod("getGunItemStack");
 
         addListener(eventClass, EventPriority.LOWEST, event -> {
             try {
@@ -163,13 +171,19 @@ public final class TaczCompatBridge {
                 if (!(getShooter.invoke(event) instanceof ServerPlayer player)) {
                     return;
                 }
-                extraActions.emit(ExtraGameActionEvent.builder(
+                final ItemStack stack = (ItemStack) getGunItemStack.invoke(event);
+                final String itemId = resolveItemId(stack);
+                final String gunId = resolveGunId(stack);
+                final ExtraGameActionEvent.Builder builder = ExtraGameActionEvent.builder(
                                 NeoForgeExtraGameActionProvider.ID, ExtraGameActionType.GUN_FIRED)
                         .worldKey(player.serverLevel().dimension().location().toString())
                         .actorId(player.getUUID())
                         .position(player.getX(), player.getY(), player.getZ())
-                        .itemOrWeaponId("tacz:modern_kinetic_gun")
-                        .build());
+                        .itemOrWeaponId(itemId);
+                if (gunId != null) {
+                    builder.attribute("detail", gunId);
+                }
+                extraActions.emit(builder.build());
             } catch (final Throwable t) {
                 LOGGER.warn("Error handling TaCZ GunFireEvent", t);
             }
@@ -200,17 +214,60 @@ public final class TaczCompatBridge {
                     cancellable.setCanceled(true);
                     return;
                 }
-                extraActions.emit(ExtraGameActionEvent.builder(
+                final String itemId = resolveItemId(stack);
+                final String gunId = resolveGunId(stack);
+                final ExtraGameActionEvent.Builder builder = ExtraGameActionEvent.builder(
                                 NeoForgeExtraGameActionProvider.ID, ExtraGameActionType.GUN_RELOADED)
                         .worldKey(player.serverLevel().dimension().location().toString())
                         .actorId(player.getUUID())
                         .position(player.getX(), player.getY(), player.getZ())
-                        .itemOrWeaponId("tacz:modern_kinetic_gun")
-                        .build());
+                        .itemOrWeaponId(itemId);
+                if (gunId != null) {
+                    builder.attribute("detail", gunId);
+                }
+                extraActions.emit(builder.build());
             } catch (final Throwable t) {
                 LOGGER.warn("Error handling TaCZ GunReloadEvent", t);
             }
         });
+    }
+
+    private static void initGunIdAccessors(final ClassLoader loader) {
+        try {
+            final Class<?> iGunClass = Class.forName(IGUN_CLASS, false, loader);
+            getIGunOrNullMethod = iGunClass.getMethod("getIGunOrNull", ItemStack.class);
+            getGunIdMethod = iGunClass.getMethod("getGunId", ItemStack.class);
+        } catch (final Throwable t) {
+            LOGGER.warn("Could not resolve TaCZ IGun#getGunId accessor", t);
+        }
+    }
+
+    private static String resolveItemId(final ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return "tacz:modern_kinetic_gun";
+        }
+        return BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
+    }
+
+    private static String resolveGunId(final ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return null;
+        }
+        final Method getIGun = getIGunOrNullMethod;
+        final Method getGunId = getGunIdMethod;
+        if (getIGun == null || getGunId == null) {
+            return null;
+        }
+        try {
+            final Object iGun = getIGun.invoke(null, stack);
+            if (iGun == null) {
+                return null;
+            }
+            final Object id = getGunId.invoke(iGun, stack);
+            return id == null ? null : id.toString();
+        } catch (final Throwable ignored) {
+            return null;
+        }
     }
 
     @SuppressWarnings("unchecked")
