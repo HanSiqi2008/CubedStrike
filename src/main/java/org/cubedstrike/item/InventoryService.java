@@ -2,6 +2,7 @@
 package org.cubedstrike.item;
 
 import net.kyori.adventure.text.Component;
+import org.cubedstrike.api.PlatformSpecializedRegistry;
 import org.cubedstrike.config.InventoryType;
 import org.cubedstrike.config.KitItem;
 import org.cubedstrike.config.ShopEntry;
@@ -251,6 +252,7 @@ public final class InventoryService {
             for (final ResolvedStack planned : plan.stacks()) {
                 final ItemStack stack;
                 if (planned.existing()) {
+                    // planned.stack() 已经是合并后的完整数量，不能再用增量 planned.quantity() 覆写。
                     stack = planned.stack().copy();
                 } else {
                     final Optional<ItemStack> generated = this.items.create(player,
@@ -260,8 +262,8 @@ public final class InventoryService {
                         throw new IllegalStateException("无法生成 " + planned.itemId());
                     }
                     stack = generated.get();
+                    stack.setQuantity(planned.quantity());
                 }
-                stack.setQuantity(planned.quantity());
                 if (!this.items.setSlot(player, planned.slot(), stack)) {
                     throw new IllegalStateException("无法写入背包槽位 " + planned.slot());
                 }
@@ -322,7 +324,9 @@ public final class InventoryService {
             final ItemStack sample, final ItemMarker marker) {
         int remaining = count;
         final List<ResolvedStack> result = new ArrayList<>();
-        final int maxStack = Math.max(1, sample.maxStackQuantity());
+        final int platformMax = PlatformSpecializedRegistry.maxStackSize(sample);
+        final int maxStack = Math.max(1,
+                platformMax > 0 ? platformMax : sample.maxStackQuantity());
         final List<Integer> slots = type.allowedSlots();
 
         if (maxStack > 1) {

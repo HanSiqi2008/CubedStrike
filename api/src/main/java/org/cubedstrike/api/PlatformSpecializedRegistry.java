@@ -194,6 +194,18 @@ public final class PlatformSpecializedRegistry {
     }
 
     /**
+     * Returns the effective max stack size of a native item stack from the active
+     * {@link ItemCreationProvider}, or {@code -1} if unavailable.
+     */
+    public static int maxStackSize(final Object nativeItemStack) {
+        if (nativeItemStack == null) {
+            return -1;
+        }
+        final ItemCreationProvider provider = ITEM_CREATION_SLOT.activeOrNull();
+        return provider == null ? -1 : provider.maxStackSize(nativeItemStack);
+    }
+
+    /**
      * Requests an immediate client sync of the player's inventory (armor/offhand slots)
      * through the currently active {@link ItemCreationProvider}.
      */

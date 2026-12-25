@@ -30,6 +30,14 @@ public interface ItemCreationProvider {
     Optional<Object> createNativeItemStack(UUID contextPlayerId, ItemCreationSpec spec);
 
     /**
+     * Returns the effective max stack size of a native {@code ItemStack} (honoring
+     * 1.21+ {@code minecraft:max_stack_size} data components), or {@code -1} if unsupported.
+     */
+    default int maxStackSize(final Object nativeItemStack) {
+        return -1;
+    }
+
+    /**
      * Forces an immediate client sync of the player's own inventory menu (including armor
      * slots 36-39 and offhand slot 40) even while another container menu (such as the shop
      * chest GUI) is currently open.

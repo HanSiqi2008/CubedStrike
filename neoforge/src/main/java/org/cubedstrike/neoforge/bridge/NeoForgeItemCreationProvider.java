@@ -61,6 +61,14 @@ public final class NeoForgeItemCreationProvider implements ItemCreationProvider 
     }
 
     @Override
+    public int maxStackSize(final Object nativeItemStack) {
+        if (nativeItemStack instanceof ItemStack stack && !stack.isEmpty()) {
+            return stack.getMaxStackSize();
+        }
+        return -1;
+    }
+
+    @Override
     public void syncPlayerInventory(final UUID playerId) {
         final MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
         if (server == null || playerId == null) {

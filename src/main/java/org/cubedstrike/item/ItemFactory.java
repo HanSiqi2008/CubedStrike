@@ -85,7 +85,10 @@ public final class ItemFactory {
                 return Optional.empty();
             }
         }
-        generated.setQuantity(Math.min(count, generated.maxStackQuantity()));
+        final int platformMax = PlatformSpecializedRegistry.maxStackSize(generated);
+        final int maxStack = Math.max(1,
+                platformMax > 0 ? platformMax : generated.maxStackQuantity());
+        generated.setQuantity(Math.min(count, maxStack));
         return Optional.of(generated);
     }
 
