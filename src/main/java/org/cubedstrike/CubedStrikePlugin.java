@@ -15,6 +15,7 @@ import org.cubedstrike.item.InventoryService;
 import org.cubedstrike.item.ItemFactory;
 import org.cubedstrike.listener.GameEventListener;
 import org.cubedstrike.map.ArenaMapService;
+import org.cubedstrike.platform.SpongeArenaCleanupProvider;
 import org.cubedstrike.platform.SpongeDamageInfoProvider;
 import org.cubedstrike.platform.SpongeItemCreationProvider;
 import org.spongepowered.api.Server;
@@ -48,6 +49,7 @@ public final class CubedStrikePlugin {
     private final GameEventListener listener;
     private final SpongeDamageInfoProvider spongeDamageProvider;
     private final SpongeItemCreationProvider spongeItemProvider;
+    private final SpongeArenaCleanupProvider spongeCleanupProvider;
     private final CsCommand csCommand;
     private final ShoutCommand shoutCommand;
 
@@ -78,6 +80,7 @@ public final class CubedStrikePlugin {
                 this.inventories, this.csCommand.menus());
         this.spongeDamageProvider = new SpongeDamageInfoProvider();
         this.spongeItemProvider = new SpongeItemCreationProvider(plugin);
+        this.spongeCleanupProvider = new SpongeArenaCleanupProvider();
         PlatformSpecializedRegistry.setDamageHandler(new DamageEventHandler() {
             @Override
             public DamageResult onDamage(final DamageInfo info) {
@@ -94,6 +97,9 @@ public final class CubedStrikePlugin {
                 PlatformSpecializedRegistry.PRIORITY_DEFAULT_SPONGE);
         PlatformSpecializedRegistry.registerItemCreationProvider(
                 this.spongeItemProvider,
+                PlatformSpecializedRegistry.PRIORITY_DEFAULT_SPONGE);
+        PlatformSpecializedRegistry.registerArenaCleanupProvider(
+                this.spongeCleanupProvider,
                 PlatformSpecializedRegistry.PRIORITY_DEFAULT_SPONGE);
         // GameEventListener 不是插件主类，Sponge 不会自动注册它的 @Listener
         // 方法；不显式注册时伤害/死亡/物品交互/拾取/方块/重生等事件全部收不到。
@@ -130,11 +136,14 @@ public final class CubedStrikePlugin {
         final String activeItemProvider = PlatformSpecializedRegistry.activeItemCreationProvider()
                 .map(org.cubedstrike.api.item.ItemCreationProvider::id)
                 .orElse("none");
+        final String activeCleanupProvider = PlatformSpecializedRegistry.activeArenaCleanupProvider()
+                .map(org.cubedstrike.api.world.ArenaCleanupProvider::id)
+                .orElse("none");
         this.plugin.logger().info(
                 "CubedStrike ready with {} arena definitions, {} shop entries, "
-                        + "activeDamageProvider={}, activeItemProvider={}",
+                        + "activeDamageProvider={}, activeItemProvider={}, activeCleanupProvider={}",
                 this.configs.arenas().size(), this.configs.shops().size(),
-                activeDamageProvider, activeItemProvider);
+                activeDamageProvider, activeItemProvider, activeCleanupProvider);
     }
 
     private void registerPermissions() {

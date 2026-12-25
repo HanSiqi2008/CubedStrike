@@ -8,6 +8,8 @@ import org.cubedstrike.api.damage.DamageResult;
 import org.cubedstrike.api.damage.DeathInfo;
 import org.cubedstrike.api.item.ItemCreationProvider;
 import org.cubedstrike.api.item.ItemCreationSpec;
+import org.cubedstrike.api.world.ArenaCleanupProvider;
+import org.cubedstrike.api.world.ArenaCleanupScope;
 
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -49,6 +51,11 @@ public final class PlatformSpecializedRegistry {
             ItemCreationProvider::id,
             ItemCreationProvider::onActivated,
             ItemCreationProvider::onDeactivated
+    );
+    private static final ProviderSlot<ArenaCleanupProvider> ARENA_CLEANUP_SLOT = new ProviderSlot<>(
+            ArenaCleanupProvider::id,
+            ArenaCleanupProvider::onActivated,
+            ArenaCleanupProvider::onDeactivated
     );
 
     private static volatile DamageEventHandler damageHandler;
@@ -161,12 +168,56 @@ public final class PlatformSpecializedRegistry {
         return provider.createNativeItemStack(contextPlayerId, spec);
     }
 
+    // =========================================================================
+    // ArenaCleanupProvider
+    // =========================================================================
+
+    public static boolean registerArenaCleanupProvider(
+            final ArenaCleanupProvider provider,
+            final int priority
+    ) {
+        return ARENA_CLEANUP_SLOT.register(provider, priority);
+    }
+
+    public static boolean unregisterArenaCleanupProvider(final String providerId) {
+        return ARENA_CLEANUP_SLOT.unregister(providerId);
+    }
+
+    public static Optional<ArenaCleanupProvider> activeArenaCleanupProvider() {
+        return ARENA_CLEANUP_SLOT.active();
+    }
+
+    public static boolean isActiveArenaCleanupProvider(final ArenaCleanupProvider provider) {
+        return ARENA_CLEANUP_SLOT.isActive(provider);
+    }
+
+    public static List<RegisteredProvider<ArenaCleanupProvider>> arenaCleanupProviders() {
+        return ARENA_CLEANUP_SLOT.all();
+    }
+
+    /**
+     * Delegates arena entity cleanup to the currently active {@link ArenaCleanupProvider}.
+     */
+    public static int cleanupArena(
+            final String worldKey,
+            final ArenaCleanupScope scope
+    ) {
+        Objects.requireNonNull(worldKey, "worldKey");
+        Objects.requireNonNull(scope, "scope");
+        final ArenaCleanupProvider provider = ARENA_CLEANUP_SLOT.activeOrNull();
+        if (provider == null) {
+            return 0;
+        }
+        return provider.cleanup(worldKey, scope);
+    }
+
     /**
      * Clears all registered providers and handlers. Intended for tests or shutdown.
      */
     public static void clear() {
         DAMAGE_SLOT.clear();
         ITEM_CREATION_SLOT.clear();
+        ARENA_CLEANUP_SLOT.clear();
         damageHandler = null;
     }
 

@@ -3,9 +3,11 @@ package org.cubedstrike.game;
 
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
+import org.cubedstrike.api.PlatformSpecializedRegistry;
 import org.cubedstrike.api.damage.DamageInfo;
 import org.cubedstrike.api.damage.DamageResult;
 import org.cubedstrike.api.damage.DeathInfo;
+import org.cubedstrike.api.world.ArenaCleanupScope;
 import org.cubedstrike.config.ArenaConfig;
 import org.cubedstrike.config.CubedStrikeConfigStore;
 import org.cubedstrike.config.InventoryType;
@@ -1918,19 +1920,16 @@ public final class GameManager {
     }
 
     private void clearDroppedItems(final ArenaRuntime arena) {
-        this.arenaWorld(arena).ifPresent(world -> world.entities().stream()
-                .filter(Item.class::isInstance)
-                .toList()
-                .forEach(entity -> entity.remove()));
+        this.arenaWorld(arena).ifPresent(world ->
+                PlatformSpecializedRegistry.cleanupArena(
+                        world.key().asString(), ArenaCleanupScope.DROPPED_ITEMS));
     }
 
-    /** 回合结束/新回合开始前清掉还没落地的箭矢。 */
+    /** 回合结束/新回合开始前清掉残留的投射物/战术实体。 */
     private void clearProjectiles(final ArenaRuntime arena) {
-        this.arenaWorld(arena).ifPresent(world -> world.entities().stream()
-                .filter(entity -> entity instanceof Arrow
-                        || entity instanceof SpectralArrow)
-                .toList()
-                .forEach(Entity::remove));
+        this.arenaWorld(arena).ifPresent(world ->
+                PlatformSpecializedRegistry.cleanupArena(
+                        world.key().asString(), ArenaCleanupScope.PROJECTILES));
     }
 
     private void assignC4(final ArenaRuntime arena) {

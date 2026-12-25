@@ -9,6 +9,8 @@ import org.cubedstrike.api.damage.DeathInfo;
 import org.cubedstrike.api.damage.HitZone;
 import org.cubedstrike.api.item.ItemCreationProvider;
 import org.cubedstrike.api.item.ItemCreationSpec;
+import org.cubedstrike.api.world.ArenaCleanupProvider;
+import org.cubedstrike.api.world.ArenaCleanupScope;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -168,6 +170,44 @@ final class PlatformSpecializedRegistryTest {
         assertTrue(PlatformSpecializedRegistry.unregisterItemCreationProvider("neoforge"));
         assertEquals("sponge:" + spec.fullSpec(),
                 PlatformSpecializedRegistry.createNativeItemStack(UUID.randomUUID(), spec).orElseThrow());
+    }
+
+    @Test
+    void delegatesArenaCleanupToHighestPriorityProvider() {
+        final ArenaCleanupProvider sponge = new ArenaCleanupProvider() {
+            @Override
+            public String id() {
+                return "sponge";
+            }
+
+            @Override
+            public int cleanup(final String worldKey, final ArenaCleanupScope scope) {
+                return 2;
+            }
+        };
+        final ArenaCleanupProvider neoforge = new ArenaCleanupProvider() {
+            @Override
+            public String id() {
+                return "neoforge";
+            }
+
+            @Override
+            public int cleanup(final String worldKey, final ArenaCleanupScope scope) {
+                return 7;
+            }
+        };
+
+        PlatformSpecializedRegistry.registerArenaCleanupProvider(
+                sponge, PlatformSpecializedRegistry.PRIORITY_DEFAULT_SPONGE);
+        PlatformSpecializedRegistry.registerArenaCleanupProvider(
+                neoforge, PlatformSpecializedRegistry.PRIORITY_PLATFORM_SPECIALIZED);
+
+        assertEquals(7, PlatformSpecializedRegistry.cleanupArena(
+                "multiworldplatform:de_dust2", ArenaCleanupScope.PROJECTILES));
+
+        assertTrue(PlatformSpecializedRegistry.unregisterArenaCleanupProvider("neoforge"));
+        assertEquals(2, PlatformSpecializedRegistry.cleanupArena(
+                "multiworldplatform:de_dust2", ArenaCleanupScope.PROJECTILES));
     }
 
     private static final class RecordingProvider implements DamageInfoProvider {
