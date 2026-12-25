@@ -340,6 +340,7 @@ public final class GameManager {
         this.shops.closeFor(player.uniqueId());
         this.inventories.clear(player);
         this.setGameMode(player, "adventure");
+        this.inventories.giveTeamSelector(player, null);
         final LocationPoint lobby = arena.config().place().lobby();
         this.navigate(player, arena, lobby);
         if (arena.players().size() >= arena.config().rule().minPlayer()) {
@@ -1293,6 +1294,9 @@ public final class GameManager {
         }
         final Optional<ItemMarker> marker = this.items.marker(stack);
         if (arena.phase() == GamePhase.LOBBY) {
+            if (marker.filter(value -> value == ItemMarker.TEAM_SELECTOR).isPresent()) {
+                this.cycleTeamPreference(arena, player);
+            }
             return true;
         }
         if (marker.isEmpty()) {
@@ -1362,7 +1366,8 @@ public final class GameManager {
             return new InventoryService.PickupResult(0, stack.quantity());
         }
         final Optional<ItemMarker> marker = this.items.marker(stack);
-        if (marker.filter(value -> value == ItemMarker.SHOP).isPresent()) {
+        if (marker.filter(value -> value == ItemMarker.SHOP
+                || value == ItemMarker.TEAM_SELECTOR).isPresent()) {
             return new InventoryService.PickupResult(0, stack.quantity());
         }
         if (marker.filter(value -> value == ItemMarker.C4).isPresent()
@@ -1395,7 +1400,8 @@ public final class GameManager {
         if (arena.phase() == GamePhase.LOBBY) {
             return false;
         }
-        if (this.items.marker(stack).filter(value -> value == ItemMarker.SHOP)
+        if (this.items.marker(stack).filter(value -> value == ItemMarker.SHOP
+                || value == ItemMarker.TEAM_SELECTOR)
                 .isPresent()) {
             return false;
         }
@@ -1973,13 +1979,19 @@ public final class GameManager {
                 this.releasePlayer(id, arena);
             }
         }
-        final List<UUID> ids = new ArrayList<>(arena.players().keySet());
-        Collections.shuffle(ids, ThreadLocalRandom.current());
-        final GameTeam first = ThreadLocalRandom.current().nextBoolean()
-                ? GameTeam.CT : GameTeam.T;
-        for (int index = 0; index < ids.size(); index++) {
-            final PlayerMatchState state = arena.player(ids.get(index));
-            state.team(index % 2 == 0 ? first : first.opposite());
+        final Map<UUID, GameTeam> preferences = new LinkedHashMap<>();
+        for (final PlayerMatchState state : arena.players().values()) {
+            preferences.put(state.playerId(), state.preferredTeam());
+        }
+        final TeamBalancer.Assignment assignment = TeamBalancer.assign(
+                preferences, ThreadLocalRandom.current());
+        for (final Map.Entry<UUID, GameTeam> entry : assignment.teams().entrySet()) {
+            final PlayerMatchState state = arena.player(entry.getKey());
+            if (state == null) {
+                continue;
+            }
+            state.team(entry.getValue());
+            state.preferredTeam(null);
             state.money(this.configs.main().economy().startMoney());
             state.alive(true);
             state.connected(true);
@@ -1988,6 +2000,64 @@ public final class GameManager {
         arena.roundNumber(1);
         arena.status(ArenaStatus.IN_GAME);
         this.beginRound(arena, true);
+        for (final UUID rebalancedId : assignment.rebalancedPlayers()) {
+            final GameTeam assigned = assignment.teams().get(rebalancedId);
+            if (assigned == null) {
+                continue;
+            }
+            Sponge.server().player(rebalancedId).ifPresent(player ->
+                    player.sendMessage(Component.text(
+                            "因阵营人数不均，你已被自动平衡至 "
+                                    + assigned.displayName() + "。",
+                            assigned.color())));
+        }
+    }
+
+    private void cycleTeamPreference(final ArenaRuntime arena,
+            final ServerPlayer player) {
+        final PlayerMatchState state = arena.player(player.uniqueId());
+        if (state == null) {
+            return;
+        }
+        final GameTeam current = state.preferredTeam();
+        final GameTeam next;
+        if (current == null) {
+            next = GameTeam.CT;
+        } else if (current == GameTeam.CT) {
+            next = GameTeam.T;
+        } else {
+            next = null;
+        }
+        state.preferredTeam(next);
+        this.inventories.giveTeamSelector(player, next);
+
+        int ctCount = 0;
+        int tCount = 0;
+        int randomCount = 0;
+        for (final PlayerMatchState member : arena.players().values()) {
+            if (member.preferredTeam() == GameTeam.CT) {
+                ctCount++;
+            } else if (member.preferredTeam() == GameTeam.T) {
+                tCount++;
+            } else {
+                randomCount++;
+            }
+        }
+        final String summary = "（当前意向：CT " + ctCount + " / T " + tCount
+                + " / 随机 " + randomCount + "）";
+        if (next == GameTeam.CT) {
+            player.sendMessage(Component.text(
+                    "已选择意向阵营：CT（反恐精英）" + summary,
+                    GameTeam.CT.color()));
+        } else if (next == GameTeam.T) {
+            player.sendMessage(Component.text(
+                    "已选择意向阵营：T（恐怖分子）" + summary,
+                    GameTeam.T.color()));
+        } else {
+            player.sendMessage(Component.text(
+                    "已切换为随机阵营" + summary,
+                    NamedTextColor.WHITE));
+        }
     }
 
     private void beginRound(final ArenaRuntime arena, final boolean resetAll) {

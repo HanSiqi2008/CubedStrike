@@ -6,6 +6,7 @@ import org.cubedstrike.config.InventoryType;
 import java.util.Optional;
 public enum ItemMarker {
     SHOP(true, InventoryType.SHOP),
+    TEAM_SELECTOR(true, InventoryType.SHOP),
     C4(true, InventoryType.SPECIAL),
     DEFUSER(true, InventoryType.SPECIAL),
     MAIN(false, InventoryType.MAIN),

@@ -11,6 +11,7 @@ public final class PlayerMatchState {
 
     private final UUID playerId;
     private GameTeam team;
+    private GameTeam preferredTeam;
     private int money;
     private boolean alive = true;
     private boolean connected = true;
@@ -36,6 +37,14 @@ public final class PlayerMatchState {
 
     public void team(final GameTeam team) {
         this.team = team;
+    }
+
+    public GameTeam preferredTeam() {
+        return this.preferredTeam;
+    }
+
+    public void preferredTeam(final GameTeam preferredTeam) {
+        this.preferredTeam = preferredTeam;
     }
 
     public int money() {

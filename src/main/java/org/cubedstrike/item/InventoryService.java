@@ -6,6 +6,7 @@ import org.cubedstrike.api.PlatformSpecializedRegistry;
 import org.cubedstrike.config.InventoryType;
 import org.cubedstrike.config.KitItem;
 import org.cubedstrike.config.ShopEntry;
+import org.cubedstrike.game.GameTeam;
 import org.spongepowered.api.data.Keys;
 import org.spongepowered.api.entity.EntityTypes;
 import org.spongepowered.api.entity.living.player.server.ServerPlayer;
@@ -93,6 +94,41 @@ public final class InventoryService {
             return true;
         }
         return this.giveShopItem(player, shopItem);
+    }
+
+    /**
+     * Gives or updates the lobby team-selector wool in the last hotbar slot (slot 8).
+     * {@code null} = white wool (random), {@link GameTeam#CT} = blue wool,
+     * {@link GameTeam#T} = red wool.
+     */
+    public boolean giveTeamSelector(final ServerPlayer player,
+            final GameTeam preferredTeam) {
+        final String itemId;
+        final String displayName;
+        if (preferredTeam == GameTeam.CT) {
+            itemId = "minecraft:blue_wool";
+            displayName = "选择阵营：CT（反恐精英）";
+        } else if (preferredTeam == GameTeam.T) {
+            itemId = "minecraft:red_wool";
+            displayName = "选择阵营：T（恐怖分子）";
+        } else {
+            itemId = "minecraft:white_wool";
+            displayName = "选择阵营：随机";
+        }
+        final Optional<ItemStack> created = this.items.create(
+                player, itemId, "", 1, ItemMarker.TEAM_SELECTOR);
+        if (created.isEmpty()) {
+            return false;
+        }
+        final ItemStack stack = created.get();
+        this.items.setDisplayMetadata(stack, displayName,
+                "右键切换阵营（随机 / CT / T）");
+        final boolean placed = this.items.setSlot(
+                player, InventoryType.SHOP.defaultSlot(), stack);
+        if (placed) {
+            PlatformSpecializedRegistry.syncPlayerInventory(player.uniqueId());
+        }
+        return placed;
     }
 
     public boolean giveC4(final ServerPlayer player, final boolean inPlantZone) {
@@ -208,7 +244,9 @@ public final class InventoryService {
     public PickupResult pickup(final ServerPlayer player, final ItemStack stack,
             final InventoryType type) {
         if (stack.isEmpty() || this.items.marker(stack)
-                .filter(marker -> marker == ItemMarker.SHOP).isPresent()) {
+                .filter(marker -> marker == ItemMarker.SHOP
+                        || marker == ItemMarker.TEAM_SELECTOR)
+                .isPresent()) {
             return new PickupResult(0, stack.quantity());
         }
         final ItemStack[] virtual = new ItemStack[INVENTORY_SIZE];
