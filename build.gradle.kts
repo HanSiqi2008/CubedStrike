@@ -3,7 +3,7 @@ plugins {
 }
 
 group = "org.cubedstrike"
-version = "0.1.0"
+version = "0.1.1"
 
 val localSpongeApi = file("../Sponge-12.0.4-SNAPSHOT/SpongeAPI/build/libs/spongeapi-12.1.0-SNAPSHOT.jar")
 val localPlatform = file("../run-test-server/mods/spongeneo-1.21.1-21.1.211-12.0.4-RC0-universal.jar")
