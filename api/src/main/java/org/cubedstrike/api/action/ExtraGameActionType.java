@@ -42,6 +42,12 @@ public enum ExtraGameActionType {
      */
     WALLBANG_HIT,
     /**
+     * A dropped item entity disappeared due to damage (fire, lava, explosion, etc.)
+     * or natural expiration. Attributes may contain {@code cause}, {@code detail},
+     * {@code count}, and {@code entity_id}.
+     */
+    ITEM_DISAPPEARED,
+    /**
      * Extensible custom action distinguished via {@link ExtraGameActionEvent#attributes()}.
      */
     CUSTOM

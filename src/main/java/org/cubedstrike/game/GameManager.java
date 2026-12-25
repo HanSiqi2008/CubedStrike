@@ -1224,23 +1224,38 @@ public final class GameManager {
 
     public void handleExtraGameAction(final ExtraGameActionEvent event) {
         ArenaRuntime target = null;
-        if (event.actorId() != null) {
-            final String arenaName = this.playerArenas.get(event.actorId());
-            if (arenaName != null) {
-                target = this.arenas.get(arenaName);
+        if (event.type() == ExtraGameActionType.ITEM_DISAPPEARED) {
+            // 物品消失严格按物品所在维度匹配竞技场，避免玩家在其它维度触发串场。
+            if (event.worldKey() != null) {
+                for (final ArenaRuntime candidate : this.arenas.values()) {
+                    if (event.worldKey().equals(candidate.config().map().dimension())) {
+                        target = candidate;
+                        break;
+                    }
+                }
             }
-        }
-        if (target == null && event.worldKey() != null) {
-            for (final ArenaRuntime candidate : this.arenas.values()) {
-                if (event.worldKey().equals(candidate.config().map().dimension())) {
-                    target = candidate;
-                    break;
+        } else {
+            if (event.actorId() != null) {
+                final String arenaName = this.playerArenas.get(event.actorId());
+                if (arenaName != null) {
+                    target = this.arenas.get(arenaName);
+                }
+            }
+            if (target == null && event.worldKey() != null) {
+                for (final ArenaRuntime candidate : this.arenas.values()) {
+                    if (event.worldKey().equals(candidate.config().map().dimension())) {
+                        target = candidate;
+                        break;
+                    }
                 }
             }
         }
         if (target != null && (target.phase() == GamePhase.LIVE
-                || target.phase() == GamePhase.PREPARE)) {
-            target.extraActions().record(event);
+                || target.phase() == GamePhase.PREPARE
+                || target.phase() == GamePhase.CHECK)) {
+            if (target.phase() == GamePhase.LIVE || target.phase() == GamePhase.PREPARE) {
+                target.extraActions().record(event);
+            }
             final MatchAnalyzerRecorder recorder = target.analyzer();
             if (recorder != null) {
                 this.recordAnalyzerExtraAction(recorder, event);
@@ -2984,6 +2999,31 @@ public final class GameManager {
                         event.actorId(),
                         event.targetId(),
                         event.durationMs());
+            }
+            case ITEM_DISAPPEARED -> {
+                if (event.itemOrWeaponId() == null || event.itemOrWeaponId().isBlank()) {
+                    return;
+                }
+                int count = 1;
+                final String countStr = event.attributes().get("count");
+                if (countStr != null) {
+                    try {
+                        count = Math.max(1, Integer.parseInt(countStr));
+                    } catch (final NumberFormatException ignored) {
+                    }
+                }
+                final MatchAnalyzerRecorder.ItemDescriptor desc =
+                        new MatchAnalyzerRecorder.ItemDescriptor(
+                                event.itemOrWeaponId(),
+                                event.attributes().get("detail"));
+                recorder.recordItemDisappeared(
+                        count,
+                        desc,
+                        event.attributes().get("cause"),
+                        event.actorId(),
+                        event.hasPosition()
+                                ? new double[] { event.x(), event.y(), event.z() }
+                                : null);
             }
             default -> {
             }

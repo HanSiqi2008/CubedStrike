@@ -240,6 +240,40 @@ public final class MatchAnalyzerRecorder {
         });
     }
 
+    public void recordItemDisappeared(
+            final int count,
+            final ItemDescriptor item,
+            final String cause,
+            final UUID actorId,
+            final double[] pos
+    ) {
+        if (count <= 0 || item == null) {
+            return;
+        }
+        final Integer actorIdx = this.playerIndex(actorId);
+        final double[] roundedPos = pos == null ? null : roundPos(pos);
+        this.enqueueOnIoThread(relMs -> {
+            final int itemRef = this.internContextOnIoThread(
+                    TlvCodec.POOL_WEAPON,
+                    SimpleJson.stringify(item.toMap()),
+                    relMs);
+            final Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("type", "item_disappeared");
+            payload.put("item", itemRef);
+            payload.put("count", count);
+            if (cause != null && !cause.isBlank()) {
+                payload.put("cause", cause);
+            }
+            if (actorIdx != null) {
+                payload.put("by", actorIdx);
+            }
+            if (roundedPos != null) {
+                payload.put("pos", roundedPos);
+            }
+            this.writeLongOnIoThread(relMs, payload);
+        });
+    }
+
     public void recordDamage(
             final String cause,
             final UUID attackerId,

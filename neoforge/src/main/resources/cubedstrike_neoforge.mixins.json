@@ -5,6 +5,7 @@
   "compatibilityLevel": "JAVA_21",
   "plugin": "org.cubedstrike.neoforge.mixin.CubedStrikeMixinPlugin",
   "mixins": [
+    "ItemEntityMixin",
     "LrtacticalThrowableItemMixin"
   ],
   "injectors": {

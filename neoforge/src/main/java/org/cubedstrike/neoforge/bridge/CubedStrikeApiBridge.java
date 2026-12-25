@@ -3,6 +3,7 @@ package org.cubedstrike.neoforge.bridge;
 
 import net.neoforged.neoforge.common.NeoForge;
 import org.cubedstrike.api.PlatformSpecializedRegistry;
+import org.cubedstrike.neoforge.ItemDestroyHook;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -42,6 +43,7 @@ public final class CubedStrikeApiBridge {
         PlatformSpecializedRegistry.registerExtraGameActionProvider(
                 EXTRA_GAME_ACTION_PROVIDER,
                 PlatformSpecializedRegistry.IMPL_PRIORITY_GAMEPLATFORM);
+        ItemDestroyHook.setHandler(EXTRA_GAME_ACTION_PROVIDER::onItemDestroyed);
         if (LISTENERS_ATTACHED.compareAndSet(false, true)) {
             NeoForge.EVENT_BUS.addListener(DAMAGE_PROVIDER::onLivingIncomingDamage);
             NeoForge.EVENT_BUS.addListener(DAMAGE_PROVIDER::onLivingDeath);
@@ -51,12 +53,14 @@ public final class CubedStrikeApiBridge {
             NeoForge.EVENT_BUS.addListener(EXTRA_GAME_ACTION_PROVIDER::onEntityJoinLevel);
             NeoForge.EVENT_BUS.addListener(EXTRA_GAME_ACTION_PROVIDER::onServerTick);
             NeoForge.EVENT_BUS.addListener(EXTRA_GAME_ACTION_PROVIDER::onEntityLeaveLevel);
+            NeoForge.EVENT_BUS.addListener(EXTRA_GAME_ACTION_PROVIDER::onItemExpire);
             TaczCompatBridge.tryAttach(
                     DAMAGE_PROVIDER, COMBAT_ACTION_GUARD, EXTRA_GAME_ACTION_PROVIDER);
         }
     }
 
     public static void unregister() {
+        ItemDestroyHook.setHandler(null);
         PlatformSpecializedRegistry.unregisterDamageInfoProvider(NeoForgeDamageInfoProvider.ID);
         PlatformSpecializedRegistry.unregisterItemCreationProvider(NeoForgeItemCreationProvider.ID);
         PlatformSpecializedRegistry.unregisterArenaCleanupProvider(NeoForgeArenaCleanupProvider.ID);

@@ -69,6 +69,7 @@ post_hooks = []
 - `buy`: `{"type":"buy","by":0,"shop_id":"gun-ak47.toml","cost":2700,"items":[{"into_slot":0,"count":1,"item_info":1}]}`
 - `pickup`: `{"type":"pickup","by":0,"count":1,"item":2}`（`item` 指向 `pool_id = 1`）
 - `drop`: `{"type":"drop","by":0,"count":1,"item":2}`（仅存活玩家主动丢弃，`item` 指向 `pool_id = 1`）
+- `item_disappeared`: `{"type":"item_disappeared","item":2,"count":1,"cause":"minecraft:in_fire","by":0,"pos":[x,y,z]}`（由 `ExtraGameActionProvider` 提供，记录精确 `cause` 与可选触发者下标 `by`，`item` 指向 `pool_id = 1`）
 - `damage`: `{"type":"damage","by":{"cause":"direct|explosion|c4|environment","player":0},"to":1,"damage":"13@body","weapon":1,"pos_by":[x,y,z],"pos_to":[x,y,z]}`
 - `health`: `{"type":"health","player":0,"amount":1,"after":19}`（仅非回合重置的血量上升）
 - `kill`: `{"type":"kill","killer":{"cause":"...","player":0},"killed":1,"weapon":1,"headshot":true,"pos":[x,y,z]}`

@@ -127,6 +127,8 @@ final class AnalyzerTlvTest {
             // Damage & kill reuse pool=1 id=2 without extra CONTEXT frames
             recorder.recordDrop(foo, 1, usp);
             recorder.recordPickup(bar, 1, usp);
+            recorder.recordItemDisappeared(1, usp, "minecraft:in_fire", foo,
+                    new double[] { 12.5, 64.0, -4.5 });
             recorder.recordDamage("direct", foo, bar, "28@head", usp,
                     new double[] { 11.0, 64.0, -5.0 }, new double[] { 15.0, 64.0, -5.0 });
             recorder.recordKill("direct", foo, bar, usp, true,

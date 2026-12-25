@@ -4,11 +4,15 @@ package org.cubedstrike.neoforge.bridge;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.projectile.Projectile;
+import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent;
 import net.neoforged.neoforge.event.entity.EntityLeaveLevelEvent;
+import net.neoforged.neoforge.event.entity.item.ItemExpireEvent;
 import net.neoforged.neoforge.event.entity.living.MobEffectEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import org.cubedstrike.api.PlatformSpecializedRegistry;
@@ -57,6 +61,59 @@ public final class NeoForgeExtraGameActionProvider implements ExtraGameActionPro
     public void clearTracked() {
         this.trackedSmokes.clear();
         this.trackedStuns.clear();
+    }
+
+    public void onItemDestroyed(final ItemEntity entity, final DamageSource source) {
+        if (!PlatformSpecializedRegistry.isActiveExtraGameActionProvider(this)) {
+            return;
+        }
+        if (entity == null || entity.level().isClientSide()) {
+            return;
+        }
+        final String cause = source == null ? "unknown"
+                : source.typeHolder().unwrapKey()
+                        .map(key -> key.location().toString())
+                        .orElseGet(source::getMsgId);
+        final UUID actorId = source == null ? null : resolveOwnerUuid(source.getEntity());
+        this.emitItemDisappeared(entity, cause, actorId);
+    }
+
+    public void onItemExpire(final ItemExpireEvent event) {
+        if (!PlatformSpecializedRegistry.isActiveExtraGameActionProvider(this)) {
+            return;
+        }
+        final ItemEntity entity = event.getEntity();
+        if (entity == null || entity.level().isClientSide()) {
+            return;
+        }
+        this.emitItemDisappeared(entity, "expired", null);
+    }
+
+    private void emitItemDisappeared(
+            final ItemEntity entity,
+            final String cause,
+            final UUID actorId
+    ) {
+        final ItemStack stack = entity.getItem();
+        if (stack == null || stack.isEmpty()) {
+            return;
+        }
+        final String itemId = BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
+        final String detail = PlatformSpecializedRegistry.itemDetailId(stack).orElse(null);
+        final String worldKey = entity.level().dimension().location().toString();
+        final ExtraGameActionEvent.Builder builder = ExtraGameActionEvent.builder(
+                        ID, ExtraGameActionType.ITEM_DISAPPEARED)
+                .worldKey(worldKey)
+                .actorId(actorId)
+                .position(entity.getX(), entity.getY(), entity.getZ())
+                .itemOrWeaponId(itemId)
+                .attribute("cause", cause)
+                .attribute("count", Integer.toString(stack.getCount()))
+                .attribute("entity_id", entity.getUUID().toString());
+        if (detail != null && !detail.isBlank()) {
+            builder.attribute("detail", detail);
+        }
+        this.emit(builder.build());
     }
 
     public void onMobEffectAdded(final MobEffectEvent.Added event) {
