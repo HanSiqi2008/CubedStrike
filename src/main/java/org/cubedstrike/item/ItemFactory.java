@@ -13,6 +13,9 @@ import org.spongepowered.api.entity.living.player.server.ServerPlayer;
 import org.spongepowered.api.event.lifecycle.RegisterDataEvent;
 import org.spongepowered.api.item.ItemType;
 import org.spongepowered.api.item.inventory.ItemStack;
+import org.spongepowered.api.item.inventory.equipment.EquipmentType;
+import org.spongepowered.api.item.inventory.equipment.EquipmentTypes;
+import org.spongepowered.api.item.inventory.transaction.InventoryTransactionResult;
 import org.spongepowered.api.registry.RegistryTypes;
 import org.spongepowered.plugin.PluginContainer;
 
@@ -95,8 +98,28 @@ public final class ItemFactory {
 
     public boolean setSlot(final ServerPlayer player, final int slot,
             final ItemStack stack) {
+        final EquipmentType equipmentType = equipmentTypeForSlot(slot);
+        final boolean success;
+        if (equipmentType != null) {
+            success = player.equip(equipmentType, stack);
+            if (success) {
+                PlatformSpecializedRegistry.syncPlayerInventory(player.uniqueId());
+            }
+            return success;
+        }
         return player.inventory().set(slot, stack).type()
-                == org.spongepowered.api.item.inventory.transaction.InventoryTransactionResult.Type.SUCCESS;
+                == InventoryTransactionResult.Type.SUCCESS;
+    }
+
+    private static EquipmentType equipmentTypeForSlot(final int slot) {
+        return switch (slot) {
+            case 36 -> EquipmentTypes.FEET.get();
+            case 37 -> EquipmentTypes.LEGS.get();
+            case 38 -> EquipmentTypes.CHEST.get();
+            case 39 -> EquipmentTypes.HEAD.get();
+            case 40 -> EquipmentTypes.OFFHAND.get();
+            default -> null;
+        };
     }
 
     public void setDisplayMetadata(final ItemStack stack, final String name,

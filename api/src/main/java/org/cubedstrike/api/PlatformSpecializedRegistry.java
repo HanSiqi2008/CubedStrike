@@ -193,6 +193,20 @@ public final class PlatformSpecializedRegistry {
         return provider.createNativeItemStack(contextPlayerId, spec);
     }
 
+    /**
+     * Requests an immediate client sync of the player's inventory (armor/offhand slots)
+     * through the currently active {@link ItemCreationProvider}.
+     */
+    public static void syncPlayerInventory(final UUID playerId) {
+        if (playerId == null) {
+            return;
+        }
+        final ItemCreationProvider provider = ITEM_CREATION_SLOT.activeOrNull();
+        if (provider != null) {
+            provider.syncPlayerInventory(playerId);
+        }
+    }
+
     // =========================================================================
     // ArenaCleanupProvider
     // =========================================================================

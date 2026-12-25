@@ -29,6 +29,14 @@ public interface ItemCreationProvider {
      */
     Optional<Object> createNativeItemStack(UUID contextPlayerId, ItemCreationSpec spec);
 
+    /**
+     * Forces an immediate client sync of the player's own inventory menu (including armor
+     * slots 36-39 and offhand slot 40) even while another container menu (such as the shop
+     * chest GUI) is currently open.
+     */
+    default void syncPlayerInventory(final UUID playerId) {
+    }
+
     default void onActivated() {
     }
 

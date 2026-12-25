@@ -5,6 +5,7 @@ import com.mojang.brigadier.StringReader;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import net.minecraft.commands.arguments.item.ItemParser;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.server.ServerLifecycleHooks;
 import org.cubedstrike.api.item.ItemCreationProvider;
@@ -57,5 +58,19 @@ public final class NeoForgeItemCreationProvider implements ItemCreationProvider 
                     fullSpec, error.getMessage());
             return Optional.empty();
         }
+    }
+
+    @Override
+    public void syncPlayerInventory(final UUID playerId) {
+        final MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
+        if (server == null || playerId == null) {
+            return;
+        }
+        final ServerPlayer player = server.getPlayerList().getPlayer(playerId);
+        if (player == null) {
+            return;
+        }
+        player.getInventory().setChanged();
+        player.inventoryMenu.broadcastFullState();
     }
 }
