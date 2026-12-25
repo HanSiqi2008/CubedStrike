@@ -1,20 +1,47 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package org.cubedstrike.neoforge.bridge;
 
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.projectile.Projectile;
+import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent;
+import net.neoforged.neoforge.event.entity.EntityLeaveLevelEvent;
+import net.neoforged.neoforge.event.entity.living.MobEffectEvent;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import org.cubedstrike.api.PlatformSpecializedRegistry;
 import org.cubedstrike.api.action.ExtraGameActionEvent;
 import org.cubedstrike.api.action.ExtraGameActionProvider;
+import org.cubedstrike.api.action.ExtraGameActionType;
+
+import java.util.Iterator;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Platform-specialized NeoForge implementation of {@link ExtraGameActionProvider} registered at
  * {@link PlatformSpecializedRegistry#IMPL_PRIORITY_GAMEPLATFORM}.
  *
- * <p>Provides {@link #emit(ExtraGameActionEvent)} so NeoForge or modded tactical hooks
- * (smoke clouds, flashbangs, gunfire, reloads, wallbangs) can push events into the host
- * plugin's per-round action tracker.</p>
+ * <p>Captures LRTactical smoke/flash/grenade lifecycle using standard NeoForge entity and
+ * mob-effect events (zero compile dependency on LRTactical), and exposes {@link #emit}
+ * for {@link TaczCompatBridge} (gunfire / reload events).</p>
  */
 public final class NeoForgeExtraGameActionProvider implements ExtraGameActionProvider {
     public static final String ID = "neoforge";
+
+    private static final String LRTACTICAL_BLIND_EFFECT = "lrtactical:blind";
+    private static final String LRTACTICAL_SMOKE_ENTITY = "lrtactical:smoke_grenade";
+    private static final String LRTACTICAL_STUN_ENTITY = "lrtactical:stun_grenade";
+    private static final String LRTACTICAL_GRENADE_ENTITY = "lrtactical:grenade";
+    private static final String LRTACTICAL_CLOUD_GRENADE_ENTITY = "lrtactical:effect_cloud_grenade";
+    private static final int SMOKE_DEPLOY_TICK_THRESHOLD = 40;
+    private static final double SMOKE_DEFAULT_RADIUS = 5.5d;
+    private static final long SMOKE_DEFAULT_DURATION_MS = 20_000L;
+
+    private final Map<UUID, TrackedSmoke> trackedSmokes = new ConcurrentHashMap<>();
 
     @Override
     public String id() {
@@ -23,5 +50,155 @@ public final class NeoForgeExtraGameActionProvider implements ExtraGameActionPro
 
     public void emit(final ExtraGameActionEvent event) {
         PlatformSpecializedRegistry.dispatchExtraGameAction(this, event);
+    }
+
+    public void clearTracked() {
+        this.trackedSmokes.clear();
+    }
+
+    public void onMobEffectAdded(final MobEffectEvent.Added event) {
+        if (!PlatformSpecializedRegistry.isActiveExtraGameActionProvider(this)) {
+            return;
+        }
+        if (!(event.getEntity() instanceof ServerPlayer victim)) {
+            return;
+        }
+        final MobEffectInstance instance = event.getEffectInstance();
+        if (instance == null) {
+            return;
+        }
+        final String effectId = instance.getEffect().unwrapKey()
+                .map(key -> key.location().toString())
+                .orElse(null);
+        if (!LRTACTICAL_BLIND_EFFECT.equals(effectId)) {
+            return;
+        }
+        final UUID actorId = resolveOwnerUuid(event.getEffectSource());
+        final long durationMs = Math.max(0L, instance.getDuration() * 50L);
+        final String worldKey = victim.serverLevel().dimension().location().toString();
+        this.emit(ExtraGameActionEvent.builder(ID, ExtraGameActionType.PLAYER_FLASHED)
+                .worldKey(worldKey)
+                .actorId(actorId)
+                .targetId(victim.getUUID())
+                .position(victim.getX(), victim.getY(), victim.getZ())
+                .durationMs(durationMs)
+                .itemOrWeaponId("lrtactical:flashbang")
+                .build());
+    }
+
+    public void onEntityJoinLevel(final EntityJoinLevelEvent event) {
+        if (event.getLevel().isClientSide()) {
+            return;
+        }
+        final Entity entity = event.getEntity();
+        final ResourceLocation typeId = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType());
+        if (typeId != null && LRTACTICAL_SMOKE_ENTITY.equals(typeId.toString())) {
+            this.trackedSmokes.put(entity.getUUID(), new TrackedSmoke(entity));
+        }
+    }
+
+    public void onServerTick(final ServerTickEvent.Post event) {
+        if (this.trackedSmokes.isEmpty()) {
+            return;
+        }
+        final Iterator<Map.Entry<UUID, TrackedSmoke>> it = this.trackedSmokes.entrySet().iterator();
+        while (it.hasNext()) {
+            final TrackedSmoke tracked = it.next().getValue();
+            final Entity entity = tracked.entity;
+            if (entity.isRemoved() || !entity.isAlive()) {
+                it.remove();
+                continue;
+            }
+            if (!tracked.deployed && entity.tickCount >= SMOKE_DEPLOY_TICK_THRESHOLD) {
+                tracked.deployed = true;
+                tracked.deployX = entity.getX();
+                tracked.deployY = entity.getY();
+                tracked.deployZ = entity.getZ();
+                tracked.worldKey = entity.level().dimension().location().toString();
+                this.emit(ExtraGameActionEvent.builder(ID, ExtraGameActionType.SMOKE_DEPLOYED)
+                        .worldKey(tracked.worldKey)
+                        .actorId(resolveOwnerUuid(entity))
+                        .position(tracked.deployX, tracked.deployY, tracked.deployZ)
+                        .radius(SMOKE_DEFAULT_RADIUS)
+                        .durationMs(SMOKE_DEFAULT_DURATION_MS)
+                        .itemOrWeaponId(LRTACTICAL_SMOKE_ENTITY)
+                        .build());
+            }
+        }
+    }
+
+    public void onEntityLeaveLevel(final EntityLeaveLevelEvent event) {
+        if (event.getLevel().isClientSide()) {
+            return;
+        }
+        final Entity entity = event.getEntity();
+        final TrackedSmoke smoke = this.trackedSmokes.remove(entity.getUUID());
+        if (smoke != null && smoke.deployed) {
+            this.emit(ExtraGameActionEvent.builder(ID, ExtraGameActionType.SMOKE_CLEARED)
+                    .worldKey(smoke.worldKey)
+                    .actorId(resolveOwnerUuid(entity))
+                    .position(smoke.deployX, smoke.deployY, smoke.deployZ)
+                    .radius(SMOKE_DEFAULT_RADIUS)
+                    .itemOrWeaponId(LRTACTICAL_SMOKE_ENTITY)
+                    .build());
+            return;
+        }
+        if (!PlatformSpecializedRegistry.isActiveExtraGameActionProvider(this)) {
+            return;
+        }
+        final ResourceLocation typeId = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType());
+        if (typeId == null) {
+            return;
+        }
+        final String key = typeId.toString();
+        final String worldKey = entity.level().dimension().location().toString();
+        if (LRTACTICAL_STUN_ENTITY.equals(key)) {
+            this.emit(ExtraGameActionEvent.builder(ID, ExtraGameActionType.FLASHBANG_DETONATED)
+                    .worldKey(worldKey)
+                    .actorId(resolveOwnerUuid(entity))
+                    .position(entity.getX(), entity.getY(), entity.getZ())
+                    .itemOrWeaponId(key)
+                    .build());
+        } else if (LRTACTICAL_GRENADE_ENTITY.equals(key)) {
+            this.emit(ExtraGameActionEvent.builder(ID, ExtraGameActionType.HE_GRENADE_DETONATED)
+                    .worldKey(worldKey)
+                    .actorId(resolveOwnerUuid(entity))
+                    .position(entity.getX(), entity.getY(), entity.getZ())
+                    .itemOrWeaponId(key)
+                    .build());
+        } else if (LRTACTICAL_CLOUD_GRENADE_ENTITY.equals(key)) {
+            this.emit(ExtraGameActionEvent.builder(ID, ExtraGameActionType.INCENDIARY_DEPLOYED)
+                    .worldKey(worldKey)
+                    .actorId(resolveOwnerUuid(entity))
+                    .position(entity.getX(), entity.getY(), entity.getZ())
+                    .itemOrWeaponId(key)
+                    .build());
+        }
+    }
+
+    private static UUID resolveOwnerUuid(final Entity source) {
+        if (source instanceof ServerPlayer player) {
+            return player.getUUID();
+        }
+        if (source instanceof Projectile projectile) {
+            final Entity owner = projectile.getOwner();
+            if (owner != null) {
+                return owner.getUUID();
+            }
+        }
+        return null;
+    }
+
+    private static final class TrackedSmoke {
+        private final Entity entity;
+        private boolean deployed;
+        private double deployX;
+        private double deployY;
+        private double deployZ;
+        private String worldKey;
+
+        private TrackedSmoke(final Entity entity) {
+            this.entity = entity;
+        }
     }
 }

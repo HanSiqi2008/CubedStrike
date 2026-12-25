@@ -47,6 +47,12 @@ public final class CubedStrikeApiBridge {
             NeoForge.EVENT_BUS.addListener(DAMAGE_PROVIDER::onLivingDeath);
             NeoForge.EVENT_BUS.addListener(COMBAT_ACTION_GUARD::onRightClickItem);
             NeoForge.EVENT_BUS.addListener(COMBAT_ACTION_GUARD::onAttackEntity);
+            NeoForge.EVENT_BUS.addListener(EXTRA_GAME_ACTION_PROVIDER::onMobEffectAdded);
+            NeoForge.EVENT_BUS.addListener(EXTRA_GAME_ACTION_PROVIDER::onEntityJoinLevel);
+            NeoForge.EVENT_BUS.addListener(EXTRA_GAME_ACTION_PROVIDER::onServerTick);
+            NeoForge.EVENT_BUS.addListener(EXTRA_GAME_ACTION_PROVIDER::onEntityLeaveLevel);
+            TaczCompatBridge.tryAttach(
+                    DAMAGE_PROVIDER, COMBAT_ACTION_GUARD, EXTRA_GAME_ACTION_PROVIDER);
         }
     }
 
@@ -57,6 +63,8 @@ public final class CubedStrikeApiBridge {
         PlatformSpecializedRegistry.unregisterCombatActionGuard(NeoForgeCombatActionGuard.ID);
         PlatformSpecializedRegistry.unregisterExtraGameActionProvider(
                 NeoForgeExtraGameActionProvider.ID);
+        DAMAGE_PROVIDER.clearPending();
+        EXTRA_GAME_ACTION_PROVIDER.clearTracked();
     }
 
     public static NeoForgeDamageInfoProvider damageProvider() {
