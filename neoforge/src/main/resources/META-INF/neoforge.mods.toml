@@ -23,3 +23,6 @@ type = "required"
 versionRange = "[${minecraft_version},1.22)"
 ordering = "NONE"
 side = "SERVER"
+
+[[mixins]]
+config = "cubedstrike_neoforge.mixins.json"

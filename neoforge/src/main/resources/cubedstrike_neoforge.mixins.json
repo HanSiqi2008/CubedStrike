@@ -1,0 +1,13 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "org.cubedstrike.neoforge.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "plugin": "org.cubedstrike.neoforge.mixin.CubedStrikeMixinPlugin",
+  "mixins": [
+    "LrtacticalThrowableItemMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}
