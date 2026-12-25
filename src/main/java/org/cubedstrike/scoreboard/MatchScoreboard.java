@@ -80,17 +80,24 @@ public final class MatchScoreboard {
         // 每次更新都重新挂载：断线回调可能跳过 clear，单次挂载会让侧栏
         // 在重连后永远不显示。但已挂载同一块板时不要重复 setScoreboard，
         // 否则每秒都会重发 team/objective 包，名牌会闪。
-        this.syncTeams(scoreboard, arena);
+        this.syncTeams(scoreboard, arena, main.game().friendlyFire());
         this.syncTabList(player, arena);
         if (player.scoreboard() != scoreboard) {
             player.setScoreboard(scoreboard);
         }
     }
 
-    /** 每块板注册 CT/T 两队，并设置“敌方看不到头顶名”。 */
-    private void syncTeams(final Scoreboard scoreboard, final ArenaRuntime arena) {
-        final Team ct = this.team(scoreboard, "cs_ct", NamedTextColor.BLUE);
-        final Team t = this.team(scoreboard, "cs_t", NamedTextColor.RED);
+    /** 每块板注册 CT/T 两队，设置“敌方看不到头顶名”，并同步友伤开关。 */
+    private void syncTeams(final Scoreboard scoreboard, final ArenaRuntime arena,
+            final boolean friendlyFire) {
+        final Team ct = this.team(scoreboard, "cs_ct", NamedTextColor.BLUE, friendlyFire);
+        final Team t = this.team(scoreboard, "cs_t", NamedTextColor.RED, friendlyFire);
+        if (ct.allowFriendlyFire() != friendlyFire) {
+            ct.setAllowFriendlyFire(friendlyFire);
+        }
+        if (t.allowFriendlyFire() != friendlyFire) {
+            t.setAllowFriendlyFire(friendlyFire);
+        }
         final Set<Component> ctMembers = new HashSet<>();
         final Set<Component> tMembers = new HashSet<>();
         for (final PlayerMatchState state : arena.players().values()) {
@@ -108,11 +115,12 @@ public final class MatchScoreboard {
     }
 
     private Team team(final Scoreboard scoreboard, final String name,
-            final NamedTextColor color) {
+            final NamedTextColor color, final boolean friendlyFire) {
         return scoreboard.team(name).orElseGet(() -> {
             final Team created = Team.builder()
                     .name(name)
                     .color(color)
+                    .allowFriendlyFire(friendlyFire)
                     .nameTagVisibility(Visibilities.HIDE_FOR_OTHER_TEAMS)
                     .build();
             scoreboard.registerTeam(created);
