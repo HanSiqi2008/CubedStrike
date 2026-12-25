@@ -3,6 +3,9 @@ package org.cubedstrike.game;
 
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
+import org.cubedstrike.api.damage.DamageInfo;
+import org.cubedstrike.api.damage.DamageResult;
+import org.cubedstrike.api.damage.DeathInfo;
 import org.cubedstrike.config.ArenaConfig;
 import org.cubedstrike.config.CubedStrikeConfigStore;
 import org.cubedstrike.config.InventoryType;
@@ -802,7 +805,36 @@ public final class GameManager {
                 || attackerState.team() != victimState.team());
     }
 
+    public DamageResult handleDamage(final DamageInfo info) {
+        final ServerPlayer victim = Sponge.server().player(info.victimId()).orElse(null);
+        if (victim == null) {
+            return DamageResult.ALLOW;
+        }
+        final ServerPlayer attacker = info.attackerId() == null ? null
+                : Sponge.server().player(info.attackerId()).orElse(null);
+        if (!this.damageAllowed(victim, attacker, info.explosion())) {
+            return DamageResult.CANCEL;
+        }
+        final double effectiveDamage = Double.isNaN(info.finalDamage())
+                ? info.baseDamage() : info.finalDamage();
+        if (!Double.isNaN(effectiveDamage) && effectiveDamage > 0.0d) {
+            this.recordDamage(victim, info.attackerId());
+        }
+        return DamageResult.ALLOW;
+    }
+
     public void recordDamage(final ServerPlayer victim, final DamageSource source) {
+        final ServerPlayer attacker = source == null ? null : source.source()
+                .filter(ServerPlayer.class::isInstance)
+                .map(ServerPlayer.class::cast)
+                .orElseGet(() -> source.indirectSource()
+                        .filter(ServerPlayer.class::isInstance)
+                        .map(ServerPlayer.class::cast)
+                        .orElse(null));
+        this.recordDamage(victim, attacker == null ? null : attacker.uniqueId());
+    }
+
+    public void recordDamage(final ServerPlayer victim, final UUID attackerId) {
         final ArenaRuntime arena = this.arenaFor(victim).orElse(null);
         if (arena == null) {
             return;
@@ -811,14 +843,25 @@ public final class GameManager {
         if (state == null) {
             return;
         }
-        final ServerPlayer attacker = source.source()
-                .filter(ServerPlayer.class::isInstance)
-                .map(ServerPlayer.class::cast)
-                .orElseGet(() -> source.indirectSource()
-                        .filter(ServerPlayer.class::isInstance)
-                        .map(ServerPlayer.class::cast)
-                        .orElse(null));
-        state.lastDamager(attacker == null ? null : attacker.uniqueId());
+        state.lastDamager(attackerId);
+    }
+
+    public void handleDeath(final DeathInfo info) {
+        final ServerPlayer victim = Sponge.server().player(info.victimId()).orElse(null);
+        if (victim == null) {
+            return;
+        }
+        final ArenaRuntime arena = this.arenaFor(victim).orElse(null);
+        if (arena == null) {
+            return;
+        }
+        final PlayerMatchState state = arena.player(victim.uniqueId());
+        if (state == null || !state.alive()) {
+            return;
+        }
+        final ServerPlayer killer = this.killerFor(victim, state,
+                info.killerId(), info.hasDamageSource());
+        this.completeDeath(victim, arena, state, killer);
     }
 
     public void handleDeath(final ServerPlayer victim, final DamageSource source) {
@@ -830,11 +873,16 @@ public final class GameManager {
         if (state == null || !state.alive()) {
             return;
         }
+        final ServerPlayer killer = this.killerFor(victim, state, source);
+        this.completeDeath(victim, arena, state, killer);
+    }
+
+    private void completeDeath(final ServerPlayer victim, final ArenaRuntime arena,
+            final PlayerMatchState state, final ServerPlayer killer) {
         this.inventories.removeShopItems(victim);
         state.alive(false);
         state.awaitingRespawn(true);
         state.deathLocation(this.deathPoint(victim, arena));
-        final ServerPlayer killer = this.killerFor(victim, state, source);
         if (arena.phase() == GamePhase.LIVE && killer != null
                 && !killer.uniqueId().equals(victim.uniqueId())) {
             final PlayerMatchState killerState = arena.player(killer.uniqueId());
@@ -2054,6 +2102,21 @@ public final class GameManager {
         return arena.players().values().stream()
                 .anyMatch(state -> state.connected()
                         && Sponge.server().player(state.playerId()).isPresent());
+    }
+
+    private ServerPlayer killerFor(final ServerPlayer victim,
+            final PlayerMatchState victimState, final UUID attributedKillerId,
+            final boolean hasDamageSource) {
+        if (hasDamageSource) {
+            if (attributedKillerId == null
+                    || attributedKillerId.equals(victim.uniqueId())) {
+                return null;
+            }
+            return Sponge.server().player(attributedKillerId).orElse(null);
+        }
+        final UUID last = victimState.lastDamager();
+        return last == null || last.equals(victim.uniqueId())
+                ? null : Sponge.server().player(last).orElse(null);
     }
 
     private ServerPlayer killerFor(final ServerPlayer victim,

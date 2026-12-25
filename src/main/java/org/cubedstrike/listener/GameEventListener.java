@@ -16,9 +16,6 @@ import org.spongepowered.api.entity.living.player.server.ServerPlayer;
 import org.spongepowered.api.event.Listener;
 import org.spongepowered.api.event.block.ChangeBlockEvent;
 import org.spongepowered.api.event.block.InteractBlockEvent;
-import org.spongepowered.api.event.cause.entity.damage.source.DamageSource;
-import org.spongepowered.api.event.entity.DamageEntityEvent;
-import org.spongepowered.api.event.entity.DestructEntityEvent;
 import org.spongepowered.api.event.entity.MoveEntityEvent;
 import org.spongepowered.api.event.entity.living.player.RespawnPlayerEvent;
 import org.spongepowered.api.event.item.inventory.ChangeInventoryEvent;
@@ -54,42 +51,6 @@ public final class GameEventListener {
         if (event.entity() instanceof ServerPlayer player
                 && this.games.handleMove(player)) {
             event.setCancelled(true);
-        }
-    }
-
-    @Listener
-    public void onDamage(final DamageEntityEvent event) {
-        if (!(event.entity() instanceof ServerPlayer victim)) {
-            return;
-        }
-        final DamageSource source = event.cause().first(DamageSource.class)
-                .orElse(null);
-        final ServerPlayer attacker = source == null ? null : source.source()
-                .filter(ServerPlayer.class::isInstance)
-                .map(ServerPlayer.class::cast)
-                .orElseGet(() -> source.indirectSource()
-                        .filter(ServerPlayer.class::isInstance)
-                        .map(ServerPlayer.class::cast)
-                        .orElse(null));
-        final boolean explosion = source != null
-                && source.type().equals(
-                        org.spongepowered.api.event.cause.entity.damage.DamageTypes
-                                .EXPLOSION.get());
-        if (!this.games.damageAllowed(victim, attacker, explosion)) {
-            event.setCancelled(true);
-            return;
-        }
-        if (source != null && event.finalDamage() > 0) {
-            this.games.recordDamage(victim, source);
-        }
-    }
-
-    @Listener
-    public void onDeath(final DestructEntityEvent.Death event) {
-        if (event.entity() instanceof ServerPlayer player) {
-            final DamageSource source = event.cause().first(DamageSource.class)
-                    .orElse(null);
-            this.games.handleDeath(player, source);
         }
     }
 

@@ -2,6 +2,7 @@
 .gradle-home/
 .gradle-user/
 build/
+neoforge/run/
 logs/
 out/
 *.iml

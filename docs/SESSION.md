@@ -470,6 +470,18 @@ Current local test data:
 验证待办：两竞技场同时开局/回合切换、来回 join/leave/断线重连、C4 异世界
 同坐标、主世界 gamerule 是否保持原值。
 
+### 2026-12-25 多子项目（`:api` + `:neoforge`）与 `DamageInfoProvider` 架构
+
+- 新增 `flake.nix`（Nix devShell，提供 `jdk21` 与 `JAVA_HOME`）。
+- 升级为多模块 Gradle 架构（保留根项目 Sponge 插件 `src/` 不动，降低上游合并冲突）：
+  - `:api`：零平台依赖的共享接口子项目，定义 `PlatformSpecializedRegistry` 与 `DamageInfoProvider` / `DamageInfo` / `DeathInfo` / `DamageResult` / `DamageEventHandler` / `HitZone`。
+  - `:neoforge`：NeoForge `21.1.268` 服务端 Mod 子项目（`net.neoforged.moddev` `2.0.151`，`compileOnly(project(":api"))` 且不重复打包 `:api`）；根项目将 `:api` classes 打入 `CubedStrike-0.0.1.jar`，确保运行时双端共享唯一一份 `PlatformSpecializedRegistry`。
+- 优先级仲裁机制（数值越小优先级越高，消除 Sponge 与 NeoForge 加载顺序差异）：
+  - `SpongeDamageInfoProvider`（根项目默认实现）以 `priority = 2000` 注册，接管原 `GameEventListener` 中的 `DamageEntityEvent` / `DestructEntityEvent.Death`。
+  - `NeoForgeDamageInfoProvider`（`:neoforge` 平台级实现）由 `CubedStrikeNeoForgeMod` 通过反射探测 `PlatformSpecializedRegistry`（覆盖 `@Mod` 构造、`FMLCommonSetupEvent`、`ServerAboutToStartEvent` 三阶段幂等重试）后以 `priority = 1000` 注册，监听 `LivingIncomingDamageEvent` / `LivingDeathEvent`。
+  - `PlatformSpecializedRegistry` 仅转发当前最高优先级（active）Provider 派发的事件，自动抑制低优先级 standby Provider，防止双倍触发。
+- 构建验证：`./gradlew :api:test :api:jar :test :jar :neoforge:jar` 全部通过（`:api` 新增优先级与防重复派发单元测试）；尚未在实机服务端验证 SpongeNeo + NeoForge Bridge 联调及 TaCZ 接入。
+
 
 
 

@@ -138,3 +138,12 @@ used by the production item configuration.
   对本竞技场世界设置 gamerule。
 - 部署 JAR：`1DAB90A0A7C64B54`；服务端 2026-12-02 00:29 启动，
   `2 arena definitions and 19 shop entries`。
+
+## 2026-12-25 `:api` + `:neoforge` 子项目与 `DamageInfoProvider`
+
+- 新增 `flake.nix`（JDK 21 Nix devShell）、`:api` 共享接口子项目与 `:neoforge`（NeoForge `21.1.268` + ModDevGradle `2.0.151`）服务端 Mod 子项目。
+- 实现 `PlatformSpecializedRegistry`（数值越小优先级越高，自动切换 active provider 并门控事件转发）及 `DamageInfoProvider` 统一模型：
+  - Sponge 默认实现 `SpongeDamageInfoProvider`（`priority = 2000`）；
+  - NeoForge 平台实现 `NeoForgeDamageInfoProvider`（`priority = 1000`），通过反射探测与多阶段幂等重试注册，不强依赖宿主类路径。
+- 打包边界验证：`CubedStrike-0.0.1.jar` 内置 `org/cubedstrike/api/**`，`CubedStrike-NeoForge-0.0.1.jar` 不重复打包 `:api`。
+- 自动化构建与测试通过：`./gradlew :api:test :api:jar :test :jar :neoforge:jar`（`:api` 单元测试与根项目配置测试全绿）；实机 SpongeNeo + NeoForge Bridge 运行与 TaCZ 事件扩展待后续测试服验证。

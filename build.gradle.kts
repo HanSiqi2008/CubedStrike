@@ -32,6 +32,7 @@ repositories {
 }
 
 dependencies {
+    implementation(project(":api"))
     if (localSpongeApi.exists()) {
         compileOnly(files(localSpongeApi))
     } else {
@@ -92,12 +93,14 @@ tasks.processResources {
 }
 
 tasks.jar {
+    dependsOn(":api:classes")
     archiveFileName.set("CubedStrike-${project.version}.jar")
     manifest {
         attributes["Implementation-Title"] = "CubedStrike"
         attributes["Implementation-Version"] = project.version
         attributes["Implementation-License"] = "GPL-3.0-only"
     }
+    from(project(":api").extensions.getByType<SourceSetContainer>().named("main").get().output)
     from("LICENSE") {
         into("META-INF")
     }
