@@ -45,6 +45,7 @@ public final class NeoForgeExtraGameActionProvider implements ExtraGameActionPro
     private static final int SMOKE_DEPLOY_TICK_THRESHOLD = 40;
     private static final double SMOKE_DEFAULT_RADIUS = 5.5d;
     private static final long SMOKE_DEFAULT_DURATION_MS = 20_000L;
+    private static final int BLIND_FADEOUT_TICKS = 10;
 
     private final Map<UUID, TrackedSmoke> trackedSmokes = new ConcurrentHashMap<>();
     private final Map<UUID, Entity> trackedStuns = new ConcurrentHashMap<>();
@@ -139,7 +140,8 @@ public final class NeoForgeExtraGameActionProvider implements ExtraGameActionPro
             // so fall back to the nearest active stun_grenade in the same dimension.
             actorId = this.resolveNearestStunOwner(victim);
         }
-        final long durationMs = Math.max(0L, instance.getDuration() * 50L);
+        final int effectiveTicks = Math.max(1, instance.getDuration() - BLIND_FADEOUT_TICKS);
+        final long durationMs = effectiveTicks * 50L;
         final String worldKey = victim.serverLevel().dimension().location().toString();
         this.emit(ExtraGameActionEvent.builder(ID, ExtraGameActionType.PLAYER_FLASHED)
                 .worldKey(worldKey)
