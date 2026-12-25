@@ -2,9 +2,10 @@
 package org.cubedstrike.item;
 
 import net.kyori.adventure.text.Component;
+import org.cubedstrike.api.PlatformSpecializedRegistry;
+import org.cubedstrike.api.item.ItemCreationSpec;
 import org.spongepowered.api.ResourceKey;
 import org.spongepowered.api.Sponge;
-import org.spongepowered.api.command.CommandResult;
 import org.spongepowered.api.data.DataRegistration;
 import org.spongepowered.api.data.Key;
 import org.spongepowered.api.data.value.Value;
@@ -12,7 +13,6 @@ import org.spongepowered.api.entity.living.player.server.ServerPlayer;
 import org.spongepowered.api.event.lifecycle.RegisterDataEvent;
 import org.spongepowered.api.item.ItemType;
 import org.spongepowered.api.item.inventory.ItemStack;
-import org.spongepowered.api.item.inventory.ItemStackSnapshot;
 import org.spongepowered.api.registry.RegistryTypes;
 import org.spongepowered.plugin.PluginContainer;
 
@@ -20,12 +20,11 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * Creates configured items through the server item command so that vanilla and
- * modded component data is interpreted by the same parser used by /give.
+ * Creates configured items via the active {@link org.cubedstrike.api.item.ItemCreationProvider}
+ * in {@link PlatformSpecializedRegistry} (NeoForge direct {@code ItemParser} when available,
+ * or the default Sponge staging fallback) and attaches CubedStrike persistent markers.
  */
 public final class ItemFactory {
-    private static final String STAGING_SLOT = "weapon.offhand";
-
     private final PluginContainer plugin;
     private Key<Value<String>> markerKey;
 
@@ -67,35 +66,24 @@ public final class ItemFactory {
         if (this.itemType(itemId).isEmpty()) {
             return Optional.empty();
         }
-        final Optional<org.spongepowered.api.item.inventory.Slot> staging =
-                player.inventory().slot(40);
-        if (staging.isEmpty()) {
+        final ItemCreationSpec spec = new ItemCreationSpec(itemId, component, count);
+        final Optional<Object> created = PlatformSpecializedRegistry.createNativeItemStack(
+                player == null ? null : player.uniqueId(), spec);
+        if (created.isEmpty() || !(created.get() instanceof ItemStack rawStack)) {
             return Optional.empty();
         }
-        final ItemStackSnapshot before = staging.get().peek().asImmutable();
-        try {
-            if (!this.setSlot(player, STAGING_SLOT, itemId, component, count)) {
+        final ItemStack generated = rawStack.copy();
+        if (generated.isEmpty()) {
+            return Optional.empty();
+        }
+        if (marker != null) {
+            if (this.markerKey == null
+                    || !generated.offer(this.markerKey, marker.createTag()).isSuccessful()) {
                 return Optional.empty();
-            }
-            final ItemStack generated = staging.get().peek().copy();
-            if (generated.isEmpty()) {
-                return Optional.empty();
-            }
-            if (marker != null) {
-                if (this.markerKey == null
-                        || !generated.offer(this.markerKey, marker.createTag()).isSuccessful()) {
-                    return Optional.empty();
-                }
-            }
-            generated.setQuantity(Math.min(count, generated.maxStackQuantity()));
-            return Optional.of(generated);
-        } finally {
-            if (before.isEmpty()) {
-                player.inventory().set(40, ItemStack.empty());
-            } else {
-                player.inventory().set(40, before);
             }
         }
+        generated.setQuantity(Math.min(count, generated.maxStackQuantity()));
+        return Optional.of(generated);
     }
 
     public Optional<ItemMarker> marker(final ItemStack stack) {
@@ -103,22 +91,6 @@ public final class ItemFactory {
             return Optional.empty();
         }
         return stack.get(this.markerKey).flatMap(ItemMarker::parse);
-    }
-
-    public boolean setSlot(final ServerPlayer player, final String slot,
-            final String itemId, final String component, final int count) {
-        final String itemSpec = itemId.trim() + (component == null ? "" : component.trim());
-        final String command = "item replace entity " + player.name() + " " + slot
-                + " with " + itemSpec + " " + count;
-        try {
-            final CommandResult result = Sponge.server().commandManager()
-                    .process(Sponge.systemSubject(), Sponge.systemSubject(), command);
-            return result.isSuccess();
-        } catch (final Exception error) {
-            this.plugin.logger().error("Could not create item '{}' for {}: {}",
-                    itemSpec, player.name(), error.getMessage());
-            return false;
-        }
     }
 
     public boolean setSlot(final ServerPlayer player, final int slot,

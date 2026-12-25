@@ -7,6 +7,8 @@ import org.cubedstrike.api.damage.DamageInfoProvider;
 import org.cubedstrike.api.damage.DamageResult;
 import org.cubedstrike.api.damage.DeathInfo;
 import org.cubedstrike.api.damage.HitZone;
+import org.cubedstrike.api.item.ItemCreationProvider;
+import org.cubedstrike.api.item.ItemCreationSpec;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -124,6 +126,48 @@ final class PlatformSpecializedRegistryTest {
         assertEquals(List.of("neoforge"), receivedDeathProviders);
         assertEquals(2.0d, neoforgeHeadshot.multiplier("headshot").orElseThrow());
         assertTrue(neoforgeHeadshot.hasTag("armor_piercing"));
+    }
+
+    @Test
+    void delegatesItemCreationToHighestPriorityProvider() {
+        final ItemCreationProvider sponge = new ItemCreationProvider() {
+            @Override
+            public String id() {
+                return "sponge";
+            }
+
+            @Override
+            public java.util.Optional<Object> createNativeItemStack(
+                    final UUID contextPlayerId, final ItemCreationSpec spec) {
+                return java.util.Optional.of("sponge:" + spec.fullSpec());
+            }
+        };
+        final ItemCreationProvider neoforge = new ItemCreationProvider() {
+            @Override
+            public String id() {
+                return "neoforge";
+            }
+
+            @Override
+            public java.util.Optional<Object> createNativeItemStack(
+                    final UUID contextPlayerId, final ItemCreationSpec spec) {
+                return java.util.Optional.of("neoforge:" + spec.fullSpec());
+            }
+        };
+
+        PlatformSpecializedRegistry.registerItemCreationProvider(
+                sponge, PlatformSpecializedRegistry.PRIORITY_DEFAULT_SPONGE);
+        PlatformSpecializedRegistry.registerItemCreationProvider(
+                neoforge, PlatformSpecializedRegistry.PRIORITY_PLATFORM_SPECIALIZED);
+
+        final ItemCreationSpec spec = new ItemCreationSpec(
+                "tacz:modern_kinetic_gun", "[minecraft:custom_data={GunId:\"mcs2:cs_ak47\"}]", 1);
+        assertEquals("neoforge:" + spec.fullSpec(),
+                PlatformSpecializedRegistry.createNativeItemStack(null, spec).orElseThrow());
+
+        assertTrue(PlatformSpecializedRegistry.unregisterItemCreationProvider("neoforge"));
+        assertEquals("sponge:" + spec.fullSpec(),
+                PlatformSpecializedRegistry.createNativeItemStack(UUID.randomUUID(), spec).orElseThrow());
     }
 
     private static final class RecordingProvider implements DamageInfoProvider {

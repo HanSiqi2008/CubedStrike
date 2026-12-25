@@ -6,6 +6,8 @@ import org.cubedstrike.api.damage.DamageInfo;
 import org.cubedstrike.api.damage.DamageInfoProvider;
 import org.cubedstrike.api.damage.DamageResult;
 import org.cubedstrike.api.damage.DeathInfo;
+import org.cubedstrike.api.item.ItemCreationProvider;
+import org.cubedstrike.api.item.ItemCreationSpec;
 
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -13,6 +15,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
+import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * Static, thread-safe registry shared between CubedStrike (host) and platform-specialized
@@ -35,109 +40,60 @@ public final class PlatformSpecializedRegistry {
      */
     public static final int PRIORITY_DEFAULT_SPONGE = 2000;
 
-    private static final Object LOCK = new Object();
-    private static final Map<String, RegisteredProvider<DamageInfoProvider>> DAMAGE_PROVIDERS =
-            new LinkedHashMap<>();
-    private static volatile List<RegisteredProvider<DamageInfoProvider>> SORTED_DAMAGE_PROVIDERS =
-            List.of();
-    private static volatile DamageInfoProvider activeDamageProvider;
+    private static final ProviderSlot<DamageInfoProvider> DAMAGE_SLOT = new ProviderSlot<>(
+            DamageInfoProvider::id,
+            DamageInfoProvider::onActivated,
+            DamageInfoProvider::onDeactivated
+    );
+    private static final ProviderSlot<ItemCreationProvider> ITEM_CREATION_SLOT = new ProviderSlot<>(
+            ItemCreationProvider::id,
+            ItemCreationProvider::onActivated,
+            ItemCreationProvider::onDeactivated
+    );
+
     private static volatile DamageEventHandler damageHandler;
 
     private PlatformSpecializedRegistry() {
     }
 
-    /**
-     * Registers or replaces a {@link DamageInfoProvider} with the given priority
-     * (lower numeric value = higher priority).
-     *
-     * @return {@code true} if an existing provider with the same id was replaced
-     */
+    // =========================================================================
+    // DamageInfoProvider
+    // =========================================================================
+
     public static boolean registerDamageInfoProvider(
             final DamageInfoProvider provider,
             final int priority
     ) {
-        Objects.requireNonNull(provider, "provider");
-        final String id = Objects.requireNonNull(provider.id(), "provider.id()");
-        if (id.isBlank()) {
-            throw new IllegalArgumentException("provider.id() must not be blank");
-        }
-        final DamageInfoProvider previousActive;
-        final DamageInfoProvider nextActive;
-        final boolean replaced;
-        synchronized (LOCK) {
-            previousActive = activeDamageProvider;
-            replaced = DAMAGE_PROVIDERS.put(id, new RegisteredProvider<>(provider, priority)) != null;
-            nextActive = rebuildDamageProvidersLocked();
-        }
-        notifyActiveChange(previousActive, nextActive);
-        return replaced;
+        return DAMAGE_SLOT.register(provider, priority);
     }
 
-    /**
-     * Unregisters a {@link DamageInfoProvider} by id and automatically promotes the next
-     * highest-priority provider if needed.
-     *
-     * @return {@code true} if a provider with the given id was removed
-     */
     public static boolean unregisterDamageInfoProvider(final String providerId) {
-        if (providerId == null || providerId.isBlank()) {
-            return false;
-        }
-        final DamageInfoProvider previousActive;
-        final DamageInfoProvider nextActive;
-        final boolean removed;
-        synchronized (LOCK) {
-            previousActive = activeDamageProvider;
-            removed = DAMAGE_PROVIDERS.remove(providerId) != null;
-            nextActive = removed ? rebuildDamageProvidersLocked() : previousActive;
-        }
-        if (removed) {
-            notifyActiveChange(previousActive, nextActive);
-        }
-        return removed;
+        return DAMAGE_SLOT.unregister(providerId);
     }
 
-    /**
-     * Returns the currently active (lowest priority number) {@link DamageInfoProvider}.
-     */
     public static Optional<DamageInfoProvider> activeDamageInfoProvider() {
-        return Optional.ofNullable(activeDamageProvider);
+        return DAMAGE_SLOT.active();
     }
 
-    /**
-     * Returns {@code true} if {@code provider} is currently the active provider.
-     */
     public static boolean isActiveDamageInfoProvider(final DamageInfoProvider provider) {
-        return provider != null && provider == activeDamageProvider;
+        return DAMAGE_SLOT.isActive(provider);
     }
 
-    /**
-     * Returns an immutable snapshot of all registered damage providers ordered from
-     * highest priority (lowest numeric value) to lowest priority.
-     */
     public static List<RegisteredProvider<DamageInfoProvider>> damageInfoProviders() {
-        return SORTED_DAMAGE_PROVIDERS;
+        return DAMAGE_SLOT.all();
     }
 
-    /**
-     * Binds the host-side {@link DamageEventHandler} (or clears it when {@code null}).
-     */
     public static void setDamageHandler(final DamageEventHandler handler) {
         damageHandler = handler;
     }
 
-    /**
-     * Dispatches a damage event from {@code source}. If {@code source} is not currently
-     * the active provider (or no handler is bound), returns {@link DamageResult#PASS}
-     * without invoking the handler, preventing duplicate event processing across platforms.
-     */
     public static DamageResult dispatchDamage(
             final DamageInfoProvider source,
             final DamageInfo info
     ) {
         Objects.requireNonNull(source, "source");
         Objects.requireNonNull(info, "info");
-        if (source != activeDamageProvider) {
+        if (!DAMAGE_SLOT.isActive(source)) {
             return DamageResult.PASS;
         }
         final DamageEventHandler handler = damageHandler;
@@ -148,17 +104,13 @@ public final class PlatformSpecializedRegistry {
         return result == null ? DamageResult.ALLOW : result;
     }
 
-    /**
-     * Dispatches a death event from {@code source}. Ignored unless {@code source} is
-     * currently the active provider and a handler is bound.
-     */
     public static void dispatchDeath(
             final DamageInfoProvider source,
             final DeathInfo info
     ) {
         Objects.requireNonNull(source, "source");
         Objects.requireNonNull(info, "info");
-        if (source != activeDamageProvider) {
+        if (!DAMAGE_SLOT.isActive(source)) {
             return;
         }
         final DamageEventHandler handler = damageHandler;
@@ -167,54 +119,55 @@ public final class PlatformSpecializedRegistry {
         }
     }
 
+    // =========================================================================
+    // ItemCreationProvider
+    // =========================================================================
+
+    public static boolean registerItemCreationProvider(
+            final ItemCreationProvider provider,
+            final int priority
+    ) {
+        return ITEM_CREATION_SLOT.register(provider, priority);
+    }
+
+    public static boolean unregisterItemCreationProvider(final String providerId) {
+        return ITEM_CREATION_SLOT.unregister(providerId);
+    }
+
+    public static Optional<ItemCreationProvider> activeItemCreationProvider() {
+        return ITEM_CREATION_SLOT.active();
+    }
+
+    public static boolean isActiveItemCreationProvider(final ItemCreationProvider provider) {
+        return ITEM_CREATION_SLOT.isActive(provider);
+    }
+
+    public static List<RegisteredProvider<ItemCreationProvider>> itemCreationProviders() {
+        return ITEM_CREATION_SLOT.all();
+    }
+
     /**
-     * Clears all registered providers and the bound handler. Intended for tests or shutdown.
+     * Delegates item creation to the currently active {@link ItemCreationProvider}.
+     */
+    public static Optional<Object> createNativeItemStack(
+            final UUID contextPlayerId,
+            final ItemCreationSpec spec
+    ) {
+        Objects.requireNonNull(spec, "spec");
+        final ItemCreationProvider provider = ITEM_CREATION_SLOT.activeOrNull();
+        if (provider == null) {
+            return Optional.empty();
+        }
+        return provider.createNativeItemStack(contextPlayerId, spec);
+    }
+
+    /**
+     * Clears all registered providers and handlers. Intended for tests or shutdown.
      */
     public static void clear() {
-        final DamageInfoProvider previousActive;
-        synchronized (LOCK) {
-            previousActive = activeDamageProvider;
-            DAMAGE_PROVIDERS.clear();
-            SORTED_DAMAGE_PROVIDERS = List.of();
-            activeDamageProvider = null;
-            damageHandler = null;
-        }
-        notifyActiveChange(previousActive, null);
-    }
-
-    private static DamageInfoProvider rebuildDamageProvidersLocked() {
-        SORTED_DAMAGE_PROVIDERS = DAMAGE_PROVIDERS.values().stream()
-                .sorted(Comparator
-                        .<RegisteredProvider<DamageInfoProvider>>comparingInt(RegisteredProvider::priority)
-                        .thenComparing(entry -> entry.provider().id()))
-                .toList();
-        activeDamageProvider = SORTED_DAMAGE_PROVIDERS.isEmpty()
-                ? null
-                : SORTED_DAMAGE_PROVIDERS.getFirst().provider();
-        return activeDamageProvider;
-    }
-
-    private static void notifyActiveChange(
-            final DamageInfoProvider previousActive,
-            final DamageInfoProvider nextActive
-    ) {
-        if (previousActive == nextActive) {
-            return;
-        }
-        if (previousActive != null) {
-            try {
-                previousActive.onDeactivated();
-            } catch (final Throwable ignored) {
-                // Lifecycle notification failure must not break registration.
-            }
-        }
-        if (nextActive != null) {
-            try {
-                nextActive.onActivated();
-            } catch (final Throwable ignored) {
-                // Lifecycle notification failure must not break registration.
-            }
-        }
+        DAMAGE_SLOT.clear();
+        ITEM_CREATION_SLOT.clear();
+        damageHandler = null;
     }
 
     /**
@@ -223,6 +176,119 @@ public final class PlatformSpecializedRegistry {
     public record RegisteredProvider<T>(T provider, int priority) {
         public RegisteredProvider {
             Objects.requireNonNull(provider, "provider");
+        }
+    }
+
+    private static final class ProviderSlot<T> {
+        private final Object lock = new Object();
+        private final Function<T, String> idExtractor;
+        private final Consumer<T> onActivate;
+        private final Consumer<T> onDeactivate;
+        private final Map<String, RegisteredProvider<T>> providers = new LinkedHashMap<>();
+        private volatile List<RegisteredProvider<T>> sorted = List.of();
+        private volatile T active;
+
+        private ProviderSlot(
+                final Function<T, String> idExtractor,
+                final Consumer<T> onActivate,
+                final Consumer<T> onDeactivate
+        ) {
+            this.idExtractor = idExtractor;
+            this.onActivate = onActivate;
+            this.onDeactivate = onDeactivate;
+        }
+
+        private boolean register(final T provider, final int priority) {
+            Objects.requireNonNull(provider, "provider");
+            final String id = Objects.requireNonNull(this.idExtractor.apply(provider), "provider.id()");
+            if (id.isBlank()) {
+                throw new IllegalArgumentException("provider.id() must not be blank");
+            }
+            final T previous;
+            final T next;
+            final boolean replaced;
+            synchronized (this.lock) {
+                previous = this.active;
+                replaced = this.providers.put(id, new RegisteredProvider<>(provider, priority)) != null;
+                next = this.rebuildLocked();
+            }
+            this.notifyChange(previous, next);
+            return replaced;
+        }
+
+        private boolean unregister(final String providerId) {
+            if (providerId == null || providerId.isBlank()) {
+                return false;
+            }
+            final T previous;
+            final T next;
+            final boolean removed;
+            synchronized (this.lock) {
+                previous = this.active;
+                removed = this.providers.remove(providerId) != null;
+                next = removed ? this.rebuildLocked() : previous;
+            }
+            if (removed) {
+                this.notifyChange(previous, next);
+            }
+            return removed;
+        }
+
+        private Optional<T> active() {
+            return Optional.ofNullable(this.active);
+        }
+
+        private T activeOrNull() {
+            return this.active;
+        }
+
+        private boolean isActive(final T provider) {
+            return provider != null && provider == this.active;
+        }
+
+        private List<RegisteredProvider<T>> all() {
+            return this.sorted;
+        }
+
+        private void clear() {
+            final T previous;
+            synchronized (this.lock) {
+                previous = this.active;
+                this.providers.clear();
+                this.sorted = List.of();
+                this.active = null;
+            }
+            this.notifyChange(previous, null);
+        }
+
+        private T rebuildLocked() {
+            this.sorted = this.providers.values().stream()
+                    .sorted(Comparator
+                            .<RegisteredProvider<T>>comparingInt(RegisteredProvider::priority)
+                            .thenComparing(entry -> this.idExtractor.apply(entry.provider())))
+                    .toList();
+            this.active = this.sorted.isEmpty() ? null : this.sorted.getFirst().provider();
+            return this.active;
+        }
+
+        private void notifyChange(final T previous, final T next) {
+            if (previous == next) {
+                return;
+            }
+            if (previous != null) {
+                try {
+                    this.onDeactivate.accept(previous);
+                } catch (final Throwable ignored) {
+                    // Lifecycle notification failure must not break registration.
+                }
+            }
+            if (next != null) {
+                try {
+                    this.onActivate.accept(next);
+                } catch (final Throwable ignored) {
+                    // Lifecycle notification failure must not break registration.
+                }
+            }
         }
     }
 }

@@ -13,6 +13,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class CubedStrikeApiBridge {
     private static final NeoForgeDamageInfoProvider DAMAGE_PROVIDER =
             new NeoForgeDamageInfoProvider();
+    private static final NeoForgeItemCreationProvider ITEM_CREATION_PROVIDER =
+            new NeoForgeItemCreationProvider();
     private static final AtomicBoolean LISTENERS_ATTACHED = new AtomicBoolean(false);
 
     private CubedStrikeApiBridge() {
@@ -22,6 +24,9 @@ public final class CubedStrikeApiBridge {
         PlatformSpecializedRegistry.registerDamageInfoProvider(
                 DAMAGE_PROVIDER,
                 PlatformSpecializedRegistry.PRIORITY_PLATFORM_SPECIALIZED);
+        PlatformSpecializedRegistry.registerItemCreationProvider(
+                ITEM_CREATION_PROVIDER,
+                PlatformSpecializedRegistry.PRIORITY_PLATFORM_SPECIALIZED);
         if (LISTENERS_ATTACHED.compareAndSet(false, true)) {
             NeoForge.EVENT_BUS.addListener(DAMAGE_PROVIDER::onLivingIncomingDamage);
             NeoForge.EVENT_BUS.addListener(DAMAGE_PROVIDER::onLivingDeath);
@@ -30,6 +35,7 @@ public final class CubedStrikeApiBridge {
 
     public static void unregister() {
         PlatformSpecializedRegistry.unregisterDamageInfoProvider(NeoForgeDamageInfoProvider.ID);
+        PlatformSpecializedRegistry.unregisterItemCreationProvider(NeoForgeItemCreationProvider.ID);
     }
 
     public static NeoForgeDamageInfoProvider damageProvider() {
