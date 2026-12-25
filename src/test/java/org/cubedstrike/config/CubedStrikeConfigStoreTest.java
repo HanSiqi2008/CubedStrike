@@ -27,6 +27,11 @@ final class CubedStrikeConfigStoreTest {
         store.initialize();
 
         assertEquals("example.com", store.main().game().serverAddress());
+        assertTrue(store.main().spectator().enable());
+        assertTrue(store.main().spectator().guiEnable());
+        assertEquals(ChatSettings.DeathMessageMode.BASIC, store.main().chat().deathMessages());
+        assertTrue(store.main().chat().roundDiagnostic().enable());
+        assertEquals(2, store.main().chat().roundDiagnostic().maxEntries());
         assertTrue(store.shops().isEmpty());
         assertTrue(store.arenas().isEmpty());
 
@@ -135,6 +140,50 @@ final class CubedStrikeConfigStoreTest {
         store.initialize();
         assertThrows(IllegalArgumentException.class,
                 () -> store.createArena("Bad Name"));
+    }
+
+    @Test
+    void loadsAndValidatesSpectatorConfigSection() throws Exception {
+        final CubedStrikeConfigStore store =
+                new CubedStrikeConfigStore(this.temporary, LogManager.getLogger());
+        store.initialize();
+        final Path mainFile = this.temporary.resolve("config.toml");
+        final String updated = Files.readString(mainFile)
+                .replace("enable = true", "enable = false")
+                .replace("gui_enable = true", "gui_enable = false");
+        Files.writeString(mainFile, updated, StandardCharsets.UTF_8);
+
+        store.reloadMain();
+        assertFalse(store.main().spectator().enable());
+        assertFalse(store.main().spectator().guiEnable());
+
+        Files.writeString(mainFile, updated.replace(
+                "[spectator]", "[spectator]" + System.lineSeparator() + "extra = true"),
+                StandardCharsets.UTF_8);
+        final IllegalArgumentException error = assertThrows(
+                IllegalArgumentException.class, store::reloadMain);
+        assertTrue(error.getMessage().contains("extra"));
+    }
+
+    @Test
+    void loadsAndValidatesChatConfigSection() throws Exception {
+        final CubedStrikeConfigStore store =
+                new CubedStrikeConfigStore(this.temporary, LogManager.getLogger());
+        store.initialize();
+        final Path mainFile = this.temporary.resolve("config.toml");
+        final String updated = Files.readString(mainFile)
+                .replace("death_messages = \"basic\"", "death_messages = \"enhanced\"")
+                .replace("max_entries = 2", "max_entries = 4");
+        Files.writeString(mainFile, updated, StandardCharsets.UTF_8);
+
+        store.reloadMain();
+        assertEquals(ChatSettings.DeathMessageMode.ENHANCED, store.main().chat().deathMessages());
+        assertEquals(4, store.main().chat().roundDiagnostic().maxEntries());
+
+        Files.writeString(mainFile,
+                updated.replace("death_messages = \"enhanced\"", "death_messages = \"fancy\""),
+                StandardCharsets.UTF_8);
+        assertThrows(IllegalArgumentException.class, store::reloadMain);
     }
 
     private static String shopToml(final String name, final int slot) {

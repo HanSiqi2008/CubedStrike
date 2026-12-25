@@ -15,6 +15,7 @@ import org.cubedstrike.item.InventoryService;
 import org.cubedstrike.item.ItemFactory;
 import org.cubedstrike.listener.GameEventListener;
 import org.cubedstrike.map.ArenaMapService;
+import org.cubedstrike.platform.NoOpExtraGameActionProvider;
 import org.cubedstrike.platform.SpongeArenaCleanupProvider;
 import org.cubedstrike.platform.SpongeCombatActionGuard;
 import org.cubedstrike.platform.SpongeDamageInfoProvider;
@@ -52,6 +53,7 @@ public final class CubedStrikePlugin {
     private final SpongeItemCreationProvider spongeItemProvider;
     private final SpongeArenaCleanupProvider spongeCleanupProvider;
     private final SpongeCombatActionGuard spongeCombatGuard;
+    private final NoOpExtraGameActionProvider noOpExtraActionProvider;
     private final CsCommand csCommand;
     private final ShoutCommand shoutCommand;
 
@@ -84,6 +86,7 @@ public final class CubedStrikePlugin {
         this.spongeItemProvider = new SpongeItemCreationProvider(plugin);
         this.spongeCleanupProvider = new SpongeArenaCleanupProvider();
         this.spongeCombatGuard = new SpongeCombatActionGuard();
+        this.noOpExtraActionProvider = new NoOpExtraGameActionProvider();
         PlatformSpecializedRegistry.setDamageHandler(new DamageEventHandler() {
             @Override
             public DamageResult onDamage(final DamageInfo info) {
@@ -96,6 +99,7 @@ public final class CubedStrikePlugin {
             }
         });
         PlatformSpecializedRegistry.setCombatActionHandler(this.games::handleCombatAction);
+        PlatformSpecializedRegistry.setExtraGameActionHandler(this.games::handleExtraGameAction);
         PlatformSpecializedRegistry.registerDamageInfoProvider(
                 this.spongeDamageProvider,
                 PlatformSpecializedRegistry.IMPL_PRIORITY_BASE);
@@ -107,6 +111,9 @@ public final class CubedStrikePlugin {
                 PlatformSpecializedRegistry.IMPL_PRIORITY_BASE);
         PlatformSpecializedRegistry.registerCombatActionGuard(
                 this.spongeCombatGuard,
+                PlatformSpecializedRegistry.IMPL_PRIORITY_BASE);
+        PlatformSpecializedRegistry.registerExtraGameActionProvider(
+                this.noOpExtraActionProvider,
                 PlatformSpecializedRegistry.IMPL_PRIORITY_BASE);
         // GameEventListener 不是插件主类，Sponge 不会自动注册它的 @Listener
         // 方法；不显式注册时伤害/死亡/物品交互/拾取/方块/重生等事件全部收不到。
@@ -150,20 +157,25 @@ public final class CubedStrikePlugin {
         final String activeCombatGuard = PlatformSpecializedRegistry.activeCombatActionGuard()
                 .map(org.cubedstrike.api.combat.CombatActionGuard::id)
                 .orElse("none");
+        final String activeExtraActionProvider = PlatformSpecializedRegistry
+                .activeExtraGameActionProvider()
+                .map(org.cubedstrike.api.action.ExtraGameActionProvider::id)
+                .orElse("none");
         this.plugin.logger().info(
                 "CubedStrike ready with {} arena definitions, {} shop entries, "
                         + "activeDamageProvider={}, activeItemProvider={}, "
-                        + "activeCleanupProvider={}, activeCombatGuard={}",
+                        + "activeCleanupProvider={}, activeCombatGuard={}, "
+                        + "activeExtraActionProvider={}",
                 this.configs.arenas().size(), this.configs.shops().size(),
                 activeDamageProvider, activeItemProvider,
-                activeCleanupProvider, activeCombatGuard);
+                activeCleanupProvider, activeCombatGuard, activeExtraActionProvider);
     }
 
     private void registerPermissions() {
         final PermissionService permissions =
                 Sponge.server().serviceProvider().permissionService();
         for (final String node : java.util.List.of(
-                "cs.join", "cs.leave", "cs.gui", "cs.shout",
+                "cs.join", "cs.spectate", "cs.leave", "cs.gui", "cs.shout",
                 "cs.setuparena", "cs.enablearena", "cs.disablearena",
                 "cs.rmarena", "cs.forcestart", "cs.reload")) {
             permissions.newDescriptionBuilder(this.plugin)

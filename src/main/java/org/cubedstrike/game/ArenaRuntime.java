@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package org.cubedstrike.game;
 
+import org.cubedstrike.chat.RoundStats;
 import org.cubedstrike.config.ArenaConfig;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -19,6 +22,9 @@ public final class ArenaRuntime {
     private ArenaStatus status;
     private GamePhase phase = GamePhase.LOBBY;
     private final LinkedHashMap<UUID, PlayerMatchState> players = new LinkedHashMap<>();
+    private final Set<UUID> spectators = new LinkedHashSet<>();
+    private final RoundStats roundStats = new RoundStats();
+    private final RoundActionTracker extraActions = new RoundActionTracker();
     private int ctWins;
     private int tWins;
     private int roundNumber;
@@ -76,6 +82,22 @@ public final class ArenaRuntime {
 
     public Map<UUID, PlayerMatchState> players() {
         return this.players;
+    }
+
+    public Set<UUID> spectators() {
+        return this.spectators;
+    }
+
+    public boolean removeSpectator(final UUID playerId) {
+        return this.spectators.remove(playerId);
+    }
+
+    public RoundStats roundStats() {
+        return this.roundStats;
+    }
+
+    public RoundActionTracker extraActions() {
+        return this.extraActions;
     }
 
     public PlayerMatchState player(final UUID playerId) {

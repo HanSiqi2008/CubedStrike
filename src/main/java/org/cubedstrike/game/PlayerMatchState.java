@@ -1,17 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package org.cubedstrike.game;
 
+import org.cubedstrike.api.damage.DamageInfo;
 import org.cubedstrike.config.LocationPoint;
 
 import java.util.UUID;
 
 public final class PlayerMatchState {
+    private static final long COMBO_WINDOW_MS = 10_000L;
+
     private final UUID playerId;
     private GameTeam team;
     private int money;
     private boolean alive = true;
     private boolean connected = true;
     private UUID lastDamager;
+    private DamageInfo lastDamageInfo;
+    private long lastKillEpochMs;
+    private int comboCount;
     private LocationPoint deathLocation;
     private boolean awaitingRespawn;
 
@@ -66,6 +72,34 @@ public final class PlayerMatchState {
 
     public void lastDamager(final UUID lastDamager) {
         this.lastDamager = lastDamager;
+    }
+
+    public DamageInfo lastDamageInfo() {
+        return this.lastDamageInfo;
+    }
+
+    public void lastDamageInfo(final DamageInfo lastDamageInfo) {
+        this.lastDamageInfo = lastDamageInfo;
+    }
+
+    /**
+     * Records a kill and returns the updated multi-kill combo within a 10-second window.
+     */
+    public int recordKillCombo(final long nowMs) {
+        if (this.lastKillEpochMs > 0L && (nowMs - this.lastKillEpochMs) <= COMBO_WINDOW_MS) {
+            this.comboCount++;
+        } else {
+            this.comboCount = 1;
+        }
+        this.lastKillEpochMs = nowMs;
+        return this.comboCount;
+    }
+
+    public void resetRoundCombatState() {
+        this.lastDamager = null;
+        this.lastDamageInfo = null;
+        this.lastKillEpochMs = 0L;
+        this.comboCount = 0;
     }
 
     public LocationPoint deathLocation() {

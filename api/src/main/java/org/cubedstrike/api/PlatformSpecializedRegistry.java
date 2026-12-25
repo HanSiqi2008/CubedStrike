@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package org.cubedstrike.api;
 
+import org.cubedstrike.api.action.ExtraGameActionEvent;
+import org.cubedstrike.api.action.ExtraGameActionHandler;
+import org.cubedstrike.api.action.ExtraGameActionProvider;
 import org.cubedstrike.api.combat.CombatActionContext;
 import org.cubedstrike.api.combat.CombatActionGuard;
 import org.cubedstrike.api.combat.CombatActionHandler;
@@ -72,9 +75,15 @@ public final class PlatformSpecializedRegistry {
             CombatActionGuard::onActivated,
             CombatActionGuard::onDeactivated
     );
+    private static final ProviderSlot<ExtraGameActionProvider> EXTRA_GAME_ACTION_SLOT = new ProviderSlot<>(
+            ExtraGameActionProvider::id,
+            ExtraGameActionProvider::onActivated,
+            ExtraGameActionProvider::onDeactivated
+    );
 
     private static volatile DamageEventHandler damageHandler;
     private static volatile CombatActionHandler combatActionHandler;
+    private static volatile ExtraGameActionHandler extraGameActionHandler;
 
     private PlatformSpecializedRegistry() {
     }
@@ -279,6 +288,56 @@ public final class PlatformSpecializedRegistry {
         return result == null ? CombatActionResult.ALLOW : result;
     }
 
+    // =========================================================================
+    // ExtraGameActionProvider
+    // =========================================================================
+
+    public static boolean registerExtraGameActionProvider(
+            final ExtraGameActionProvider provider,
+            final int priority
+    ) {
+        return EXTRA_GAME_ACTION_SLOT.register(provider, priority);
+    }
+
+    public static boolean unregisterExtraGameActionProvider(final String providerId) {
+        return EXTRA_GAME_ACTION_SLOT.unregister(providerId);
+    }
+
+    public static Optional<ExtraGameActionProvider> activeExtraGameActionProvider() {
+        return EXTRA_GAME_ACTION_SLOT.active();
+    }
+
+    public static boolean isActiveExtraGameActionProvider(final ExtraGameActionProvider provider) {
+        return EXTRA_GAME_ACTION_SLOT.isActive(provider);
+    }
+
+    public static List<RegisteredProvider<ExtraGameActionProvider>> extraGameActionProviders() {
+        return EXTRA_GAME_ACTION_SLOT.all();
+    }
+
+    public static void setExtraGameActionHandler(final ExtraGameActionHandler handler) {
+        extraGameActionHandler = handler;
+    }
+
+    /**
+     * Dispatches an FPS game action event from {@code source} to the host plugin handler.
+     * Ignored unless {@code source} is currently the active provider.
+     */
+    public static void dispatchExtraGameAction(
+            final ExtraGameActionProvider source,
+            final ExtraGameActionEvent event
+    ) {
+        Objects.requireNonNull(source, "source");
+        Objects.requireNonNull(event, "event");
+        if (!EXTRA_GAME_ACTION_SLOT.isActive(source)) {
+            return;
+        }
+        final ExtraGameActionHandler handler = extraGameActionHandler;
+        if (handler != null) {
+            handler.onExtraGameAction(event);
+        }
+    }
+
     /**
      * Clears all registered providers and handlers. Intended for tests or shutdown.
      */
@@ -287,8 +346,10 @@ public final class PlatformSpecializedRegistry {
         ITEM_CREATION_SLOT.clear();
         ARENA_CLEANUP_SLOT.clear();
         COMBAT_ACTION_SLOT.clear();
+        EXTRA_GAME_ACTION_SLOT.clear();
         damageHandler = null;
         combatActionHandler = null;
+        extraGameActionHandler = null;
     }
 
     /**

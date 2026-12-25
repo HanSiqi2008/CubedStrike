@@ -32,7 +32,7 @@ import java.util.Set;
 
 public final class CsCommand implements Command.Raw {
     private static final List<String> ROOT_COMMANDS = List.of(
-            "gui", "join", "leave", "setuparena", "enablearena",
+            "gui", "join", "spectate", "leave", "setuparena", "enablearena",
             "disablearena", "rmarena", "forcestart", "reload",
             "setwaitinglobby", "tspawn", "ctspawn", "c4pos", "save");
 
@@ -68,6 +68,7 @@ public final class CsCommand implements Command.Raw {
             return switch (command) {
                 case "gui" -> this.gui(cause);
                 case "join" -> this.join(cause, rest);
+                case "spectate" -> this.spectate(cause, rest);
                 case "leave" -> this.leave(cause);
                 case "setuparena" -> this.setupArena(cause, rest);
                 case "enablearena" -> this.setEnabled(cause, rest, true);
@@ -110,6 +111,18 @@ public final class CsCommand implements Command.Raw {
         return CommandResult.success();
     }
 
+    private CommandResult spectate(final CommandCause cause, final String arenaName) {
+        CommandPermissionGate.requireUser(cause, "cs.spectate");
+        final ServerPlayer player = this.player(cause);
+        if (arenaName.isBlank()) {
+            throw new IllegalArgumentException("用法: /cs spectate <arena_name>");
+        }
+        this.games.spectate(player, arenaName).ifPresent(message -> {
+            throw new IllegalArgumentException(message);
+        });
+        return CommandResult.success();
+    }
+
     private CommandResult leave(final CommandCause cause) {
         CommandPermissionGate.requireUser(cause, "cs.leave");
         final String problem = this.games.leave(this.player(cause), false).orElse(null);
@@ -122,8 +135,9 @@ public final class CsCommand implements Command.Raw {
     private CommandResult setupArena(final CommandCause cause, final String name) {
         this.requireAdmin(cause, "cs.setuparena");
         final ServerPlayer player = this.player(cause);
-        if (this.games.arenaFor(player).isPresent()) {
-            throw new IllegalStateException("游戏中的玩家不能设置竞技场。");
+        if (this.games.arenaFor(player).isPresent()
+                || this.games.isSpectating(player.uniqueId())) {
+            throw new IllegalStateException("游戏中或旁观中的玩家不能设置竞技场。");
         }
         if (!this.configs.isArenaNameValid(name)) {
             throw new IllegalArgumentException("竞技场名称只能包含小写字母、数字、_、.、-");
@@ -396,8 +410,9 @@ public final class CsCommand implements Command.Raw {
 
     private void requireNotPlaying(final CommandCause cause) {
         final ServerPlayer player = cause.first(ServerPlayer.class).orElse(null);
-        if (player != null && this.games.arenaFor(player).isPresent()) {
-            throw new IllegalStateException("游戏中的玩家不能执行该命令。");
+        if (player != null && (this.games.arenaFor(player).isPresent()
+                || this.games.isSpectating(player.uniqueId()))) {
+            throw new IllegalStateException("游戏中或旁观中的玩家不能执行该命令。");
         }
     }
 
@@ -420,7 +435,7 @@ public final class CsCommand implements Command.Raw {
             return ROOT_COMMANDS.stream().filter(value -> value.startsWith(raw))
                     .map(CommandCompletion::of).toList();
         }
-        if (Set.of("join", "enablearena", "disablearena", "rmarena",
+        if (Set.of("join", "spectate", "enablearena", "disablearena", "rmarena",
                 "setuparena").contains(parts[0])) {
             final String prefix = parts[1];
             return this.configs.arenas().keySet().stream()
@@ -457,7 +472,7 @@ public final class CsCommand implements Command.Raw {
 
     private Component help() {
         return Component.text("""
-                /cs gui | join <arena> | leave | forcestart
+                /cs gui | join <arena> | spectate <arena> | leave | forcestart
                 /cs setuparena <arena> | setwaitinglobby | tspawn | ctspawn | c4pos | save
                 /cs enablearena|disablearena|rmarena <arena>
                 /cs reload [main|shop|arena|all]

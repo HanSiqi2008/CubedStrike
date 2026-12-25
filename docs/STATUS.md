@@ -147,3 +147,7 @@ used by the production item configuration.
   - NeoForge 平台实现 `NeoForgeDamageInfoProvider`（`priority = 1000`），通过反射探测与多阶段幂等重试注册，不强依赖宿主类路径。
 - 打包边界验证：`CubedStrike-0.0.1.jar` 内置 `org/cubedstrike/api/**`，`CubedStrike-NeoForge-0.0.1.jar` 不重复打包 `:api`。
 - 自动化构建与测试通过：`./gradlew :api:test :api:jar :test :jar :neoforge:jar`（`:api` 单元测试与根项目配置测试全绿）；实机 SpongeNeo + NeoForge Bridge 运行与 TaCZ 事件扩展待后续测试服验证。
+- 后续扩展（同日）：
+  - 补齐 `ItemCreationProvider`、`ArenaCleanupProvider`、`CombatActionGuard`、`ExtraGameActionProvider`（含空实现与主插件回合清理）及三层优先级常量 `IMPL_PRIORITY_BASE / GAMEPLATFORM / GAMECONTENT`，接入规范见 `docs/PLATFORM_INTEGRATION.md`。
+  - 实现旁观功能（`[spectator]` 配置、`/cs spectate <arena>` + `cs.spectate`、`/cs leave` 退出旁观、`/cs gui` 进行中竞技场旁观入口）。
+  - 实现 `[chat]`（`basic` / `enhanced` 死亡消息）与 `[chat.round_diagnostic]`（`applicable + priority + dramatic` 回合结算引擎）地基并通过单元测试。

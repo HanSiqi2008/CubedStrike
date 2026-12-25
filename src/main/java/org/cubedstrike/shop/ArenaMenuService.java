@@ -61,16 +61,19 @@ public final class ArenaMenuService {
                 .identity(UUID.randomUUID())
                 .build();
         menu.offer(Keys.DISPLAY_NAME, Component.text("竞技场菜单"));
-        final Map<Integer, String> slots = new HashMap<>();
-        final List<ArenaRuntime> available = this.games.arenas().values().stream()
+        final Map<Integer, SlotAction> slots = new HashMap<>();
+        final boolean showSpectate = this.games.spectatorGuiEnabled();
+        final List<ArenaRuntime> joinable = this.games.arenas().values().stream()
                 .filter(arena -> arena.config().map().enabled())
                 .filter(arena -> arena.phase() == GamePhase.LOBBY)
                 .filter(arena -> arena.status() == ArenaStatus.AVAILABLE
                         || arena.status() == ArenaStatus.IN_GAME)
-                .limit(54)
                 .toList();
         int slot = 0;
-        for (final ArenaRuntime arena : available) {
+        for (final ArenaRuntime arena : joinable) {
+            if (slot >= 54) {
+                break;
+            }
             final ItemStack item = ItemStack.of(ItemTypes.COMPASS);
             item.offer(Keys.CUSTOM_NAME, Component.text(
                     arena.config().map().displayName(), NamedTextColor.AQUA));
@@ -79,8 +82,35 @@ public final class ArenaMenuService {
                             + arena.config().rule().maxPlayer()),
                     Component.text("点击加入", NamedTextColor.GREEN)));
             menu.set(slot, item);
-            slots.put(slot, arena.name());
+            slots.put(slot, new SlotAction(arena.name(), false));
             slot++;
+        }
+        if (showSpectate && slot < 54) {
+            final List<ArenaRuntime> spectatable = this.games.arenas().values().stream()
+                    .filter(arena -> arena.config().map().enabled())
+                    .filter(arena -> arena.isPlaying() || arena.phase() == GamePhase.FINAL)
+                    .filter(arena -> arena.status() == ArenaStatus.IN_GAME
+                            || arena.status() == ArenaStatus.AVAILABLE)
+                    .toList();
+            for (final ArenaRuntime arena : spectatable) {
+                if (slot >= 54) {
+                    break;
+                }
+                final ItemStack item = ItemStack.of(ItemTypes.ENDER_EYE);
+                item.offer(Keys.CUSTOM_NAME, Component.text(
+                        arena.config().map().displayName() + " (进行中)",
+                        NamedTextColor.GOLD));
+                item.offer(Keys.LORE, List.of(
+                        Component.text("玩家: " + arena.players().size() + "/"
+                                + arena.config().rule().maxPlayer()
+                                + " | 旁观: " + arena.spectators().size()),
+                        Component.text("比分: CT " + arena.ctWins() + " : "
+                                + arena.tWins() + " T", NamedTextColor.GRAY),
+                        Component.text("点击旁观", NamedTextColor.YELLOW)));
+                menu.set(slot, item);
+                slots.put(slot, new SlotAction(arena.name(), true));
+                slot++;
+            }
         }
         // openInventory 返回的容器就是玩家随后打开的实例，用于识别事件容器。
         // 标题必须通过带 displayName 的重载传入：ViewableCustomInventory 的
@@ -122,14 +152,15 @@ public final class ArenaMenuService {
                     player.name(), index);
             return;
         }
-        final String arena = session.slots().get(index);
+        final SlotAction action = session.slots().get(index);
         this.plugin.logger().info("[gui] {} clicked slot {} -> {} (session={})",
-                player.name(), index, arena, session.playerId());
-        if (arena == null) {
+                player.name(), index, action, session.playerId());
+        if (action == null) {
             return;
         }
+        final String requiredPermission = action.spectate() ? "cs.spectate" : "cs.join";
         try {
-            CommandPermissionGate.requireUser(event.cause(), "cs.join");
+            CommandPermissionGate.requireUser(event.cause(), requiredPermission);
         } catch (final IllegalStateException error) {
             this.plugin.logger().info("[gui] {} denied: {}", player.name(),
                     error.getMessage());
@@ -137,7 +168,7 @@ public final class ArenaMenuService {
             return;
         }
         // 点击事件处理期间原版禁止关闭容器（"Closing it must be delayed!"），
-        // 因此延后 1 tick 再关菜单并加入竞技场。
+        // 因此延后 1 tick 再关菜单并加入或旁观竞技场。
         this.menus.remove(session.menu());
         Sponge.server().scheduler().submit(Task.builder()
                 .plugin(this.plugin)
@@ -149,9 +180,12 @@ public final class ArenaMenuService {
                         return;
                     }
                     current.closeInventory();
-                    final Optional<String> failure = this.games.join(current, arena);
-                    this.plugin.logger().info("[gui] {} join {} -> {}",
-                            current.name(), arena, failure.orElse("ok"));
+                    final Optional<String> failure = action.spectate()
+                            ? this.games.spectate(current, action.arenaName())
+                            : this.games.join(current, action.arenaName());
+                    this.plugin.logger().info("[gui] {} {} {} -> {}",
+                            current.name(), action.spectate() ? "spectate" : "join",
+                            action.arenaName(), failure.orElse("ok"));
                     failure.ifPresent(message -> current.sendMessage(
                             Component.text(message, NamedTextColor.RED)));
                 })
@@ -186,7 +220,10 @@ public final class ArenaMenuService {
         }
     }
 
-    private record Session(UUID playerId, Map<Integer, String> slots,
+    private record SlotAction(String arenaName, boolean spectate) {
+    }
+
+    private record Session(UUID playerId, Map<Integer, SlotAction> slots,
             ViewableInventory.Custom menu, Container container) {
     }
 }

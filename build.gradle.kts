@@ -35,8 +35,10 @@ dependencies {
     implementation(project(":api"))
     if (localSpongeApi.exists()) {
         compileOnly(files(localSpongeApi))
+        testImplementation(files(localSpongeApi))
     } else {
         compileOnly("org.spongepowered:spongeapi:12.0.0")
+        testImplementation("org.spongepowered:spongeapi:12.0.0")
     }
     if (localPlatform.exists()) {
         compileOnly(files(localPlatform))

@@ -4,12 +4,15 @@ package org.cubedstrike.config;
 import java.util.List;
 
 public record MainConfig(GameSettings game, TimeSettings time, EconomySettings economy,
+        SpectatorSettings spectator, ChatSettings chat,
         List<KitItem> tKit, List<KitItem> ctKit) {
 
     public MainConfig {
         game = java.util.Objects.requireNonNull(game, "game");
         time = java.util.Objects.requireNonNull(time, "time");
         economy = java.util.Objects.requireNonNull(economy, "economy");
+        spectator = java.util.Objects.requireNonNull(spectator, "spectator");
+        chat = java.util.Objects.requireNonNull(chat, "chat");
         tKit = List.copyOf(tKit);
         ctKit = List.copyOf(ctKit);
         for (final KitItem item : tKit) {

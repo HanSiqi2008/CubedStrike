@@ -4,6 +4,7 @@ package org.cubedstrike.game;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.cubedstrike.api.PlatformSpecializedRegistry;
+import org.cubedstrike.api.action.ExtraGameActionEvent;
 import org.cubedstrike.api.combat.CombatActionContext;
 import org.cubedstrike.api.combat.CombatActionResult;
 import org.cubedstrike.api.combat.CombatActionType;
@@ -11,7 +12,11 @@ import org.cubedstrike.api.damage.DamageInfo;
 import org.cubedstrike.api.damage.DamageResult;
 import org.cubedstrike.api.damage.DeathInfo;
 import org.cubedstrike.api.world.ArenaCleanupScope;
+import org.cubedstrike.chat.DeathMessageContext;
+import org.cubedstrike.chat.DeathMessageFormatter;
+import org.cubedstrike.chat.RoundDiagnosticEngine;
 import org.cubedstrike.config.ArenaConfig;
+import org.cubedstrike.config.ChatSettings;
 import org.cubedstrike.config.CubedStrikeConfigStore;
 import org.cubedstrike.config.InventoryType;
 import org.cubedstrike.config.KitItem;
@@ -71,9 +76,12 @@ public final class GameManager {
     private final ItemFactory items;
     private final InventoryService inventories;
     private final MatchScoreboard scoreboards = new MatchScoreboard();
+    private final DeathMessageFormatter deathMessages = new DeathMessageFormatter();
+    private final RoundDiagnosticEngine roundDiagnostics = new RoundDiagnosticEngine();
     private final ShopMenuService shops;
     private final Map<String, ArenaRuntime> arenas = new LinkedHashMap<>();
     private final Map<UUID, String> playerArenas = new HashMap<>();
+    private final Map<UUID, String> spectatorArenas = new HashMap<>();
     private final Map<UUID, String> setupPlayers = new HashMap<>();
     private final Set<UUID> teleporting = new HashSet<>();
     /** 断线时未能完成清理、需要在重新加入时重置的玩家。 */
@@ -178,8 +186,16 @@ public final class GameManager {
                 case CHECK -> this.tickCheck(arena);
                 case FINAL -> this.tickFinal(arena);
             }
+            for (final UUID spectatorId : List.copyOf(arena.spectators())) {
+                if (!online.containsKey(spectatorId)) {
+                    arena.removeSpectator(spectatorId);
+                    this.spectatorArenas.remove(spectatorId);
+                    this.rejoinResets.add(spectatorId);
+                }
+            }
             for (final ServerPlayer player : online.values()) {
-                if (arena.player(player.uniqueId()) != null) {
+                if (arena.player(player.uniqueId()) != null
+                        || arena.spectators().contains(player.uniqueId())) {
                     this.scoreboards.update(player, arena, this.configs.main());
                 }
             }
@@ -294,6 +310,9 @@ public final class GameManager {
             }
             return Optional.of("你已在竞技场中。");
         }
+        if (this.isSpectating(playerId)) {
+            return Optional.of("你正在旁观竞技场，请先执行 /cs leave。");
+        }
         if (this.setupPlayers.containsKey(player.uniqueId())) {
             // 设置模式与对局互斥：否则 /cs save 会把玩家从对局里拽出来。
             return Optional.of("请先完成或退出竞技场设置（/cs save）。");
@@ -332,16 +351,166 @@ public final class GameManager {
         return Optional.empty();
     }
 
+    public boolean spectatorEnabled() {
+        return this.configs.main().spectator().enable();
+    }
+
+    public boolean spectatorGuiEnabled() {
+        return this.configs.main().spectator().enable()
+                && this.configs.main().spectator().guiEnable();
+    }
+
+    public boolean isSpectating(final UUID playerId) {
+        if (this.spectatorArenas.containsKey(playerId)) {
+            return true;
+        }
+        for (final ArenaRuntime arena : this.arenas.values()) {
+            if (arena.spectators().contains(playerId)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public Optional<ArenaRuntime> spectatingArenaFor(final UUID playerId) {
+        final String name = this.spectatorArenas.get(playerId);
+        if (name != null) {
+            final ArenaRuntime arena = this.arenas.get(name);
+            if (arena != null && arena.spectators().contains(playerId)) {
+                return Optional.of(arena);
+            }
+        }
+        for (final ArenaRuntime arena : this.arenas.values()) {
+            if (arena.spectators().contains(playerId)) {
+                return Optional.of(arena);
+            }
+        }
+        return Optional.empty();
+    }
+
+    public Optional<String> spectate(final ServerPlayer player, final String arenaName) {
+        if (!this.spectatorEnabled()) {
+            return Optional.of("旁观功能未启用。");
+        }
+        final ArenaRuntime arena = this.arenas.get(arenaName);
+        if (arena == null) {
+            return Optional.of("竞技场不存在。");
+        }
+        final UUID playerId = player.uniqueId();
+        if (this.playerArenas.containsKey(playerId)
+                || this.arenaContaining(playerId).isPresent()) {
+            return Optional.of("你已在竞技场对局中，无法旁观。");
+        }
+        if (this.setupPlayers.containsKey(playerId)) {
+            return Optional.of("请先完成或退出竞技场设置（/cs save）。");
+        }
+        final Optional<ArenaRuntime> currentSpectating = this.spectatingArenaFor(playerId);
+        if (currentSpectating.isPresent()) {
+            if (currentSpectating.get() == arena) {
+                return Optional.of("你已在旁观该竞技场。");
+            }
+            return Optional.of("你正在旁观其他竞技场，请先执行 /cs leave。");
+        }
+        if (arena.status() == ArenaStatus.RESTORING) {
+            return Optional.of("竞技场地图正在还原，请稍后。");
+        }
+        if (arena.status() == ArenaStatus.RESTORE_FAILED) {
+            return Optional.of("竞技场地图还原失败。");
+        }
+        if (!arena.config().map().enabled() || arena.status() == ArenaStatus.DISABLED) {
+            return Optional.of("该竞技场未启用。");
+        }
+        if (!arena.isPlaying() && arena.phase() != GamePhase.FINAL) {
+            return Optional.of("该竞技场尚未开始游戏，请直接加入。");
+        }
+        final LocationPoint anchor = this.spectatorAnchor(arena);
+        if (anchor == null) {
+            return Optional.of("该竞技场未配置可用的旁观落点。");
+        }
+        arena.spectators().add(playerId);
+        this.spectatorArenas.put(playerId, arena.name());
+        this.shops.closeFor(playerId);
+        this.inventories.clear(player);
+        this.setGameMode(player, "spectator");
+        this.navigate(player, arena, anchor);
+        this.onServer(() -> this.ensureSpectatorMode(playerId, arena, 0));
+        this.scoreboards.update(player, arena, this.configs.main());
+        player.sendMessage(Component.text(
+                "已进入竞技场 " + arena.config().map().displayName()
+                        + " 的旁观模式，使用 /cs leave 退出。",
+                NamedTextColor.AQUA));
+        return Optional.empty();
+    }
+
+    private LocationPoint spectatorAnchor(final ArenaRuntime arena) {
+        if (!arena.config().place().ctSpawns().isEmpty()) {
+            return arena.config().place().ctSpawns().get(0);
+        }
+        if (!arena.config().place().tSpawns().isEmpty()) {
+            return arena.config().place().tSpawns().get(0);
+        }
+        return arena.config().place().lobby();
+    }
+
+    private void ensureSpectatorMode(final UUID playerId, final ArenaRuntime arena,
+            final int attempt) {
+        if (!arena.spectators().contains(playerId)) {
+            return;
+        }
+        final ServerPlayer player = Sponge.server().player(playerId).orElse(null);
+        if (player == null) {
+            return;
+        }
+        final boolean alreadySpectator = player.gameMode().get().equals(GameModes.SPECTATOR.get());
+        if (!alreadySpectator) {
+            this.setGameMode(player, "spectator");
+            if (attempt + 1 < MODE_CHECK_ATTEMPTS) {
+                Sponge.server().scheduler().submit(Task.builder()
+                        .plugin(this.plugin)
+                        .delay(Ticks.of(2))
+                        .execute(() -> this.ensureSpectatorMode(playerId, arena, attempt + 1))
+                        .build());
+            }
+        }
+    }
+
+    private boolean detachSpectator(final UUID playerId) {
+        boolean removed = this.spectatorArenas.remove(playerId) != null;
+        for (final ArenaRuntime candidate : this.arenas.values()) {
+            if (candidate.removeSpectator(playerId)) {
+                removed = true;
+            }
+        }
+        return removed;
+    }
+
     public Optional<String> leave(final ServerPlayer player, final boolean disconnected) {
-        final boolean inArena = this.playerArenas.containsKey(player.uniqueId())
-                || this.arenaContaining(player.uniqueId()).isPresent();
+        final UUID playerId = player.uniqueId();
+        if (this.detachSpectator(playerId)) {
+            this.inventories.clear(player);
+            this.scoreboards.clear(player);
+            this.shops.closeFor(playerId);
+            this.setGameMode(player, this.worldDefaultGameMode());
+            player.offer(Keys.DISPLAY_NAME, Component.text(player.name()));
+            if (!disconnected && player.isOnline()) {
+                this.maps.teleportOut(player).exceptionally(error -> {
+                    this.plugin.logger().warn("Could not send spectator {} out of arena: {}",
+                            player.name(), rootMessage(error));
+                    return null;
+                });
+                player.sendMessage(Component.text("已退出旁观模式。", NamedTextColor.YELLOW));
+            }
+            return Optional.empty();
+        }
+        final boolean inArena = this.playerArenas.containsKey(playerId)
+                || this.arenaContaining(playerId).isPresent();
         if (!inArena) {
-            this.playerArenas.remove(player.uniqueId());
-            this.setupPlayers.remove(player.uniqueId());
+            this.playerArenas.remove(playerId);
+            this.setupPlayers.remove(playerId);
             this.scoreboards.clear(player);
             return Optional.of("你不在竞技场中。");
         }
-        this.detachFromArena(player.uniqueId());
+        this.detachFromArena(playerId);
         this.inventories.clear(player);
         this.scoreboards.clear(player);
         this.shops.closeFor(player.uniqueId());
@@ -382,9 +551,10 @@ public final class GameManager {
     }
 
     private void handleDisconnect(final UUID playerId) {
+        final boolean wasSpectating = this.detachSpectator(playerId);
         final ArenaRuntime arena = this.detachFromArena(playerId);
-        if (arena == null) {
-            // 从未加入对局的玩家断线：不动其背包与位置。
+        if (arena == null && !wasSpectating) {
+            // 从未加入对局或旁观的玩家断线：不动其背包与位置。
             return;
         }
         // 断线时背包清理可能因实体已移除/数据已保存而失效，标记下来在
@@ -823,7 +993,7 @@ public final class GameManager {
         final double effectiveDamage = Double.isNaN(info.finalDamage())
                 ? info.baseDamage() : info.finalDamage();
         if (!Double.isNaN(effectiveDamage) && effectiveDamage > 0.0d) {
-            this.recordDamage(victim, info.attackerId());
+            this.recordDamage(victim, info, effectiveDamage);
         }
         return DamageResult.ALLOW;
     }
@@ -851,6 +1021,29 @@ public final class GameManager {
         state.lastDamager(attackerId);
     }
 
+    private void recordDamage(final ServerPlayer victim, final DamageInfo info,
+            final double effectiveDamage) {
+        final ArenaRuntime arena = this.arenaFor(victim).orElse(null);
+        if (arena == null) {
+            return;
+        }
+        final PlayerMatchState state = arena.player(victim.uniqueId());
+        if (state == null) {
+            return;
+        }
+        state.lastDamager(info.attackerId());
+        state.lastDamageInfo(info);
+        if (arena.phase() == GamePhase.LIVE) {
+            final String attackerName = info.attackerId() == null ? null
+                    : Sponge.server().player(info.attackerId())
+                            .map(ServerPlayer::name).orElse(null);
+            arena.roundStats().recordDamage(
+                    victim.uniqueId(), victim.name(),
+                    info.attackerId(), attackerName,
+                    effectiveDamage, System.currentTimeMillis());
+        }
+    }
+
     public void handleDeath(final DeathInfo info) {
         final ServerPlayer victim = Sponge.server().player(info.victimId()).orElse(null);
         if (victim == null) {
@@ -866,7 +1059,9 @@ public final class GameManager {
         }
         final ServerPlayer killer = this.killerFor(victim, state,
                 info.killerId(), info.hasDamageSource());
-        this.completeDeath(victim, arena, state, killer);
+        final DamageInfo fatalDamage = info.fatalDamage() != null
+                ? info.fatalDamage() : state.lastDamageInfo();
+        this.completeDeath(victim, arena, state, killer, fatalDamage);
     }
 
     public void handleDeath(final ServerPlayer victim, final DamageSource source) {
@@ -879,38 +1074,112 @@ public final class GameManager {
             return;
         }
         final ServerPlayer killer = this.killerFor(victim, state, source);
-        this.completeDeath(victim, arena, state, killer);
+        this.completeDeath(victim, arena, state, killer, state.lastDamageInfo());
     }
 
     private void completeDeath(final ServerPlayer victim, final ArenaRuntime arena,
-            final PlayerMatchState state, final ServerPlayer killer) {
+            final PlayerMatchState state, final ServerPlayer killer,
+            final DamageInfo fatalDamage) {
+        final long nowMs = System.currentTimeMillis();
+        final boolean victimHeldKnifeInCombat = arena.phase() == GamePhase.LIVE
+                && victim.inventory().hotbar().selectedSlotIndex()
+                        == InventoryType.KNIFE.defaultSlot()
+                && arena.roundStats().inRecentCombat(victim.uniqueId(), nowMs);
         this.inventories.removeShopItems(victim);
         state.alive(false);
         state.awaitingRespawn(true);
         state.deathLocation(this.deathPoint(victim, arena));
+        final ChatSettings.DeathMessageMode mode = this.configs.main().chat().deathMessages();
         if (arena.phase() == GamePhase.LIVE && killer != null
                 && !killer.uniqueId().equals(victim.uniqueId())) {
             final PlayerMatchState killerState = arena.player(killer.uniqueId());
             if (killerState != null && killerState.team() != state.team()) {
                 this.addMoney(killer, arena,
                         this.configs.main().economy().killReward());
-                final Component killFeed = Component.text(killer.name(),
-                        killerState.team().color())
-                        .append(Component.text(" 击败了 ", NamedTextColor.GRAY))
-                        .append(Component.text(victim.name(),
-                                state.team().color()));
-                this.broadcastComponent(arena, killFeed);
+                final int combo = killerState.recordKillCombo(nowMs);
+                final double killerHealth = killer.health().get();
+                arena.roundStats().recordKill(
+                        killer.uniqueId(), killer.name(),
+                        victim.uniqueId(), victim.name(),
+                        fatalDamage != null && fatalDamage.isHeadshot(),
+                        killerHealth, victimHeldKnifeInCombat);
+                final DamageInfo enrichedFatal = this.enrichSmokeTags(
+                        arena, killer, victim, fatalDamage, nowMs);
+                final DeathMessageContext ctx = new DeathMessageContext(
+                        killer.name(), killerState.team().color(),
+                        victim.name(), state.team().color(),
+                        enrichedFatal, combo);
+                this.broadcastComponent(arena, this.deathMessages.format(mode, ctx));
             }
         } else {
-            this.broadcastComponent(arena,
-                    Component.text(victim.name(), state.team().color())
-                            .append(Component.text(" 阵亡", NamedTextColor.GRAY)));
+            final DeathMessageContext ctx = new DeathMessageContext(
+                    null, null,
+                    victim.name(), state.team().color(),
+                    fatalDamage, 0);
+            this.broadcastComponent(arena, this.deathMessages.format(mode, ctx));
         }
         // 死亡当刻先用原版命令切旁观。延迟任务只持有 UUID：原版重生会重建
         // 玩家实体，旧实体已被移除，对旧实体做任何操作都会静默失败。
         final UUID victimId = victim.uniqueId();
         this.onServer(() -> this.ensureMode(victimId, arena, true, 0));
         this.evaluateElimination(arena);
+    }
+
+    public void handleExtraGameAction(final ExtraGameActionEvent event) {
+        ArenaRuntime target = null;
+        if (event.actorId() != null) {
+            final String arenaName = this.playerArenas.get(event.actorId());
+            if (arenaName != null) {
+                target = this.arenas.get(arenaName);
+            }
+        }
+        if (target == null && event.worldKey() != null) {
+            for (final ArenaRuntime candidate : this.arenas.values()) {
+                if (event.worldKey().equals(candidate.config().map().dimension())) {
+                    target = candidate;
+                    break;
+                }
+            }
+        }
+        if (target != null && (target.phase() == GamePhase.LIVE
+                || target.phase() == GamePhase.PREPARE)) {
+            target.extraActions().record(event);
+        }
+    }
+
+    private DamageInfo enrichSmokeTags(final ArenaRuntime arena,
+            final ServerPlayer killer, final ServerPlayer victim,
+            final DamageInfo fatalDamage, final long nowMs) {
+        final boolean killerInSmoke = arena.extraActions().isInActiveSmoke(
+                killer.position().x(), killer.position().y(), killer.position().z(), nowMs);
+        final boolean victimInSmoke = arena.extraActions().isInActiveSmoke(
+                victim.position().x(), victim.position().y(), victim.position().z(), nowMs);
+        if (!killerInSmoke && !victimInSmoke) {
+            return fatalDamage;
+        }
+        final DamageInfo.Builder builder = fatalDamage != null
+                ? DamageInfo.builder(fatalDamage.providerId(), fatalDamage.victimId())
+                        .attackerId(fatalDamage.attackerId())
+                        .damageTypeId(fatalDamage.damageTypeId())
+                        .explosion(fatalDamage.explosion())
+                        .baseDamage(fatalDamage.baseDamage())
+                        .finalDamage(fatalDamage.finalDamage())
+                        .hitZone(fatalDamage.hitZone())
+                        .zoneMultiplier(fatalDamage.zoneMultiplier())
+                        .weaponId(fatalDamage.weaponId())
+                : DamageInfo.builder("cubedstrike", victim.uniqueId())
+                        .attackerId(killer.uniqueId());
+        if (fatalDamage != null) {
+            fatalDamage.multipliers().forEach(builder::multiplier);
+            fatalDamage.tags().forEach(builder::tag);
+        }
+        if (killerInSmoke) {
+            builder.tag(DeathMessageContext.TAG_ATTACKER_IN_SMOKE);
+        }
+        if (victimInSmoke) {
+            builder.tag(DeathMessageContext.TAG_VICTIM_IN_SMOKE);
+        }
+        return builder.build();
     }
 
     public CombatActionResult handleCombatAction(final CombatActionContext context) {
@@ -1073,6 +1342,8 @@ public final class GameManager {
         if (state == null || state.team() != GameTeam.CT || !state.alive()) {
             return;
         }
+        arena.roundStats().recordDefuse(player.uniqueId(), player.name(),
+                arena.countdown());
         this.clearC4Block(arena);
         this.addMoney(player, arena,
                 this.configs.main().economy().plantDefuseBonus());
@@ -1539,6 +1810,18 @@ public final class GameManager {
             });
         }
         arena.players().clear();
+        for (final UUID spectatorId : List.copyOf(arena.spectators())) {
+            arena.removeSpectator(spectatorId);
+            this.spectatorArenas.remove(spectatorId);
+            Sponge.server().player(spectatorId).ifPresent(player -> {
+                this.inventories.clear(player);
+                this.scoreboards.clear(player);
+                this.setGameMode(player, this.worldDefaultGameMode());
+                teleports.add(this.maps.teleportOut(player));
+            });
+        }
+        arena.spectators().clear();
+        arena.extraActions().clear();
         arena.phase(GamePhase.LOBBY);
         arena.status(ArenaStatus.RESTORING);
         // 先等所有玩家真正离开竞技场世界，再还原地图，避免先删世界后传送。
@@ -1612,6 +1895,8 @@ public final class GameManager {
         arena.c4(null);
         arena.c4Carrier(null);
         arena.lastResult(null);
+        arena.roundStats().reset();
+        arena.extraActions().clear();
         this.removeCarrierItems(arena);
         this.clearDroppedItems(arena);
         this.clearProjectiles(arena);
@@ -1634,7 +1919,7 @@ public final class GameManager {
                     this.inventories.clear(player);
                 }
                 state.alive(true);
-                state.lastDamager(null);
+                state.resetRoundCombatState();
                 // 新回合统一复活：旧的死亡点/等待重生标记立即失效，
                 // 否则稍后点重生会用到上一回合的坐标。
                 state.awaitingRespawn(false);
@@ -1733,6 +2018,15 @@ public final class GameManager {
         this.clearProjectiles(arena);
         this.broadcastComponent(arena, winner.label()
                 .append(Component.text(" 赢得本回合", NamedTextColor.GREEN)));
+        final ChatSettings.RoundDiagnosticSettings diagnosticSettings =
+                this.configs.main().chat().roundDiagnostic();
+        if (diagnosticSettings.enable() && diagnosticSettings.maxEntries() > 0) {
+            for (final Component line : this.roundDiagnostics.evaluate(
+                    arena.roundStats(), diagnosticSettings.maxEntries())) {
+                this.broadcastComponent(arena, line);
+            }
+        }
+        arena.extraActions().clear();
         final GameTeam matchWinner = this.matchWinner(arena);
         if (matchWinner != null) {
             arena.finalWinner(matchWinner);
@@ -2217,16 +2511,17 @@ public final class GameManager {
 
     private void broadcast(final ArenaRuntime arena, final String message,
             final NamedTextColor color) {
-        for (final PlayerMatchState state : arena.players().values()) {
-            Sponge.server().player(state.playerId()).ifPresent(player ->
-                    player.sendMessage(Component.text(message, color)));
-        }
+        this.broadcastComponent(arena, Component.text(message, color));
     }
 
     private void broadcastComponent(final ArenaRuntime arena,
             final Component component) {
         for (final PlayerMatchState state : arena.players().values()) {
             Sponge.server().player(state.playerId())
+                    .ifPresent(player -> player.sendMessage(component));
+        }
+        for (final UUID spectatorId : arena.spectators()) {
+            Sponge.server().player(spectatorId)
                     .ifPresent(player -> player.sendMessage(component));
         }
     }

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package org.cubedstrike.api;
 
+import org.cubedstrike.api.action.ExtraGameActionEvent;
+import org.cubedstrike.api.action.ExtraGameActionProvider;
+import org.cubedstrike.api.action.ExtraGameActionType;
 import org.cubedstrike.api.combat.CombatActionContext;
 import org.cubedstrike.api.combat.CombatActionGuard;
 import org.cubedstrike.api.combat.CombatActionResult;
@@ -263,6 +266,34 @@ final class PlatformSpecializedRegistryTest {
                         new CombatActionContext("sponge", playerId,
                                 CombatActionType.USE_ITEM, "minecraft:clock", null)));
         assertEquals(List.of(CombatActionType.SHOOT, CombatActionType.USE_ITEM), handled);
+    }
+
+    @Test
+    void dispatchesExtraGameActionsOnlyFromActiveProvider() {
+        final ExtraGameActionProvider noop = () -> "noop";
+        final ExtraGameActionProvider neoforge = () -> "neoforge";
+        final List<ExtraGameActionType> received = new ArrayList<>();
+
+        PlatformSpecializedRegistry.setExtraGameActionHandler(event -> received.add(event.type()));
+        PlatformSpecializedRegistry.registerExtraGameActionProvider(
+                noop, PlatformSpecializedRegistry.IMPL_PRIORITY_BASE);
+        PlatformSpecializedRegistry.registerExtraGameActionProvider(
+                neoforge, PlatformSpecializedRegistry.IMPL_PRIORITY_GAMEPLATFORM);
+
+        final ExtraGameActionEvent smoke = ExtraGameActionEvent.builder(
+                        "neoforge", ExtraGameActionType.SMOKE_DEPLOYED)
+                .worldKey("multiworldplatform:de_dust2")
+                .position(10.0, 64.0, 20.0)
+                .radius(4.5)
+                .durationMs(18_000L)
+                .build();
+
+        PlatformSpecializedRegistry.dispatchExtraGameAction(noop, smoke);
+        PlatformSpecializedRegistry.dispatchExtraGameAction(neoforge, smoke);
+
+        assertEquals(List.of(ExtraGameActionType.SMOKE_DEPLOYED), received);
+        assertTrue(PlatformSpecializedRegistry.unregisterExtraGameActionProvider("neoforge"));
+        assertSame(noop, PlatformSpecializedRegistry.activeExtraGameActionProvider().orElseThrow());
     }
 
     private static final class RecordingProvider implements DamageInfoProvider {

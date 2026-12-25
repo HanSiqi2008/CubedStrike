@@ -482,6 +482,26 @@ Current local test data:
   - `PlatformSpecializedRegistry` 仅转发当前最高优先级（active）Provider 派发的事件，自动抑制低优先级 standby Provider，防止双倍触发。
 - 构建验证：`./gradlew :api:test :api:jar :test :jar :neoforge:jar` 全部通过（`:api` 新增优先级与防重复派发单元测试）；尚未在实机服务端验证 SpongeNeo + NeoForge Bridge 联调及 TaCZ 接入。
 
+### 2026-12-25 续：完整平台扩展点、旁观模式与 `[chat]` 地基
+
+- **优先级常量与扩展点补全**（详见 `docs/PLATFORM_INTEGRATION.md`）：
+  - `PlatformSpecializedRegistry` 统一定义三层优先级：`IMPL_PRIORITY_BASE (2000) < IMPL_PRIORITY_GAMEPLATFORM (1000) < IMPL_PRIORITY_GAMECONTENT (500)`（数值越小优先级越高），内部使用泛型 `ProviderSlot<T>` 管理。
+  - 在 `DamageInfoProvider` 基础上，新增 4 组 Base (Sponge) + GamePlatform (NeoForge) 扩展点：
+    - `ItemCreationProvider`（NeoForge 侧改用原版 `ItemParser` 直解析，不碰副手槽位）；
+    - `ArenaCleanupProvider`（NeoForge 侧清理 `ItemEntity` + 全部 `Projectile` 子类 + `AreaEffectCloud`）；
+    - `CombatActionGuard`（拦截右键/攻击，并为枪械开火/换弹/投掷预留 `shouldCancel`）；
+    - `ExtraGameActionProvider`（FPS 战术事件 API，未装平台 Mod 时使用 `NoOpExtraGameActionProvider`，主插件通过 `RoundActionTracker` 维护回合 actions 并在 `endRound`/`beginRound`/`closeArena` 清理）。
+- **旁观功能**：
+  - 主配置新增 `[spectator]`（`enable`、`gui_enable`）；
+  - 新增 `/cubedstrike spectate <arena_name>`（权限 `cs.spectate`），`/cubedstrike leave` 同步支持退出旁观；
+  - `/cs gui` 在 `spectator.enable && spectator.gui_enable` 时为进行中的竞技场展示可点击旁观的末影之眼；
+  - 旁观者独立存放在 `ArenaRuntime.spectators()` 与 `GameManager.spectatorArenas`，覆盖断线、离线巡检、计分板刷新与终局 `closeArena` 传出。
+- **`[chat]` 死亡消息与回合诊断地基**：
+  - 主配置新增 `[chat]`（`death_messages = "basic" | "enhanced"`）与 `[chat.round_diagnostic]`（`enable`、`max_entries`）；
+  - 新建 `org.cubedstrike.chat`：`WeightedMessageSelector`（`applicable + priority + dramatic` 评分）、`DeathMessageFormatter`（含爆炸/烟雾主干与 `[HEADSHOT]` / 10s `[COMBO N]` 徽章）、`RoundStats` 与 `RoundDiagnosticEngine`（内置 5 条默认结算规则）；
+  - `broadcast` / `broadcastComponent` 已同步覆盖旁观者。
+- 验证：全量 `./gradlew :api:test :api:jar :test :jar :neoforge:jar` 通过（新增 `ChatMessageFoundationTest` 与配置/注册表测试）。
+
 
 
 

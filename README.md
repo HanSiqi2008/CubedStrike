@@ -39,6 +39,7 @@
 
 /cs gui    cs.gui
 /cs join <arena_name>    cs.join
+/cs spectate <arena_name>    cs.spectate
 /cs leave    cs.leave
 /shout    cs.shout
 
@@ -136,6 +137,27 @@ lose-streak-bonuses = [1400, 1900, 2400, 2900, 3400]
 
 # T方超时未下包且存活时，是否剥夺T方阵营中该回合幸存者的本回合战败补偿（保枪惩罚）
 t-timeout-survive-no-money = true
+
+[spectator]
+
+# 是否启用竞技场旁观功能（/cs spectate <arena_name>，/cs leave 退出旁观）
+enable = true
+
+# 是否在 /cs gui 箱子菜单中为已开始的竞技场显示旁观入口
+gui_enable = true
+
+[chat]
+
+# 死亡消息模式：basic（基础）或 enhanced（包含爆炸/烟雾/[HEADSHOT]/[COMBO N] 等详细信息）
+death_messages = "basic"
+
+[chat.round_diagnostic]
+
+# 是否在每回合结束后播报回合诊断/高光结算
+enable = true
+
+# 每回合最多播报的诊断条目数
+max_entries = 2
 
 # 以下内容用于定义所有T方玩家进入新的竞技场开始游戏，或者阵亡玩家重生进入下一回合时（不包括存活的玩家，存活玩家应保留上回合物品）获得的基本武器装备
 [[t-kit]]
@@ -333,6 +355,10 @@ c4-plant-location = [
 ```
 
 </details>
+
+## 平台特化与扩展接入
+
+本项目采用多子项目结构（`:api` + 根 Sponge 插件 + `:neoforge`），支持通过 `PlatformSpecializedRegistry` 按优先级接入 NeoForge 平台实现及 TaCZ/LRTactical 等内容模组。详细接入方式见 [docs/PLATFORM_INTEGRATION.md](docs/PLATFORM_INTEGRATION.md)。
 
 ## 许可协议
 

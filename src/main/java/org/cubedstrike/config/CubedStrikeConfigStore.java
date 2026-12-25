@@ -255,6 +255,8 @@ public final class CubedStrikeConfigStore {
                 new TimeSettings(30, 10, 60, 180, 40, 5, 10),
                 new EconomySettings(800, 16_000, 300, 3_250, 3_500, 300,
                         List.of(1_400, 1_900, 2_400, 2_900, 3_400), true),
+                new SpectatorSettings(true, true),
+                ChatSettings.defaults(),
                 List.of(
                         new KitItem("minecraft:stone_sword", "", 1,
                                 InventoryType.MAIN),
@@ -279,10 +281,13 @@ public final class CubedStrikeConfigStore {
     private MainConfig readMain(final Path file) throws IOException {
         final CommentedConfig root = TomlConfigSupport.read(file);
         TomlConfigSupport.requireOnly(root, file.getFileName().toString(),
-                Set.of("game", "time", "eco", "t-kit", "ct-kit"));
+                Set.of("game", "time", "eco", "spectator", "chat", "t-kit", "ct-kit"));
         final CommentedConfig game = TomlConfigSupport.section(root, "game");
         final CommentedConfig time = TomlConfigSupport.section(root, "time");
         final CommentedConfig eco = TomlConfigSupport.section(root, "eco");
+        final CommentedConfig spectator = TomlConfigSupport.section(root, "spectator");
+        final CommentedConfig chat = TomlConfigSupport.section(root, "chat");
+        final CommentedConfig roundDiagnostic = TomlConfigSupport.section(chat, "round_diagnostic");
         TomlConfigSupport.requireOnly(game, "config.toml [game]", Set.of(
                 "server-address", "shop-item", "shopping-range", "friendly-fire",
                 "c4-explode-range", "c4-damage-falloff-range", "c4-plant-range"));
@@ -293,6 +298,12 @@ public final class CubedStrikeConfigStore {
                 "start-money", "max-money", "kill-reward", "win-reward-default",
                 "win-reward-c4", "plant-defuse-bonus", "lose-streak-bonuses",
                 "t-timeout-survive-no-money"));
+        TomlConfigSupport.requireOnly(spectator, "config.toml [spectator]",
+                Set.of("enable", "gui_enable"));
+        TomlConfigSupport.requireOnly(chat, "config.toml [chat]",
+                Set.of("death_messages", "round_diagnostic"));
+        TomlConfigSupport.requireOnly(roundDiagnostic, "config.toml [chat.round_diagnostic]",
+                Set.of("enable", "max_entries"));
         final GameSettings gameSettings = new GameSettings(
                 TomlConfigSupport.requiredString(game, "server-address"),
                 TomlConfigSupport.requiredString(game, "shop-item"),
@@ -318,8 +329,17 @@ public final class CubedStrikeConfigStore {
                 TomlConfigSupport.requiredInt(eco, "plant-defuse-bonus"),
                 TomlConfigSupport.integerList(eco, "lose-streak-bonuses"),
                 TomlConfigSupport.requiredBoolean(eco, "t-timeout-survive-no-money"));
-        return new MainConfig(gameSettings, timeSettings, economy,
-                readKit(root, "t-kit"), readKit(root, "ct-kit"));
+        final SpectatorSettings spectatorSettings = new SpectatorSettings(
+                TomlConfigSupport.requiredBoolean(spectator, "enable"),
+                TomlConfigSupport.requiredBoolean(spectator, "gui_enable"));
+        final ChatSettings chatSettings = new ChatSettings(
+                ChatSettings.DeathMessageMode.parse(
+                        TomlConfigSupport.requiredString(chat, "death_messages")),
+                new ChatSettings.RoundDiagnosticSettings(
+                        TomlConfigSupport.requiredBoolean(roundDiagnostic, "enable"),
+                        TomlConfigSupport.requiredInt(roundDiagnostic, "max_entries")));
+        return new MainConfig(gameSettings, timeSettings, economy, spectatorSettings,
+                chatSettings, readKit(root, "t-kit"), readKit(root, "ct-kit"));
     }
 
     private List<KitItem> readKit(final CommentedConfig root, final String key) {
@@ -450,6 +470,17 @@ public final class CubedStrikeConfigStore {
         eco.set("lose-streak-bonuses", config.economy().loseStreakBonuses());
         eco.set("t-timeout-survive-no-money",
                 config.economy().tTimeoutSurviveNoMoney());
+
+        final CommentedConfig spectator = TomlConfigSupport.subsection(root, "spectator");
+        spectator.set("enable", config.spectator().enable());
+        spectator.set("gui_enable", config.spectator().guiEnable());
+
+        final CommentedConfig chat = TomlConfigSupport.subsection(root, "chat");
+        chat.set("death_messages", config.chat().deathMessages().configName());
+        final CommentedConfig roundDiagnostic =
+                TomlConfigSupport.subsection(chat, "round_diagnostic");
+        roundDiagnostic.set("enable", config.chat().roundDiagnostic().enable());
+        roundDiagnostic.set("max_entries", config.chat().roundDiagnostic().maxEntries());
 
         writeKit(root, "t-kit", config.tKit());
         writeKit(root, "ct-kit", config.ctKit());

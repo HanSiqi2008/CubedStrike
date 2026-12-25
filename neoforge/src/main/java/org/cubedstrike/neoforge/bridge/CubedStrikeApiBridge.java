@@ -19,6 +19,8 @@ public final class CubedStrikeApiBridge {
             new NeoForgeArenaCleanupProvider();
     private static final NeoForgeCombatActionGuard COMBAT_ACTION_GUARD =
             new NeoForgeCombatActionGuard();
+    private static final NeoForgeExtraGameActionProvider EXTRA_GAME_ACTION_PROVIDER =
+            new NeoForgeExtraGameActionProvider();
     private static final AtomicBoolean LISTENERS_ATTACHED = new AtomicBoolean(false);
 
     private CubedStrikeApiBridge() {
@@ -37,6 +39,9 @@ public final class CubedStrikeApiBridge {
         PlatformSpecializedRegistry.registerCombatActionGuard(
                 COMBAT_ACTION_GUARD,
                 PlatformSpecializedRegistry.IMPL_PRIORITY_GAMEPLATFORM);
+        PlatformSpecializedRegistry.registerExtraGameActionProvider(
+                EXTRA_GAME_ACTION_PROVIDER,
+                PlatformSpecializedRegistry.IMPL_PRIORITY_GAMEPLATFORM);
         if (LISTENERS_ATTACHED.compareAndSet(false, true)) {
             NeoForge.EVENT_BUS.addListener(DAMAGE_PROVIDER::onLivingIncomingDamage);
             NeoForge.EVENT_BUS.addListener(DAMAGE_PROVIDER::onLivingDeath);
@@ -50,6 +55,8 @@ public final class CubedStrikeApiBridge {
         PlatformSpecializedRegistry.unregisterItemCreationProvider(NeoForgeItemCreationProvider.ID);
         PlatformSpecializedRegistry.unregisterArenaCleanupProvider(NeoForgeArenaCleanupProvider.ID);
         PlatformSpecializedRegistry.unregisterCombatActionGuard(NeoForgeCombatActionGuard.ID);
+        PlatformSpecializedRegistry.unregisterExtraGameActionProvider(
+                NeoForgeExtraGameActionProvider.ID);
     }
 
     public static NeoForgeDamageInfoProvider damageProvider() {
@@ -58,5 +65,9 @@ public final class CubedStrikeApiBridge {
 
     public static NeoForgeCombatActionGuard combatActionGuard() {
         return COMBAT_ACTION_GUARD;
+    }
+
+    public static NeoForgeExtraGameActionProvider extraGameActionProvider() {
+        return EXTRA_GAME_ACTION_PROVIDER;
     }
 }
