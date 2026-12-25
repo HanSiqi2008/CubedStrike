@@ -140,7 +140,7 @@ final class ChatMessageFoundationTest {
         assertTrue(all.stream().anyMatch(s -> s.contains("zoo 在只剩下一滴血时杀死了 t1！")));
         assertTrue(all.stream().anyMatch(s -> s.contains("零阵亡完美拿下本回合！")));
         assertTrue(all.stream().anyMatch(s -> s.contains("本回合只打了 18 秒")));
-        assertTrue(all.stream().anyMatch(s -> s.contains("boo 觉得 5v5 太轻松")));
+        assertTrue(all.stream().anyMatch(s -> s.contains("boo 觉得 3v3 太轻松")));
         assertTrue(all.stream().anyMatch(s -> s.contains("foo 一颗闪光弹精准致盲了 2 名队友！")));
         assertTrue(all.stream().anyMatch(s -> s.contains("C4 带走了 2 位舍不得离开现场的玩家！")));
         assertTrue(all.stream().anyMatch(s -> s.contains("t2 在枪战时错误的拿出了一把刀！")));

@@ -101,6 +101,14 @@ public final class RoundStats {
         this.initialTCount = tCount;
     }
 
+    public int initialCtCount() {
+        return this.initialCtCount;
+    }
+
+    public int initialTCount() {
+        return this.initialTCount;
+    }
+
     public void markC4Planted() {
         this.c4Planted = true;
         this.c4DroppedOnGround = false;

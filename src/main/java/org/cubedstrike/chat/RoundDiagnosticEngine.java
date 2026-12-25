@@ -135,8 +135,11 @@ public final class RoundDiagnosticEngine {
                 stats -> stats.teamKill().isPresent(),
                 stats -> {
                     final RoundStats.TeamKill tk = stats.teamKill().orElseThrow();
+                    final String matchup = (stats.initialCtCount() > 0 && stats.initialTCount() > 0)
+                            ? stats.initialCtCount() + "v" + stats.initialTCount()
+                            : "5v5";
                     return prefix().append(Component.text(
-                            tk.killerName() + " 觉得 5v5 太轻松，于是先干掉了队友 "
+                            tk.killerName() + " 觉得 " + matchup + " 太轻松，于是先干掉了队友 "
                                     + tk.victimName() + "！",
                             NamedTextColor.RED));
                 }));
