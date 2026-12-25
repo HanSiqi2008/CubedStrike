@@ -9,7 +9,9 @@ import org.cubedstrike.api.action.ExtraGameActionType;
 import org.cubedstrike.api.damage.DamageInfo;
 import org.cubedstrike.api.damage.HitZone;
 import org.cubedstrike.config.ChatSettings;
+import org.cubedstrike.game.GameTeam;
 import org.cubedstrike.game.RoundActionTracker;
+import org.cubedstrike.game.RoundEndReason;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -46,68 +48,143 @@ final class ChatMessageFoundationTest {
                 PLAIN.serialize(formatter.format(ChatSettings.DeathMessageMode.ENHANCED,
                         ctx, new Random(1L))));
 
-        final DamageInfo explosion = DamageInfo.builder("neoforge", victim)
+        final DamageInfo wallbang = DamageInfo.builder("neoforge", victim)
                 .attackerId(killer)
-                .explosion(true)
+                .hitZone(HitZone.HEAD)
+                .tag(DeathMessageContext.TAG_WALLBANG)
                 .build();
-        final DeathMessageContext boomCtx = new DeathMessageContext(
+        final DeathMessageContext blindAce = new DeathMessageContext(
                 "foo", NamedTextColor.BLUE,
                 "bar", NamedTextColor.RED,
-                explosion, 1);
-        assertEquals("foo 炸死了 bar",
+                wallbang, 3,
+                false, false, false,
+                true, false, false,
+                1.0, 20.0, true);
+        final String blindText = PLAIN.serialize(formatter.format(
+                ChatSettings.DeathMessageMode.ENHANCED, blindAce, new Random(1L)));
+        assertTrue(blindText.contains("全白的 foo 居然蒙死了 bar"));
+        assertTrue(blindText.contains("[HEADSHOT]"));
+        assertTrue(blindText.contains("[WALLBANG]"));
+        assertTrue(blindText.contains("[BLIND]"));
+        assertTrue(blindText.contains("[1 HP]"));
+        assertTrue(blindText.contains("[ACE]"));
+
+        final DeathMessageContext tk = new DeathMessageContext(
+                "foo", NamedTextColor.BLUE,
+                "ally", NamedTextColor.BLUE,
+                null, 0,
+                true, false, false,
+                false, false, false,
+                20.0, 5.0, false);
+        assertEquals("foo 背刺了队友 ally",
                 PLAIN.serialize(formatter.format(ChatSettings.DeathMessageMode.ENHANCED,
-                        boomCtx, new Random(1L))));
+                        tk, new Random(1L))));
+
+        final DamageInfo fall = DamageInfo.builder("sponge", victim)
+                .damageTypeId("minecraft:fall")
+                .build();
+        final DeathMessageContext fallCtx = new DeathMessageContext(
+                null, null, "bar", NamedTextColor.RED, fall, 0);
+        assertEquals("bar 以为自己会飞",
+                PLAIN.serialize(formatter.format(ChatSettings.DeathMessageMode.ENHANCED,
+                        fallCtx, new Random(1L))));
     }
 
     @Test
-    void evaluatesRoundDiagnosticsWithPriorityAndMaxEntries() {
+    void evaluatesAllRoundDiagnosticRules() {
         final RoundStats stats = new RoundStats();
         final UUID foo = UUID.randomUUID();
-        final UUID bar = UUID.randomUUID();
         final UUID zoo = UUID.randomUUID();
         final UUID boo = UUID.randomUUID();
-        final UUID target1 = UUID.randomUUID();
-        final UUID target2 = UUID.randomUUID();
+        final UUID air = UUID.randomUUID();
+        final UUID t1 = UUID.randomUUID();
+        final UUID t2 = UUID.randomUUID();
+        final UUID t3 = UUID.randomUUID();
 
+        stats.markLiveStart(1_000L, 3, 3);
         stats.recordDefuse(foo, "foo", 2);
-        stats.recordDamage(target1, "t1", boo, "boo", 80.0, 1000L);
-        stats.recordDamage(target1, "t1", zoo, "zoo", 20.0, 1100L);
-        stats.recordKill(zoo, "zoo", target1, "t1", true, 1.5, false);
+        stats.recordDeathTiming("t1", 5_000L);
+        stats.recordTeamKill("boo", "ally");
+        stats.recordTeamFlash(foo, "foo", boo, 6_000L);
+        stats.recordTeamFlash(foo, "foo", air, 6_100L);
+        stats.recordC4ExplosionDeath();
+        stats.recordC4ExplosionDeath();
+        stats.recordPotentialClutch(zoo, "zoo", GameTeam.CT, 3);
+        for (int i = 0; i < 22; i++) {
+            stats.recordShotFired(air, "air");
+        }
 
-        stats.recordDamage(target2, "t2", boo, "boo", 75.0, 2000L);
-        stats.recordDamage(target2, "t2", zoo, "zoo", 25.0, 2100L);
-        stats.recordKill(zoo, "zoo", target2, "t2", true, 18.0, true);
+        stats.recordDamage(t1, "t1", boo, "boo", 90.0, 2_000L);
+        stats.recordDamage(t1, "t1", zoo, "zoo", 10.0, 2_100L);
+        stats.recordKill(zoo, "zoo", GameTeam.CT, t1, "t1", true, 1.5, false, false);
+
+        stats.recordDamage(t2, "t2", boo, "boo", 85.0, 3_000L);
+        stats.recordDamage(t2, "t2", zoo, "zoo", 15.0, 3_100L);
+        stats.recordKill(zoo, "zoo", GameTeam.CT, t2, "t2", true, 18.0, true, true);
+
+        stats.recordKill(zoo, "zoo", GameTeam.CT, t3, "t3", true, 18.0, false, false);
+        stats.markRoundEnd(GameTeam.CT, RoundEndReason.TIME_EXPIRED, 19_000L, 3, 1);
 
         final RoundDiagnosticEngine engine = new RoundDiagnosticEngine();
-        final List<Component> lines = engine.evaluate(stats, 2, new Random(42L));
-        assertEquals(2, lines.size());
+        final List<Component> capped = engine.evaluate(stats, 2, new Random(42L));
+        assertEquals(2, capped.size());
 
-        final List<String> all = engine.evaluate(stats, 10, new Random(42L)).stream()
+        final List<String> all = engine.evaluate(stats, 20, new Random(42L)).stream()
                 .map(PLAIN::serialize)
                 .toList();
+        assertTrue(all.stream().anyMatch(s -> s.contains("zoo 一个人把对面全收了（ACE）！")));
         assertTrue(all.stream().anyMatch(s -> s.contains("foo 距离极限拆弹时间只剩下 2 秒！")));
+        assertTrue(all.stream().anyMatch(s -> s.contains("zoo 以一敌3 完成了残局翻盘！")));
         assertTrue(all.stream().anyMatch(s -> s.contains("zoo 这个回合次次爆头！")));
         assertTrue(all.stream().anyMatch(s -> s.contains("zoo 在只剩下一滴血时杀死了 t1！")));
+        assertTrue(all.stream().anyMatch(s -> s.contains("零阵亡完美拿下本回合！")));
+        assertTrue(all.stream().anyMatch(s -> s.contains("本回合只打了 18 秒")));
+        assertTrue(all.stream().anyMatch(s -> s.contains("boo 觉得 5v5 太轻松")));
+        assertTrue(all.stream().anyMatch(s -> s.contains("foo 一颗闪光弹精准致盲了 2 名队友！")));
+        assertTrue(all.stream().anyMatch(s -> s.contains("C4 带走了 2 位舍不得离开现场的玩家！")));
         assertTrue(all.stream().anyMatch(s -> s.contains("t2 在枪战时错误的拿出了一把刀！")));
+        assertTrue(all.stream().anyMatch(s -> s.contains("t2 在最不该换弹的时候按下了 R！")));
+        assertTrue(all.stream().anyMatch(s -> s.contains("T 方带着 C4 逛了一整局街")));
+        assertTrue(all.stream().anyMatch(s -> s.contains("boo 打出了 175 点伤害，但一个头也没拿到！")));
         assertTrue(all.stream().anyMatch(s -> s.contains("boo 的人头都被 zoo 抢走了！")));
+        assertTrue(all.stream().anyMatch(s -> s.contains("air 打空了 22 发子弹，成功威慑了空气！")));
+        assertTrue(all.stream().anyMatch(s -> s.contains("t1 开局 4 秒就领了盒饭")));
     }
 
     @Test
-    void tracksSmokeZoneAndClearsAtRoundEnd() {
+    void tracksSmokeFlashReloadAndClearsAtRoundEnd() {
         final RoundActionTracker tracker = new RoundActionTracker();
+        final UUID player = UUID.randomUUID();
         tracker.record(ExtraGameActionEvent.builder("neoforge", ExtraGameActionType.SMOKE_DEPLOYED)
                 .position(10.0, 64.0, 20.0)
                 .radius(4.0)
                 .durationMs(18_000L)
                 .timestampMs(1_000L)
                 .build());
+        tracker.record(ExtraGameActionEvent.builder("neoforge", ExtraGameActionType.PLAYER_FLASHED)
+                .targetId(player)
+                .durationMs(3_000L)
+                .timestampMs(2_000L)
+                .build());
+        tracker.record(ExtraGameActionEvent.builder("neoforge", ExtraGameActionType.GUN_RELOADED)
+                .actorId(player)
+                .timestampMs(4_000L)
+                .build());
+        tracker.record(ExtraGameActionEvent.builder("neoforge", ExtraGameActionType.GUN_FIRED)
+                .actorId(player)
+                .timestampMs(4_500L)
+                .build());
 
         assertTrue(tracker.isInActiveSmoke(11.0, 64.0, 21.0, 5_000L));
-        assertFalse(tracker.isInActiveSmoke(20.0, 64.0, 20.0, 5_000L));
-        assertFalse(tracker.isInActiveSmoke(11.0, 64.0, 21.0, 25_000L));
+        assertTrue(tracker.isPlayerFlashed(player, 4_000L));
+        assertFalse(tracker.isPlayerFlashed(player, 6_000L));
+        assertTrue(tracker.reloadedRecently(player, 5_500L, 2_000L));
+        assertFalse(tracker.reloadedRecently(player, 7_000L, 2_000L));
+        assertEquals(1, tracker.shotsFired(player));
 
         tracker.clear();
         assertTrue(tracker.actions().isEmpty());
         assertFalse(tracker.isInActiveSmoke(11.0, 64.0, 21.0, 5_000L));
+        assertEquals(0, tracker.shotsFired(player));
     }
 }

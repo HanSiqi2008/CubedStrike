@@ -5,6 +5,7 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.cubedstrike.api.PlatformSpecializedRegistry;
 import org.cubedstrike.api.action.ExtraGameActionEvent;
+import org.cubedstrike.api.action.ExtraGameActionType;
 import org.cubedstrike.api.combat.CombatActionContext;
 import org.cubedstrike.api.combat.CombatActionResult;
 import org.cubedstrike.api.combat.CombatActionType;
@@ -1085,10 +1086,20 @@ public final class GameManager {
                 && victim.inventory().hotbar().selectedSlotIndex()
                         == InventoryType.KNIFE.defaultSlot()
                 && arena.roundStats().inRecentCombat(victim.uniqueId(), nowMs);
+        final boolean victimReloading = arena.extraActions()
+                .reloadedRecently(victim.uniqueId(), nowMs, 2_000L);
+        final boolean victimFlashed = arena.extraActions()
+                .isPlayerFlashed(victim.uniqueId(), nowMs);
         this.inventories.removeShopItems(victim);
         state.alive(false);
         state.awaitingRespawn(true);
         state.deathLocation(this.deathPoint(victim, arena));
+        if (arena.phase() == GamePhase.LIVE) {
+            arena.roundStats().recordDeathTiming(victim.name(), nowMs);
+            if (fatalDamage != null && fatalDamage.explosion() && arena.c4() != null) {
+                arena.roundStats().recordC4ExplosionDeath();
+            }
+        }
         final ChatSettings.DeathMessageMode mode = this.configs.main().chat().deathMessages();
         if (arena.phase() == GamePhase.LIVE && killer != null
                 && !killer.uniqueId().equals(victim.uniqueId())) {
@@ -1098,31 +1109,80 @@ public final class GameManager {
                         this.configs.main().economy().killReward());
                 final int combo = killerState.recordKillCombo(nowMs);
                 final double killerHealth = killer.health().get();
+                final boolean knifeKill = killer.inventory().hotbar().selectedSlotIndex()
+                        == InventoryType.KNIFE.defaultSlot();
+                final boolean attackerFlashed = arena.extraActions()
+                        .isPlayerFlashed(killer.uniqueId(), nowMs);
+                final double distance = killer.world().equals(victim.world())
+                        ? killer.position().distance(victim.position())
+                        : Double.NaN;
                 arena.roundStats().recordKill(
-                        killer.uniqueId(), killer.name(),
+                        killer.uniqueId(), killer.name(), killerState.team(),
                         victim.uniqueId(), victim.name(),
                         fatalDamage != null && fatalDamage.isHeadshot(),
-                        killerHealth, victimHeldKnifeInCombat);
+                        killerHealth, victimHeldKnifeInCombat, victimReloading);
+                final boolean ace = arena.roundStats().isAceKill(
+                        killer.uniqueId(), killerState.team());
                 final DamageInfo enrichedFatal = this.enrichSmokeTags(
                         arena, killer, victim, fatalDamage, nowMs);
                 final DeathMessageContext ctx = new DeathMessageContext(
                         killer.name(), killerState.team().color(),
                         victim.name(), state.team().color(),
-                        enrichedFatal, combo);
+                        enrichedFatal, combo,
+                        false, false, knifeKill,
+                        attackerFlashed, victimFlashed, victimReloading,
+                        killerHealth, distance, ace);
+                this.broadcastComponent(arena, this.deathMessages.format(mode, ctx));
+            } else if (killerState != null && killerState.team() == state.team()) {
+                arena.roundStats().recordTeamKill(killer.name(), victim.name());
+                final DeathMessageContext ctx = new DeathMessageContext(
+                        killer.name(), killerState.team().color(),
+                        victim.name(), state.team().color(),
+                        fatalDamage, 0,
+                        true, false, false,
+                        false, victimFlashed, victimReloading,
+                        Double.NaN, Double.NaN, false);
                 this.broadcastComponent(arena, this.deathMessages.format(mode, ctx));
             }
         } else {
+            final boolean suicide = killer != null
+                    && killer.uniqueId().equals(victim.uniqueId());
             final DeathMessageContext ctx = new DeathMessageContext(
                     null, null,
                     victim.name(), state.team().color(),
-                    fatalDamage, 0);
+                    fatalDamage, 0,
+                    false, suicide, false,
+                    false, victimFlashed, victimReloading,
+                    Double.NaN, Double.NaN, false);
             this.broadcastComponent(arena, this.deathMessages.format(mode, ctx));
+        }
+        if (arena.phase() == GamePhase.LIVE) {
+            this.recordClutchIfApplicable(arena, GameTeam.CT);
+            this.recordClutchIfApplicable(arena, GameTeam.T);
         }
         // 死亡当刻先用原版命令切旁观。延迟任务只持有 UUID：原版重生会重建
         // 玩家实体，旧实体已被移除，对旧实体做任何操作都会静默失败。
         final UUID victimId = victim.uniqueId();
         this.onServer(() -> this.ensureMode(victimId, arena, true, 0));
         this.evaluateElimination(arena);
+    }
+
+    private void recordClutchIfApplicable(final ArenaRuntime arena, final GameTeam team) {
+        if (arena.aliveCount(team) != 1) {
+            return;
+        }
+        final int enemiesAlive = arena.aliveCount(team.opposite());
+        if (enemiesAlive < 2) {
+            return;
+        }
+        for (final PlayerMatchState candidate : arena.teamPlayers(team)) {
+            if (candidate.alive() && candidate.connected()) {
+                Sponge.server().player(candidate.playerId()).ifPresent(survivor ->
+                        arena.roundStats().recordPotentialClutch(
+                                survivor.uniqueId(), survivor.name(), team, enemiesAlive));
+                return;
+            }
+        }
     }
 
     public void handleExtraGameAction(final ExtraGameActionEvent event) {
@@ -1144,6 +1204,25 @@ public final class GameManager {
         if (target != null && (target.phase() == GamePhase.LIVE
                 || target.phase() == GamePhase.PREPARE)) {
             target.extraActions().record(event);
+            if (target.phase() == GamePhase.LIVE) {
+                if (event.type() == ExtraGameActionType.GUN_FIRED && event.actorId() != null) {
+                    final String actorName = Sponge.server().player(event.actorId())
+                            .map(ServerPlayer::name).orElse(null);
+                    target.roundStats().recordShotFired(event.actorId(), actorName);
+                } else if (event.type() == ExtraGameActionType.PLAYER_FLASHED
+                        && event.actorId() != null && event.targetId() != null) {
+                    final PlayerMatchState actorState = target.player(event.actorId());
+                    final PlayerMatchState targetState = target.player(event.targetId());
+                    if (actorState != null && targetState != null
+                            && actorState.team() == targetState.team()) {
+                        final String actorName = Sponge.server().player(event.actorId())
+                                .map(ServerPlayer::name).orElse(null);
+                        target.roundStats().recordTeamFlash(
+                                event.actorId(), actorName,
+                                event.targetId(), event.timestampMs());
+                    }
+                }
+            }
         }
     }
 
@@ -1739,6 +1818,10 @@ public final class GameManager {
         if (arena.countdown() <= 0) {
             arena.phase(GamePhase.LIVE);
             arena.countdown(this.configs.main().time().roundTime());
+            arena.roundStats().markLiveStart(
+                    System.currentTimeMillis(),
+                    arena.aliveCount(GameTeam.CT),
+                    arena.aliveCount(GameTeam.T));
             this.broadcast(arena, "回合开始！", NamedTextColor.GREEN);
         }
     }
@@ -2018,6 +2101,9 @@ public final class GameManager {
         this.clearProjectiles(arena);
         this.broadcastComponent(arena, winner.label()
                 .append(Component.text(" 赢得本回合", NamedTextColor.GREEN)));
+        arena.roundStats().markRoundEnd(
+                winner, reason, System.currentTimeMillis(),
+                arena.aliveCount(winner), arena.aliveCount(GameTeam.T));
         final ChatSettings.RoundDiagnosticSettings diagnosticSettings =
                 this.configs.main().chat().roundDiagnostic();
         if (diagnosticSettings.enable() && diagnosticSettings.maxEntries() > 0) {
@@ -2137,6 +2223,7 @@ public final class GameManager {
         this.inventories.removeC4(player);
         world.setBlock(position, BlockTypes.OBSIDIAN.get().defaultState());
         arena.c4(new C4State(world.key(), position, player.uniqueId()));
+        arena.roundStats().markC4Planted();
         arena.countdown(this.configs.main().time().c4Time());
         this.addMoney(player, arena,
                 this.configs.main().economy().plantDefuseBonus());

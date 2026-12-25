@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
+import java.util.UUID;
 
 /**
  * Host-owned per-round store of {@link ExtraGameActionEvent} instances for an arena.
@@ -47,6 +48,51 @@ public final class RoundActionTracker {
             }
         }
         return inside;
+    }
+
+    public boolean isPlayerFlashed(final UUID playerId, final long nowMs) {
+        if (playerId == null || this.actions.isEmpty()) {
+            return false;
+        }
+        for (int i = this.actions.size() - 1; i >= 0; i--) {
+            final ExtraGameActionEvent event = this.actions.get(i);
+            if (event.type() == ExtraGameActionType.PLAYER_FLASHED
+                    && playerId.equals(event.targetId())
+                    && event.isActiveAt(nowMs)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public boolean reloadedRecently(final UUID playerId, final long nowMs,
+            final long windowMs) {
+        if (playerId == null || this.actions.isEmpty()) {
+            return false;
+        }
+        for (int i = this.actions.size() - 1; i >= 0; i--) {
+            final ExtraGameActionEvent event = this.actions.get(i);
+            if (event.type() == ExtraGameActionType.GUN_RELOADED
+                    && playerId.equals(event.actorId())
+                    && (nowMs - event.timestampMs()) <= windowMs) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public int shotsFired(final UUID playerId) {
+        if (playerId == null || this.actions.isEmpty()) {
+            return 0;
+        }
+        int count = 0;
+        for (final ExtraGameActionEvent event : this.actions) {
+            if (event.type() == ExtraGameActionType.GUN_FIRED
+                    && playerId.equals(event.actorId())) {
+                count++;
+            }
+        }
+        return count;
     }
 
     public void clear() {

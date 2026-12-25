@@ -20,6 +20,11 @@ public final class RoundDiagnosticEngine {
     private static final int CLUTCH_DEFUSE_MAX_SECONDS = 3;
     private static final int ALL_HEADSHOT_MIN_KILLS = 2;
     private static final int STOLEN_KILL_MIN_COUNT = 2;
+    private static final int FAST_ROUND_MAX_SECONDS = 25;
+    private static final int EARLY_DEATH_MAX_SECONDS = 8;
+    private static final double ZERO_KILL_MIN_DAMAGE = 150.0d;
+    private static final int ZERO_DAMAGE_MIN_SHOTS = 20;
+    private static final int C4_MULTI_KILL_MIN = 2;
 
     private final List<WeightedMessageSelector.Entry<RoundStats>> rules = new ArrayList<>();
 
@@ -44,6 +49,14 @@ public final class RoundDiagnosticEngine {
     }
 
     private void registerDefaults() {
+        // --- Highlights ---
+        this.registerRule(rule(
+                "ace", 98, 10,
+                stats -> stats.acePlayer().isPresent(),
+                stats -> prefix().append(Component.text(
+                        stats.acePlayer().orElseThrow() + " 一个人把对面全收了（ACE）！",
+                        NamedTextColor.LIGHT_PURPLE))));
+
         this.registerRule(rule(
                 "clutch_defuse", 95, 15,
                 stats -> stats.clutchDefuse(CLUTCH_DEFUSE_MAX_SECONDS).isPresent(),
@@ -54,6 +67,17 @@ public final class RoundDiagnosticEngine {
                             defuse.defuserName() + " 距离极限拆弹时间只剩下 "
                                     + defuse.remainingSeconds() + " 秒！",
                             NamedTextColor.AQUA));
+                }));
+
+        this.registerRule(rule(
+                "clutch_1vn", 95, 15,
+                stats -> stats.winningClutch().isPresent(),
+                stats -> {
+                    final RoundStats.ClutchCandidate clutch = stats.winningClutch().orElseThrow();
+                    return prefix().append(Component.text(
+                            clutch.playerName() + " 以一敌" + clutch.enemiesAlive()
+                                    + " 完成了残局翻盘！",
+                            NamedTextColor.GOLD));
                 }));
 
         this.registerRule(rule(
@@ -76,12 +100,85 @@ public final class RoundDiagnosticEngine {
                 }));
 
         this.registerRule(rule(
+                "flawless_round", 72, 15,
+                stats -> stats.flawlessWinner().isPresent(),
+                stats -> prefix()
+                        .append(stats.flawlessWinner().orElseThrow().label())
+                        .append(Component.text(" 零阵亡完美拿下本回合！", NamedTextColor.GREEN))));
+
+        this.registerRule(rule(
+                "fast_round", 70, 20,
+                stats -> stats.fastRoundSeconds(FAST_ROUND_MAX_SECONDS).isPresent(),
+                stats -> prefix().append(Component.text(
+                        "本回合只打了 " + stats.fastRoundSeconds(FAST_ROUND_MAX_SECONDS).orElseThrow()
+                                + " 秒，对面甚至没来得及架好枪！",
+                        NamedTextColor.AQUA))));
+
+        // --- Comedy / Dramatic moments ---
+        this.registerRule(rule(
+                "team_kill", 88, 20,
+                stats -> stats.teamKill().isPresent(),
+                stats -> {
+                    final RoundStats.TeamKill tk = stats.teamKill().orElseThrow();
+                    return prefix().append(Component.text(
+                            tk.killerName() + " 觉得 5v5 太轻松，于是先干掉了队友 "
+                                    + tk.victimName() + "！",
+                            NamedTextColor.RED));
+                }));
+
+        this.registerRule(rule(
+                "team_flash", 85, 25,
+                stats -> stats.worstTeamFlash().isPresent(),
+                stats -> {
+                    final RoundStats.TeamFlashSummary flash = stats.worstTeamFlash().orElseThrow();
+                    return prefix().append(Component.text(
+                            flash.playerName() + " 一颗闪光弹精准致盲了 "
+                                    + flash.count() + " 名队友！",
+                            NamedTextColor.WHITE));
+                }));
+
+        this.registerRule(rule(
+                "c4_multi_kill", 80, 20,
+                stats -> stats.c4MultiKill(C4_MULTI_KILL_MIN).isPresent(),
+                stats -> prefix().append(Component.text(
+                        "C4 带走了 " + stats.c4MultiKill(C4_MULTI_KILL_MIN).orElseThrow()
+                                + " 位舍不得离开现场的玩家！",
+                        NamedTextColor.RED))));
+
+        this.registerRule(rule(
                 "knife_in_gunfight", 75, 25,
                 stats -> stats.knifeInGunfightVictim().isPresent(),
                 stats -> prefix().append(Component.text(
                         stats.knifeInGunfightVictim().orElseThrow()
                                 + " 在枪战时错误的拿出了一把刀！",
                         NamedTextColor.LIGHT_PURPLE))));
+
+        this.registerRule(rule(
+                "reload_caught", 75, 25,
+                stats -> stats.reloadCaughtVictim().isPresent(),
+                stats -> prefix().append(Component.text(
+                        stats.reloadCaughtVictim().orElseThrow()
+                                + " 在最不该换弹的时候按下了 R！",
+                        NamedTextColor.YELLOW))));
+
+        this.registerRule(rule(
+                "forgot_c4_plant", 75, 20,
+                RoundStats::forgotToPlantC4,
+                stats -> prefix().append(Component.text(
+                        "T 方带着 C4 逛了一整局街，直到时间耗尽！",
+                        NamedTextColor.RED))));
+
+        this.registerRule(rule(
+                "zero_kill_damage_leader", 72, 25,
+                stats -> stats.zeroKillDamageLeader(ZERO_KILL_MIN_DAMAGE).isPresent(),
+                stats -> {
+                    final RoundStats.ZeroKillDamageLeader leader =
+                            stats.zeroKillDamageLeader(ZERO_KILL_MIN_DAMAGE).orElseThrow();
+                    return prefix().append(Component.text(
+                            leader.playerName() + " 打出了 " + leader.damage()
+                                    + " 点伤害，但一个头也没拿到！",
+                            NamedTextColor.GRAY));
+                }));
 
         this.registerRule(rule(
                 "kill_stolen", 70, 25,
@@ -92,6 +189,30 @@ public final class RoundDiagnosticEngine {
                     return prefix().append(Component.text(
                             stolen.ownerName() + " 的人头都被 "
                                     + stolen.thiefName() + " 抢走了！",
+                            NamedTextColor.GRAY));
+                }));
+
+        this.registerRule(rule(
+                "zero_damage_shooter", 68, 30,
+                stats -> stats.zeroDamageShooter(ZERO_DAMAGE_MIN_SHOTS).isPresent(),
+                stats -> {
+                    final RoundStats.ZeroDamageShooter shooter =
+                            stats.zeroDamageShooter(ZERO_DAMAGE_MIN_SHOTS).orElseThrow();
+                    return prefix().append(Component.text(
+                            shooter.playerName() + " 打空了 " + shooter.shots()
+                                    + " 发子弹，成功威慑了空气！",
+                            NamedTextColor.GRAY));
+                }));
+
+        this.registerRule(rule(
+                "early_first_death", 65, 30,
+                stats -> stats.earlyFirstDeath(EARLY_DEATH_MAX_SECONDS).isPresent(),
+                stats -> {
+                    final RoundStats.EarlyDeath early =
+                            stats.earlyFirstDeath(EARLY_DEATH_MAX_SECONDS).orElseThrow();
+                    return prefix().append(Component.text(
+                            early.victimName() + " 开局 " + early.elapsedSeconds()
+                                    + " 秒就领了盒饭，成为本回合首位观众！",
                             NamedTextColor.GRAY));
                 }));
     }
