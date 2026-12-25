@@ -2030,33 +2030,9 @@ public final class GameManager {
         }
         state.preferredTeam(next);
         this.inventories.giveTeamSelector(player, next);
-
-        int ctCount = 0;
-        int tCount = 0;
-        int randomCount = 0;
-        for (final PlayerMatchState member : arena.players().values()) {
-            if (member.preferredTeam() == GameTeam.CT) {
-                ctCount++;
-            } else if (member.preferredTeam() == GameTeam.T) {
-                tCount++;
-            } else {
-                randomCount++;
-            }
-        }
-        final String summary = "（当前意向：CT " + ctCount + " / T " + tCount
-                + " / 随机 " + randomCount + "）";
-        if (next == GameTeam.CT) {
-            player.sendMessage(Component.text(
-                    "已选择意向阵营：CT（反恐精英）" + summary,
-                    GameTeam.CT.color()));
-        } else if (next == GameTeam.T) {
-            player.sendMessage(Component.text(
-                    "已选择意向阵营：T（恐怖分子）" + summary,
-                    GameTeam.T.color()));
-        } else {
-            player.sendMessage(Component.text(
-                    "已切换为随机阵营" + summary,
-                    NamedTextColor.WHITE));
+        for (final UUID memberId : arena.players().keySet()) {
+            Sponge.server().player(memberId).ifPresent(member ->
+                    this.scoreboards.update(member, arena, this.configs.main()));
         }
     }
 

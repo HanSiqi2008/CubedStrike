@@ -189,11 +189,27 @@ public final class MatchScoreboard {
         final String server = "&e${cs-sponge:server-address}";
         return switch (arena.phase()) {
             case LOBBY -> {
+                int ctPreferred = 0;
+                int tPreferred = 0;
+                int randomPreferred = 0;
+                for (final PlayerMatchState member : arena.players().values()) {
+                    if (member.preferredTeam() == org.cubedstrike.game.GameTeam.CT) {
+                        ctPreferred++;
+                    } else if (member.preferredTeam() == org.cubedstrike.game.GameTeam.T) {
+                        tPreferred++;
+                    } else {
+                        randomPreferred++;
+                    }
+                }
+                final String teamLine = "&7阵营: &9⭐ " + ctPreferred
+                        + " &7/ &4💣 " + tPreferred
+                        + " &7/ &f随机 " + randomPreferred;
                 final boolean ready = arena.players().size() >= config.rule().minPlayer();
                 yield ready
                         ? List.of(
                                 "&7地图: &2${cs-sponge:display-name}",
                                 "&7玩家: &e${cs-sponge:arena-player}&f/&2${cs-sponge:max-player}",
+                                teamLine,
                                 "",
                                 "&e游戏在&2${cs-sponge:cd_lobby-waiting-time}&e秒后开始",
                                 "",
@@ -201,6 +217,7 @@ public final class MatchScoreboard {
                         : List.of(
                                 "&7地图: &2${cs-sponge:display-name}",
                                 "&7玩家: &e${cs-sponge:arena-player}&f/&2${cs-sponge:max-player}",
+                                teamLine,
                                 "",
                                 "&e需要至少&c${cs-sponge:min-player}&e名玩家",
                                 "",

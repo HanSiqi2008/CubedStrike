@@ -107,13 +107,13 @@ public final class InventoryService {
         final String displayName;
         if (preferredTeam == GameTeam.CT) {
             itemId = "minecraft:blue_wool";
-            displayName = "选择阵营：CT（反恐精英）";
+            displayName = "阵营：CT";
         } else if (preferredTeam == GameTeam.T) {
             itemId = "minecraft:red_wool";
-            displayName = "选择阵营：T（恐怖分子）";
+            displayName = "阵营：T";
         } else {
             itemId = "minecraft:white_wool";
-            displayName = "选择阵营：随机";
+            displayName = "阵营：随机";
         }
         final Optional<ItemStack> created = this.items.create(
                 player, itemId, "", 1, ItemMarker.TEAM_SELECTOR);
@@ -121,8 +121,7 @@ public final class InventoryService {
             return false;
         }
         final ItemStack stack = created.get();
-        this.items.setDisplayMetadata(stack, displayName,
-                "右键切换阵营（随机 / CT / T）");
+        this.items.setDisplayMetadata(stack, displayName, "右键切换");
         final boolean placed = this.items.setSlot(
                 player, InventoryType.SHOP.defaultSlot(), stack);
         if (placed) {
