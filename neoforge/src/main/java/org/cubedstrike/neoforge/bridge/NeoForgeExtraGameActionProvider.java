@@ -32,16 +32,18 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class NeoForgeExtraGameActionProvider implements ExtraGameActionProvider {
     public static final String ID = "neoforge";
 
-    private static final String LRTACTICAL_BLIND_EFFECT = "lrtactical:blind";
+    private static final String LRTACTICAL_BLIND_EFFECT = "lrtactical:blinded";
     private static final String LRTACTICAL_SMOKE_ENTITY = "lrtactical:smoke_grenade";
     private static final String LRTACTICAL_STUN_ENTITY = "lrtactical:stun_grenade";
-    private static final String LRTACTICAL_GRENADE_ENTITY = "lrtactical:grenade";
-    private static final String LRTACTICAL_CLOUD_GRENADE_ENTITY = "lrtactical:effect_cloud_grenade";
+    private static final String LRTACTICAL_EXPLODE_GRENADE_ENTITY = "lrtactical:explode_grenade";
+    private static final String LRTACTICAL_STICKY_GRENADE_ENTITY = "lrtactical:sticky_grenade_entity";
+    private static final String LRTACTICAL_EFFECT_GRENADE_ENTITY = "lrtactical:effect_grenade";
     private static final int SMOKE_DEPLOY_TICK_THRESHOLD = 40;
     private static final double SMOKE_DEFAULT_RADIUS = 5.5d;
     private static final long SMOKE_DEFAULT_DURATION_MS = 20_000L;
 
     private final Map<UUID, TrackedSmoke> trackedSmokes = new ConcurrentHashMap<>();
+    private final Map<UUID, Entity> trackedStuns = new ConcurrentHashMap<>();
 
     @Override
     public String id() {
@@ -54,6 +56,7 @@ public final class NeoForgeExtraGameActionProvider implements ExtraGameActionPro
 
     public void clearTracked() {
         this.trackedSmokes.clear();
+        this.trackedStuns.clear();
     }
 
     public void onMobEffectAdded(final MobEffectEvent.Added event) {
@@ -73,7 +76,12 @@ public final class NeoForgeExtraGameActionProvider implements ExtraGameActionPro
         if (!LRTACTICAL_BLIND_EFFECT.equals(effectId)) {
             return;
         }
-        final UUID actorId = resolveOwnerUuid(event.getEffectSource());
+        UUID actorId = resolveOwnerUuid(event.getEffectSource());
+        if (actorId == null) {
+            // StunGrenadeEntity invokes single-arg addEffect(MobEffectInstance) without a source,
+            // so fall back to the nearest active stun_grenade in the same dimension.
+            actorId = this.resolveNearestStunOwner(victim);
+        }
         final long durationMs = Math.max(0L, instance.getDuration() * 50L);
         final String worldKey = victim.serverLevel().dimension().location().toString();
         this.emit(ExtraGameActionEvent.builder(ID, ExtraGameActionType.PLAYER_FLASHED)
@@ -82,7 +90,7 @@ public final class NeoForgeExtraGameActionProvider implements ExtraGameActionPro
                 .targetId(victim.getUUID())
                 .position(victim.getX(), victim.getY(), victim.getZ())
                 .durationMs(durationMs)
-                .itemOrWeaponId("lrtactical:flashbang")
+                .itemOrWeaponId(LRTACTICAL_STUN_ENTITY)
                 .build());
     }
 
@@ -92,12 +100,21 @@ public final class NeoForgeExtraGameActionProvider implements ExtraGameActionPro
         }
         final Entity entity = event.getEntity();
         final ResourceLocation typeId = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType());
-        if (typeId != null && LRTACTICAL_SMOKE_ENTITY.equals(typeId.toString())) {
+        if (typeId == null) {
+            return;
+        }
+        final String key = typeId.toString();
+        if (LRTACTICAL_SMOKE_ENTITY.equals(key)) {
             this.trackedSmokes.put(entity.getUUID(), new TrackedSmoke(entity));
+        } else if (LRTACTICAL_STUN_ENTITY.equals(key)) {
+            this.trackedStuns.put(entity.getUUID(), entity);
         }
     }
 
     public void onServerTick(final ServerTickEvent.Post event) {
+        if (!this.trackedStuns.isEmpty()) {
+            this.trackedStuns.values().removeIf(entity -> entity.isRemoved() || !entity.isAlive());
+        }
         if (this.trackedSmokes.isEmpty()) {
             return;
         }
@@ -132,6 +149,7 @@ public final class NeoForgeExtraGameActionProvider implements ExtraGameActionPro
             return;
         }
         final Entity entity = event.getEntity();
+        this.trackedStuns.remove(entity.getUUID());
         final TrackedSmoke smoke = this.trackedSmokes.remove(entity.getUUID());
         if (smoke != null && smoke.deployed) {
             this.emit(ExtraGameActionEvent.builder(ID, ExtraGameActionType.SMOKE_CLEARED)
@@ -159,14 +177,15 @@ public final class NeoForgeExtraGameActionProvider implements ExtraGameActionPro
                     .position(entity.getX(), entity.getY(), entity.getZ())
                     .itemOrWeaponId(key)
                     .build());
-        } else if (LRTACTICAL_GRENADE_ENTITY.equals(key)) {
+        } else if (LRTACTICAL_EXPLODE_GRENADE_ENTITY.equals(key)
+                || LRTACTICAL_STICKY_GRENADE_ENTITY.equals(key)) {
             this.emit(ExtraGameActionEvent.builder(ID, ExtraGameActionType.HE_GRENADE_DETONATED)
                     .worldKey(worldKey)
                     .actorId(resolveOwnerUuid(entity))
                     .position(entity.getX(), entity.getY(), entity.getZ())
                     .itemOrWeaponId(key)
                     .build());
-        } else if (LRTACTICAL_CLOUD_GRENADE_ENTITY.equals(key)) {
+        } else if (LRTACTICAL_EFFECT_GRENADE_ENTITY.equals(key)) {
             this.emit(ExtraGameActionEvent.builder(ID, ExtraGameActionType.INCENDIARY_DEPLOYED)
                     .worldKey(worldKey)
                     .actorId(resolveOwnerUuid(entity))
@@ -174,6 +193,22 @@ public final class NeoForgeExtraGameActionProvider implements ExtraGameActionPro
                     .itemOrWeaponId(key)
                     .build());
         }
+    }
+
+    private UUID resolveNearestStunOwner(final ServerPlayer victim) {
+        Entity nearest = null;
+        double nearestDistSq = Double.MAX_VALUE;
+        for (final Entity stun : this.trackedStuns.values()) {
+            if (stun.level() != victim.level()) {
+                continue;
+            }
+            final double distSq = stun.distanceToSqr(victim);
+            if (distSq < nearestDistSq) {
+                nearestDistSq = distSq;
+                nearest = stun;
+            }
+        }
+        return resolveOwnerUuid(nearest);
     }
 
     private static UUID resolveOwnerUuid(final Entity source) {

@@ -232,7 +232,15 @@ public final class GameEventListener {
     @Listener
     public void onChat(final PlayerChatEvent.Submit event) {
         final ServerPlayer player = event.player().orElse(null);
-        if (player == null || this.games.arenaFor(player).isEmpty()) {
+        if (player == null) {
+            return;
+        }
+        if (this.games.isSpectating(player.uniqueId())) {
+            event.setSender(Component.text("[旁观] " + player.name(), NamedTextColor.GRAY));
+            event.setFilter(recipient -> this.games.spectatorChatVisible(player, recipient));
+            return;
+        }
+        if (this.games.arenaFor(player).isEmpty()) {
             return;
         }
         if (!this.games.chatAllowed(player)) {

@@ -1482,7 +1482,24 @@ public final class GameManager {
                 && senderState.team() == receiverState.team();
     }
 
+    public boolean spectatorChatVisible(final ServerPlayer sender,
+            final ServerPlayer receiver) {
+        final ArenaRuntime arena = this.spectatingArenaFor(sender.uniqueId()).orElse(null);
+        if (arena == null) {
+            return false;
+        }
+        final UUID receiverId = receiver.uniqueId();
+        if (arena.spectators().contains(receiverId)) {
+            return true;
+        }
+        final PlayerMatchState receiverState = arena.player(receiverId);
+        return receiverState != null && !receiverState.alive();
+    }
+
     public Optional<String> shout(final ServerPlayer player, final String message) {
+        if (this.isSpectating(player.uniqueId())) {
+            return Optional.of("旁观模式下不能使用 /shout。");
+        }
         final ArenaRuntime arena = this.arenaFor(player).orElse(null);
         if (arena == null) {
             return Optional.of("你不在竞技场中。");
@@ -1491,9 +1508,10 @@ public final class GameManager {
             return Optional.of("阵亡后不能发言，下一回合重生后恢复。");
         }
         final PlayerMatchState state = arena.player(player.uniqueId());
-        final Component text = (state == null
-                ? Component.text(player.name())
-                : Component.text(player.name(), state.team().color()))
+        final Component senderName = (state == null || state.team() == null)
+                ? Component.text(player.name(), NamedTextColor.WHITE)
+                : Component.text(player.name(), state.team().color());
+        final Component text = senderName
                 .append(Component.text(" [全体] " + message, NamedTextColor.WHITE));
         this.broadcastComponent(arena, text);
         return Optional.empty();

@@ -133,7 +133,7 @@ public final class MatchScoreboard {
         }
     }
 
-    /** Tab 列表按观看者隐藏敌方条目（不 removeEntry，避免丢皮肤）。 */
+    /** Tab 列表按观看者隐藏敌方与旁观者条目（不 removeEntry，避免丢皮肤）。 */
     private void syncTabList(final ServerPlayer viewer, final ArenaRuntime arena) {
         final PlayerMatchState viewerState = arena.player(viewer.uniqueId());
         if (viewerState == null) {
@@ -142,6 +142,12 @@ public final class MatchScoreboard {
         final TabList tab = viewer.tabList();
         for (final TabListEntry entry : tab.entries()) {
             final UUID entryId = entry.profile().uniqueId();
+            if (arena.spectators().contains(entryId)) {
+                if (entry.listed()) {
+                    entry.setListed(false);
+                }
+                continue;
+            }
             final PlayerMatchState target = arena.player(entryId);
             final boolean listed = target == null
                     || target.team() == viewerState.team();
