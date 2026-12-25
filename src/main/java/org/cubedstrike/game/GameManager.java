@@ -4,6 +4,9 @@ package org.cubedstrike.game;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.cubedstrike.api.PlatformSpecializedRegistry;
+import org.cubedstrike.api.combat.CombatActionContext;
+import org.cubedstrike.api.combat.CombatActionResult;
+import org.cubedstrike.api.combat.CombatActionType;
 import org.cubedstrike.api.damage.DamageInfo;
 import org.cubedstrike.api.damage.DamageResult;
 import org.cubedstrike.api.damage.DeathInfo;
@@ -908,6 +911,30 @@ public final class GameManager {
         final UUID victimId = victim.uniqueId();
         this.onServer(() -> this.ensureMode(victimId, arena, true, 0));
         this.evaluateElimination(arena);
+    }
+
+    public CombatActionResult handleCombatAction(final CombatActionContext context) {
+        final ServerPlayer player = Sponge.server().player(context.playerId()).orElse(null);
+        if (player == null) {
+            return CombatActionResult.ALLOW;
+        }
+        final ArenaRuntime arena = this.arenaFor(player).orElse(null);
+        if (arena == null) {
+            return CombatActionResult.ALLOW;
+        }
+        if (context.actionType() == CombatActionType.USE_ITEM
+                && context.nativeItemStack() instanceof ItemStack stack) {
+            return this.interactItem(player, stack)
+                    ? CombatActionResult.CANCEL
+                    : CombatActionResult.ALLOW;
+        }
+        final PlayerMatchState state = arena.player(player.uniqueId());
+        if (state == null || !state.alive()) {
+            return CombatActionResult.CANCEL;
+        }
+        return arena.phase() == GamePhase.LIVE || arena.phase() == GamePhase.CHECK
+                ? CombatActionResult.ALLOW
+                : CombatActionResult.CANCEL;
     }
 
     public boolean interactItem(final ServerPlayer player, final ItemStack stack) {

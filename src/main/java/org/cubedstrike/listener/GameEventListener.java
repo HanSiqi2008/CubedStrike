@@ -20,7 +20,6 @@ import org.spongepowered.api.event.entity.MoveEntityEvent;
 import org.spongepowered.api.event.entity.living.player.RespawnPlayerEvent;
 import org.spongepowered.api.event.item.inventory.ChangeInventoryEvent;
 import org.spongepowered.api.event.item.inventory.DropItemEvent;
-import org.spongepowered.api.event.item.inventory.InteractItemEvent;
 import org.spongepowered.api.event.item.inventory.UseItemStackEvent;
 import org.spongepowered.api.event.item.inventory.container.ClickContainerEvent;
 import org.spongepowered.api.event.message.PlayerChatEvent;
@@ -50,16 +49,6 @@ public final class GameEventListener {
     public void onMove(final MoveEntityEvent event) {
         if (event.entity() instanceof ServerPlayer player
                 && this.games.handleMove(player)) {
-            event.setCancelled(true);
-        }
-    }
-
-    @Listener
-    public void onUseItem(final InteractItemEvent.Secondary event) {
-        final ServerPlayer player = event.cause().first(ServerPlayer.class)
-                .orElse(null);
-        if (player != null && this.games.interactItem(player,
-                event.itemStack().asMutable())) {
             event.setCancelled(true);
         }
     }

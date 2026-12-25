@@ -16,6 +16,7 @@ import org.cubedstrike.item.ItemFactory;
 import org.cubedstrike.listener.GameEventListener;
 import org.cubedstrike.map.ArenaMapService;
 import org.cubedstrike.platform.SpongeArenaCleanupProvider;
+import org.cubedstrike.platform.SpongeCombatActionGuard;
 import org.cubedstrike.platform.SpongeDamageInfoProvider;
 import org.cubedstrike.platform.SpongeItemCreationProvider;
 import org.spongepowered.api.Server;
@@ -50,6 +51,7 @@ public final class CubedStrikePlugin {
     private final SpongeDamageInfoProvider spongeDamageProvider;
     private final SpongeItemCreationProvider spongeItemProvider;
     private final SpongeArenaCleanupProvider spongeCleanupProvider;
+    private final SpongeCombatActionGuard spongeCombatGuard;
     private final CsCommand csCommand;
     private final ShoutCommand shoutCommand;
 
@@ -81,6 +83,7 @@ public final class CubedStrikePlugin {
         this.spongeDamageProvider = new SpongeDamageInfoProvider();
         this.spongeItemProvider = new SpongeItemCreationProvider(plugin);
         this.spongeCleanupProvider = new SpongeArenaCleanupProvider();
+        this.spongeCombatGuard = new SpongeCombatActionGuard();
         PlatformSpecializedRegistry.setDamageHandler(new DamageEventHandler() {
             @Override
             public DamageResult onDamage(final DamageInfo info) {
@@ -92,6 +95,7 @@ public final class CubedStrikePlugin {
                 CubedStrikePlugin.this.games.handleDeath(info);
             }
         });
+        PlatformSpecializedRegistry.setCombatActionHandler(this.games::handleCombatAction);
         PlatformSpecializedRegistry.registerDamageInfoProvider(
                 this.spongeDamageProvider,
                 PlatformSpecializedRegistry.PRIORITY_DEFAULT_SPONGE);
@@ -101,10 +105,14 @@ public final class CubedStrikePlugin {
         PlatformSpecializedRegistry.registerArenaCleanupProvider(
                 this.spongeCleanupProvider,
                 PlatformSpecializedRegistry.PRIORITY_DEFAULT_SPONGE);
+        PlatformSpecializedRegistry.registerCombatActionGuard(
+                this.spongeCombatGuard,
+                PlatformSpecializedRegistry.PRIORITY_DEFAULT_SPONGE);
         // GameEventListener 不是插件主类，Sponge 不会自动注册它的 @Listener
         // 方法；不显式注册时伤害/死亡/物品交互/拾取/方块/重生等事件全部收不到。
         Sponge.eventManager().registerListeners(plugin, this.listener);
         Sponge.eventManager().registerListeners(plugin, this.spongeDamageProvider);
+        Sponge.eventManager().registerListeners(plugin, this.spongeCombatGuard);
         plugin.logger().info("CubedStrike initialized; config={}",
                 this.configs.directory());
     }
@@ -139,11 +147,16 @@ public final class CubedStrikePlugin {
         final String activeCleanupProvider = PlatformSpecializedRegistry.activeArenaCleanupProvider()
                 .map(org.cubedstrike.api.world.ArenaCleanupProvider::id)
                 .orElse("none");
+        final String activeCombatGuard = PlatformSpecializedRegistry.activeCombatActionGuard()
+                .map(org.cubedstrike.api.combat.CombatActionGuard::id)
+                .orElse("none");
         this.plugin.logger().info(
                 "CubedStrike ready with {} arena definitions, {} shop entries, "
-                        + "activeDamageProvider={}, activeItemProvider={}, activeCleanupProvider={}",
+                        + "activeDamageProvider={}, activeItemProvider={}, "
+                        + "activeCleanupProvider={}, activeCombatGuard={}",
                 this.configs.arenas().size(), this.configs.shops().size(),
-                activeDamageProvider, activeItemProvider, activeCleanupProvider);
+                activeDamageProvider, activeItemProvider,
+                activeCleanupProvider, activeCombatGuard);
     }
 
     private void registerPermissions() {

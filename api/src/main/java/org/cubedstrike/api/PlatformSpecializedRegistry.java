@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package org.cubedstrike.api;
 
+import org.cubedstrike.api.combat.CombatActionContext;
+import org.cubedstrike.api.combat.CombatActionGuard;
+import org.cubedstrike.api.combat.CombatActionHandler;
+import org.cubedstrike.api.combat.CombatActionResult;
 import org.cubedstrike.api.damage.DamageEventHandler;
 import org.cubedstrike.api.damage.DamageInfo;
 import org.cubedstrike.api.damage.DamageInfoProvider;
@@ -57,8 +61,14 @@ public final class PlatformSpecializedRegistry {
             ArenaCleanupProvider::onActivated,
             ArenaCleanupProvider::onDeactivated
     );
+    private static final ProviderSlot<CombatActionGuard> COMBAT_ACTION_SLOT = new ProviderSlot<>(
+            CombatActionGuard::id,
+            CombatActionGuard::onActivated,
+            CombatActionGuard::onDeactivated
+    );
 
     private static volatile DamageEventHandler damageHandler;
+    private static volatile CombatActionHandler combatActionHandler;
 
     private PlatformSpecializedRegistry() {
     }
@@ -211,6 +221,58 @@ public final class PlatformSpecializedRegistry {
         return provider.cleanup(worldKey, scope);
     }
 
+    // =========================================================================
+    // CombatActionGuard
+    // =========================================================================
+
+    public static boolean registerCombatActionGuard(
+            final CombatActionGuard guard,
+            final int priority
+    ) {
+        return COMBAT_ACTION_SLOT.register(guard, priority);
+    }
+
+    public static boolean unregisterCombatActionGuard(final String guardId) {
+        return COMBAT_ACTION_SLOT.unregister(guardId);
+    }
+
+    public static Optional<CombatActionGuard> activeCombatActionGuard() {
+        return COMBAT_ACTION_SLOT.active();
+    }
+
+    public static boolean isActiveCombatActionGuard(final CombatActionGuard guard) {
+        return COMBAT_ACTION_SLOT.isActive(guard);
+    }
+
+    public static List<RegisteredProvider<CombatActionGuard>> combatActionGuards() {
+        return COMBAT_ACTION_SLOT.all();
+    }
+
+    public static void setCombatActionHandler(final CombatActionHandler handler) {
+        combatActionHandler = handler;
+    }
+
+    /**
+     * Dispatches a combat action check from {@code source}. Returns {@link CombatActionResult#PASS}
+     * if {@code source} is not currently the active guard or no handler is bound.
+     */
+    public static CombatActionResult dispatchCombatAction(
+            final CombatActionGuard source,
+            final CombatActionContext context
+    ) {
+        Objects.requireNonNull(source, "source");
+        Objects.requireNonNull(context, "context");
+        if (!COMBAT_ACTION_SLOT.isActive(source)) {
+            return CombatActionResult.PASS;
+        }
+        final CombatActionHandler handler = combatActionHandler;
+        if (handler == null) {
+            return CombatActionResult.PASS;
+        }
+        final CombatActionResult result = handler.onCombatAction(context);
+        return result == null ? CombatActionResult.ALLOW : result;
+    }
+
     /**
      * Clears all registered providers and handlers. Intended for tests or shutdown.
      */
@@ -218,7 +280,9 @@ public final class PlatformSpecializedRegistry {
         DAMAGE_SLOT.clear();
         ITEM_CREATION_SLOT.clear();
         ARENA_CLEANUP_SLOT.clear();
+        COMBAT_ACTION_SLOT.clear();
         damageHandler = null;
+        combatActionHandler = null;
     }
 
     /**

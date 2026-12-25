@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package org.cubedstrike.api;
 
+import org.cubedstrike.api.combat.CombatActionContext;
+import org.cubedstrike.api.combat.CombatActionGuard;
+import org.cubedstrike.api.combat.CombatActionResult;
+import org.cubedstrike.api.combat.CombatActionType;
 import org.cubedstrike.api.damage.DamageEventHandler;
 import org.cubedstrike.api.damage.DamageInfo;
 import org.cubedstrike.api.damage.DamageInfoProvider;
@@ -208,6 +212,43 @@ final class PlatformSpecializedRegistryTest {
         assertTrue(PlatformSpecializedRegistry.unregisterArenaCleanupProvider("neoforge"));
         assertEquals(2, PlatformSpecializedRegistry.cleanupArena(
                 "multiworldplatform:de_dust2", ArenaCleanupScope.PROJECTILES));
+    }
+
+    @Test
+    void dispatchesCombatActionOnlyFromActiveGuard() {
+        final CombatActionGuard sponge = () -> "sponge";
+        final CombatActionGuard neoforge = () -> "neoforge";
+        final List<CombatActionType> handled = new ArrayList<>();
+
+        PlatformSpecializedRegistry.setCombatActionHandler(ctx -> {
+            handled.add(ctx.actionType());
+            return ctx.actionType() == CombatActionType.SHOOT
+                    ? CombatActionResult.CANCEL
+                    : CombatActionResult.ALLOW;
+        });
+
+        PlatformSpecializedRegistry.registerCombatActionGuard(
+                sponge, PlatformSpecializedRegistry.PRIORITY_DEFAULT_SPONGE);
+        PlatformSpecializedRegistry.registerCombatActionGuard(
+                neoforge, PlatformSpecializedRegistry.PRIORITY_PLATFORM_SPECIALIZED);
+
+        final UUID playerId = UUID.randomUUID();
+        assertEquals(CombatActionResult.PASS,
+                PlatformSpecializedRegistry.dispatchCombatAction(sponge,
+                        new CombatActionContext("sponge", playerId,
+                                CombatActionType.USE_ITEM, "minecraft:clock", null)));
+        assertEquals(CombatActionResult.CANCEL,
+                PlatformSpecializedRegistry.dispatchCombatAction(neoforge,
+                        new CombatActionContext("neoforge", playerId,
+                                CombatActionType.SHOOT, "tacz:modern_kinetic_gun", null)));
+        assertEquals(List.of(CombatActionType.SHOOT), handled);
+
+        assertTrue(PlatformSpecializedRegistry.unregisterCombatActionGuard("neoforge"));
+        assertEquals(CombatActionResult.ALLOW,
+                PlatformSpecializedRegistry.dispatchCombatAction(sponge,
+                        new CombatActionContext("sponge", playerId,
+                                CombatActionType.USE_ITEM, "minecraft:clock", null)));
+        assertEquals(List.of(CombatActionType.SHOOT, CombatActionType.USE_ITEM), handled);
     }
 
     private static final class RecordingProvider implements DamageInfoProvider {
