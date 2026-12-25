@@ -224,9 +224,7 @@ public final class DeathMessageFormatter {
         if (context.isLowHpKill()) {
             result = result.append(Component.text(" [1 HP]", NamedTextColor.YELLOW));
         }
-        if (context.ace()) {
-            result = result.append(Component.text(" [ACE]", NamedTextColor.LIGHT_PURPLE));
-        } else if (context.combo() >= 2) {
+        if (context.combo() >= 2) {
             result = result.append(Component.text(
                     " [COMBO " + context.combo() + "]", NamedTextColor.GOLD));
         }

@@ -67,7 +67,8 @@ final class ChatMessageFoundationTest {
         assertTrue(blindText.contains("[WALLBANG]"));
         assertTrue(blindText.contains("[BLIND]"));
         assertTrue(blindText.contains("[1 HP]"));
-        assertTrue(blindText.contains("[ACE]"));
+        assertFalse(blindText.contains("[ACE]"));
+        assertTrue(blindText.contains("[COMBO 3]"));
 
         final DeathMessageContext tk = new DeathMessageContext(
                 "foo", NamedTextColor.BLUE,
@@ -132,7 +133,7 @@ final class ChatMessageFoundationTest {
         final List<String> all = engine.evaluate(stats, 20, new Random(42L)).stream()
                 .map(PLAIN::serialize)
                 .toList();
-        assertTrue(all.stream().anyMatch(s -> s.contains("zoo 一个人把对面全收了（ACE）！")));
+        assertTrue(all.stream().anyMatch(s -> s.contains("zoo 一个人把对面全收了！")));
         assertTrue(all.stream().anyMatch(s -> s.contains("foo 距离极限拆弹时间只剩下 2 秒！")));
         assertTrue(all.stream().anyMatch(s -> s.contains("zoo 以一敌3 完成了残局翻盘！")));
         assertTrue(all.stream().anyMatch(s -> s.contains("zoo 这个回合次次爆头！")));
@@ -186,5 +187,23 @@ final class ChatMessageFoundationTest {
         assertTrue(tracker.actions().isEmpty());
         assertFalse(tracker.isInActiveSmoke(11.0, 64.0, 21.0, 5_000L));
         assertEquals(0, tracker.shotsFired(player));
+    }
+
+    @Test
+    void c4ManualVoidDiagnosticOutranksAllOthers() {
+        final RoundStats stats = new RoundStats();
+        final long start = 100_000L;
+        stats.markLiveStart(start, 2, 2);
+        stats.recordC4Dropped("foo", start + 10_000L);
+        stats.recordC4ManualVoid(start + 14_000L);
+        stats.recordDefuse(UUID.randomUUID(), "bar", 1);
+
+        final RoundDiagnosticEngine engine = new RoundDiagnosticEngine();
+        final List<Component> lines = engine.evaluate(stats, 1, new java.util.Random(42L));
+        assertEquals(1, lines.size());
+        final String text = PlainTextComponentSerializer.plainText().serialize(lines.get(0));
+        assertEquals(
+                "[系统] 在本回合开始后的第 10 秒，foo 把 C4 丢了出去，也许他本来是打算传给队友的，可是好巧不巧，在第 14 秒的时候，C4 永远地离开了他们。CT 方购买的拆弹器在这个回合没有任何意义。",
+                text);
     }
 }

@@ -1265,6 +1265,12 @@ public final class GameManager {
                     final String actorName = Sponge.server().player(event.actorId())
                             .map(ServerPlayer::name).orElse(null);
                     target.roundStats().recordShotFired(event.actorId(), actorName);
+                } else if (event.type() == ExtraGameActionType.ITEM_DISAPPEARED
+                        && target.c4() == null
+                        && target.roundStats().c4DroppedOnGround()
+                        && ("minecraft:quartz".equals(event.itemOrWeaponId())
+                                || "minecraft:golden_apple".equals(event.itemOrWeaponId()))) {
+                    target.roundStats().recordC4ManualVoid(event.timestampMs());
                 } else if (event.type() == ExtraGameActionType.PLAYER_FLASHED
                         && event.actorId() != null && event.targetId() != null) {
                     final PlayerMatchState actorState = target.player(event.actorId());
@@ -1494,6 +1500,7 @@ public final class GameManager {
         if (result.placed() > 0) {
             if (marker.filter(value -> value == ItemMarker.C4).isPresent()) {
                 arena.c4Carrier(player.uniqueId());
+                arena.roundStats().recordC4PickedUp();
             }
             if (arena.analyzer() != null) {
                 final MatchAnalyzerRecorder.ItemDescriptor desc = describeItemStack(stack);
@@ -1510,7 +1517,7 @@ public final class GameManager {
             return;
         }
         final ArenaRuntime arena = this.arenaFor(player).orElse(null);
-        if (arena == null || arena.analyzer() == null
+        if (arena == null
                 || arena.phase() == GamePhase.LOBBY
                 || arena.phase() == GamePhase.FINAL) {
             return;
@@ -1519,9 +1526,14 @@ public final class GameManager {
         if (state == null || !state.alive()) {
             return;
         }
-        final MatchAnalyzerRecorder.ItemDescriptor desc = describeItemStack(stack);
-        if (desc != null) {
-            arena.analyzer().recordDrop(player.uniqueId(), stack.quantity(), desc);
+        if (this.items.marker(stack).filter(value -> value == ItemMarker.C4).isPresent()) {
+            arena.roundStats().recordC4Dropped(player.name(), System.currentTimeMillis());
+        }
+        if (arena.analyzer() != null) {
+            final MatchAnalyzerRecorder.ItemDescriptor desc = describeItemStack(stack);
+            if (desc != null) {
+                arena.analyzer().recordDrop(player.uniqueId(), stack.quantity(), desc);
+            }
         }
     }
 

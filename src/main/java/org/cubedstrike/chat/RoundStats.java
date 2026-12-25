@@ -45,6 +45,10 @@ public final class RoundStats {
     private TeamKill teamKill;
     private TeamFlashSummary worstTeamFlash;
     private int c4ExplosionKills;
+    private String c4LastDropperName;
+    private long c4LastDropMs;
+    private boolean c4DroppedOnGround;
+    private C4ManualVoid c4ManualVoid;
 
     private GameTeam winner;
     private RoundEndReason endReason;
@@ -78,6 +82,10 @@ public final class RoundStats {
         this.teamKill = null;
         this.worstTeamFlash = null;
         this.c4ExplosionKills = 0;
+        this.c4LastDropperName = null;
+        this.c4LastDropMs = 0L;
+        this.c4DroppedOnGround = false;
+        this.c4ManualVoid = null;
         this.winner = null;
         this.endReason = null;
         this.roundDurationSeconds = -1;
@@ -95,6 +103,42 @@ public final class RoundStats {
 
     public void markC4Planted() {
         this.c4Planted = true;
+        this.c4DroppedOnGround = false;
+    }
+
+    public void recordC4Dropped(final String dropperName, final long nowMs) {
+        if (dropperName == null || dropperName.isBlank()) {
+            return;
+        }
+        this.c4LastDropperName = dropperName;
+        this.c4LastDropMs = nowMs;
+        this.c4DroppedOnGround = true;
+    }
+
+    public void recordC4PickedUp() {
+        this.c4DroppedOnGround = false;
+    }
+
+    public boolean c4DroppedOnGround() {
+        return this.c4DroppedOnGround;
+    }
+
+    public void recordC4ManualVoid(final long nowMs) {
+        if (!this.c4DroppedOnGround || this.c4LastDropperName == null || this.c4ManualVoid != null) {
+            return;
+        }
+        this.c4DroppedOnGround = false;
+        final int dropSeconds = this.roundLiveStartMs > 0L && this.c4LastDropMs >= this.roundLiveStartMs
+                ? (int) ((this.c4LastDropMs - this.roundLiveStartMs) / 1000L)
+                : 0;
+        final int voidSeconds = this.roundLiveStartMs > 0L && nowMs >= this.roundLiveStartMs
+                ? Math.max(dropSeconds, (int) ((nowMs - this.roundLiveStartMs) / 1000L))
+                : dropSeconds;
+        this.c4ManualVoid = new C4ManualVoid(this.c4LastDropperName, dropSeconds, voidSeconds);
+    }
+
+    public Optional<C4ManualVoid> c4ManualVoid() {
+        return Optional.ofNullable(this.c4ManualVoid);
     }
 
     public void markRoundEnd(
@@ -372,7 +416,7 @@ public final class RoundStats {
 
     public boolean forgotToPlantC4() {
         return this.endReason == RoundEndReason.TIME_EXPIRED
-                && !this.c4Planted && this.tAliveAtEnd > 0;
+                && !this.c4Planted && this.c4ManualVoid == null && this.tAliveAtEnd > 0;
     }
 
     public Optional<Integer> c4MultiKill(final int minKills) {
@@ -434,5 +478,8 @@ public final class RoundStats {
     }
 
     public record TeamKill(String killerName, String victimName) {
+    }
+
+    public record C4ManualVoid(String dropperName, int dropSeconds, int voidSeconds) {
     }
 }

@@ -49,12 +49,27 @@ public final class RoundDiagnosticEngine {
     }
 
     private void registerDefaults() {
+        // --- Legendary Easter Egg ---
+        this.registerRule(rule(
+                "c4_manual_void", 1000, 100,
+                stats -> stats.c4ManualVoid().isPresent(),
+                stats -> {
+                    final RoundStats.C4ManualVoid info = stats.c4ManualVoid().orElseThrow();
+                    return prefix().append(Component.text(
+                            "在本回合开始后的第 " + info.dropSeconds() + " 秒，"
+                                    + info.dropperName()
+                                    + " 把 C4 丢了出去，也许他本来是打算传给队友的，可是好巧不巧，在第 "
+                                    + info.voidSeconds()
+                                    + " 秒的时候，C4 永远地离开了他们。CT 方购买的拆弹器在这个回合没有任何意义。",
+                            NamedTextColor.RED));
+                }));
+
         // --- Highlights ---
         this.registerRule(rule(
                 "ace", 98, 10,
                 stats -> stats.acePlayer().isPresent(),
                 stats -> prefix().append(Component.text(
-                        stats.acePlayer().orElseThrow() + " 一个人把对面全收了（ACE）！",
+                        stats.acePlayer().orElseThrow() + " 一个人把对面全收了！",
                         NamedTextColor.LIGHT_PURPLE))));
 
         this.registerRule(rule(
@@ -111,7 +126,7 @@ public final class RoundDiagnosticEngine {
                 stats -> stats.fastRoundSeconds(FAST_ROUND_MAX_SECONDS).isPresent(),
                 stats -> prefix().append(Component.text(
                         "本回合只打了 " + stats.fastRoundSeconds(FAST_ROUND_MAX_SECONDS).orElseThrow()
-                                + " 秒，对面甚至没来得及架好枪！",
+                                + " 秒！",
                         NamedTextColor.AQUA))));
 
         // --- Comedy / Dramatic moments ---
@@ -218,7 +233,7 @@ public final class RoundDiagnosticEngine {
     }
 
     private static Component prefix() {
-        return Component.text("[回合结算] ", NamedTextColor.GOLD);
+        return Component.text("[系统] ", NamedTextColor.GOLD);
     }
 
     private static WeightedMessageSelector.Entry<RoundStats> rule(
