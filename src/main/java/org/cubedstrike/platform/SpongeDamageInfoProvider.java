@@ -18,9 +18,10 @@ import java.util.UUID;
 
 /**
  * Default Sponge API implementation of {@link DamageInfoProvider} registered at
- * {@link PlatformSpecializedRegistry#PRIORITY_DEFAULT_SPONGE} ({@code 2000}).
+ * {@link PlatformSpecializedRegistry#IMPL_PRIORITY_BASE}.
  *
- * <p>When a higher-priority platform-specialized provider (such as NeoForge at {@code 1000})
+ * <p>When a higher-priority platform-specialized provider (such as NeoForge at
+ * {@link PlatformSpecializedRegistry#IMPL_PRIORITY_GAMEPLATFORM})
  * is registered, this provider automatically stands down and becomes a no-op.</p>
  */
 public final class SpongeDamageInfoProvider implements DamageInfoProvider {

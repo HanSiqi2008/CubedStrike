@@ -15,7 +15,7 @@ import java.util.List;
 
 /**
  * Default Sponge API implementation of {@link ArenaCleanupProvider} registered at
- * {@link org.cubedstrike.api.PlatformSpecializedRegistry#PRIORITY_DEFAULT_SPONGE} ({@code 2000}).
+ * {@link org.cubedstrike.api.PlatformSpecializedRegistry#IMPL_PRIORITY_BASE}.
  */
 public final class SpongeArenaCleanupProvider implements ArenaCleanupProvider {
     public static final String ID = "sponge";

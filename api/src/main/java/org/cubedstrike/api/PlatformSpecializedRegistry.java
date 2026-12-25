@@ -30,21 +30,27 @@ import java.util.function.Function;
  * implementations (such as a NeoForge mod or the default Sponge implementation).
  *
  * <p><b>Priority convention:</b> lower numeric value means higher priority.
- * For example, a platform-specialized NeoForge provider registers at
- * {@link #PRIORITY_PLATFORM_SPECIALIZED} ({@code 1000}), while the default Sponge
- * provider registers at {@link #PRIORITY_DEFAULT_SPONGE} ({@code 2000}). Regardless of
- * which platform initializes first, the lowest-priority-value provider becomes active.</p>
+ * Effective priority order is
+ * {@link #IMPL_PRIORITY_BASE} ({@code 2000}) &lt; {@link #IMPL_PRIORITY_GAMEPLATFORM} ({@code 1000})
+ * &lt; {@link #IMPL_PRIORITY_GAMECONTENT} ({@code 500}). Regardless of which platform
+ * initializes first, the lowest-priority-value provider becomes active.</p>
  */
 public final class PlatformSpecializedRegistry {
     /**
-     * Recommended priority for platform-specialized providers (e.g. NeoForge / TaCZ).
+     * Base / fallback implementation priority (e.g. default Sponge API implementation).
      */
-    public static final int PRIORITY_PLATFORM_SPECIALIZED = 1000;
+    public static final int IMPL_PRIORITY_BASE = 2000;
 
     /**
-     * Recommended priority for the default Sponge API provider.
+     * Game-platform implementation priority (e.g. NeoForge server bridge).
      */
-    public static final int PRIORITY_DEFAULT_SPONGE = 2000;
+    public static final int IMPL_PRIORITY_GAMEPLATFORM = 1000;
+
+    /**
+     * Game-content mod implementation priority (e.g. TaCZ / LRTactical specialized integration),
+     * taking precedence over generic platform and base implementations.
+     */
+    public static final int IMPL_PRIORITY_GAMECONTENT = 500;
 
     private static final ProviderSlot<DamageInfoProvider> DAMAGE_SLOT = new ProviderSlot<>(
             DamageInfoProvider::id,

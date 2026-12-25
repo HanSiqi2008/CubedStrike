@@ -20,7 +20,7 @@ import java.util.List;
 
 /**
  * Platform-specialized NeoForge implementation of {@link ArenaCleanupProvider} registered at
- * {@link org.cubedstrike.api.PlatformSpecializedRegistry#PRIORITY_PLATFORM_SPECIALIZED} ({@code 1000}).
+ * {@link org.cubedstrike.api.PlatformSpecializedRegistry#IMPL_PRIORITY_GAMEPLATFORM}.
  *
  * <p>Cleans dropped {@link ItemEntity} instances as well as all {@link Projectile} subclasses
  * (covering vanilla projectiles plus modded bullets/throwables such as TaCZ/LRTactical) and

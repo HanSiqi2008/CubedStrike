@@ -15,7 +15,7 @@ import org.spongepowered.api.registry.RegistryTypes;
 
 /**
  * Default Sponge API implementation of {@link CombatActionGuard} registered at
- * {@link PlatformSpecializedRegistry#PRIORITY_DEFAULT_SPONGE} ({@code 2000}).
+ * {@link PlatformSpecializedRegistry#IMPL_PRIORITY_BASE}.
  */
 public final class SpongeCombatActionGuard implements CombatActionGuard {
     public static final String ID = "sponge";

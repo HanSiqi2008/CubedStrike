@@ -38,11 +38,11 @@ final class PlatformSpecializedRegistryTest {
         final RecordingProvider neoforge = new RecordingProvider("neoforge");
         final RecordingProvider sponge = new RecordingProvider("sponge");
 
-        // Order 1: NeoForge (1000) registers first, Sponge (2000) registers second.
+        // Order 1: NeoForge (GAMEPLATFORM) registers first, Sponge (BASE) registers second.
         PlatformSpecializedRegistry.registerDamageInfoProvider(
-                neoforge, PlatformSpecializedRegistry.PRIORITY_PLATFORM_SPECIALIZED);
+                neoforge, PlatformSpecializedRegistry.IMPL_PRIORITY_GAMEPLATFORM);
         PlatformSpecializedRegistry.registerDamageInfoProvider(
-                sponge, PlatformSpecializedRegistry.PRIORITY_DEFAULT_SPONGE);
+                sponge, PlatformSpecializedRegistry.IMPL_PRIORITY_BASE);
 
         assertSame(neoforge, PlatformSpecializedRegistry.activeDamageInfoProvider().orElseThrow());
         assertEquals(1, neoforge.activations);
@@ -51,26 +51,38 @@ final class PlatformSpecializedRegistryTest {
 
         PlatformSpecializedRegistry.clear();
 
-        // Order 2: Sponge (2000) registers first, NeoForge (1000) registers second.
+        // Order 2: Sponge (BASE) -> NeoForge (GAMEPLATFORM) -> TaCZ (GAMECONTENT).
         final RecordingProvider sponge2 = new RecordingProvider("sponge");
         final RecordingProvider neoforge2 = new RecordingProvider("neoforge");
+        final RecordingProvider tacz = new RecordingProvider("tacz");
 
         PlatformSpecializedRegistry.registerDamageInfoProvider(
-                sponge2, PlatformSpecializedRegistry.PRIORITY_DEFAULT_SPONGE);
+                sponge2, PlatformSpecializedRegistry.IMPL_PRIORITY_BASE);
         assertSame(sponge2, PlatformSpecializedRegistry.activeDamageInfoProvider().orElseThrow());
         assertEquals(1, sponge2.activations);
 
         PlatformSpecializedRegistry.registerDamageInfoProvider(
-                neoforge2, PlatformSpecializedRegistry.PRIORITY_PLATFORM_SPECIALIZED);
+                neoforge2, PlatformSpecializedRegistry.IMPL_PRIORITY_GAMEPLATFORM);
         assertSame(neoforge2, PlatformSpecializedRegistry.activeDamageInfoProvider().orElseThrow());
         assertEquals(1, sponge2.deactivations);
         assertEquals(1, neoforge2.activations);
 
-        // Unregistering NeoForge promotes Sponge back to active.
+        PlatformSpecializedRegistry.registerDamageInfoProvider(
+                tacz, PlatformSpecializedRegistry.IMPL_PRIORITY_GAMECONTENT);
+        assertSame(tacz, PlatformSpecializedRegistry.activeDamageInfoProvider().orElseThrow());
+        assertEquals(1, neoforge2.deactivations);
+        assertEquals(1, tacz.activations);
+
+        // Unregistering TaCZ falls back to NeoForge; unregistering NeoForge falls back to Sponge.
+        assertTrue(PlatformSpecializedRegistry.unregisterDamageInfoProvider("tacz"));
+        assertSame(neoforge2, PlatformSpecializedRegistry.activeDamageInfoProvider().orElseThrow());
+        assertEquals(1, tacz.deactivations);
+        assertEquals(2, neoforge2.activations);
+
         assertTrue(PlatformSpecializedRegistry.unregisterDamageInfoProvider("neoforge"));
         assertFalse(PlatformSpecializedRegistry.unregisterDamageInfoProvider("neoforge"));
         assertSame(sponge2, PlatformSpecializedRegistry.activeDamageInfoProvider().orElseThrow());
-        assertEquals(1, neoforge2.deactivations);
+        assertEquals(2, neoforge2.deactivations);
         assertEquals(2, sponge2.activations);
     }
 
@@ -94,8 +106,10 @@ final class PlatformSpecializedRegistryTest {
             }
         });
 
-        PlatformSpecializedRegistry.registerDamageInfoProvider(neoforge, 1000);
-        PlatformSpecializedRegistry.registerDamageInfoProvider(sponge, 2000);
+        PlatformSpecializedRegistry.registerDamageInfoProvider(
+                neoforge, PlatformSpecializedRegistry.IMPL_PRIORITY_GAMEPLATFORM);
+        PlatformSpecializedRegistry.registerDamageInfoProvider(
+                sponge, PlatformSpecializedRegistry.IMPL_PRIORITY_BASE);
 
         final UUID victim = UUID.randomUUID();
         final UUID attacker = UUID.randomUUID();
@@ -162,9 +176,9 @@ final class PlatformSpecializedRegistryTest {
         };
 
         PlatformSpecializedRegistry.registerItemCreationProvider(
-                sponge, PlatformSpecializedRegistry.PRIORITY_DEFAULT_SPONGE);
+                sponge, PlatformSpecializedRegistry.IMPL_PRIORITY_BASE);
         PlatformSpecializedRegistry.registerItemCreationProvider(
-                neoforge, PlatformSpecializedRegistry.PRIORITY_PLATFORM_SPECIALIZED);
+                neoforge, PlatformSpecializedRegistry.IMPL_PRIORITY_GAMEPLATFORM);
 
         final ItemCreationSpec spec = new ItemCreationSpec(
                 "tacz:modern_kinetic_gun", "[minecraft:custom_data={GunId:\"mcs2:cs_ak47\"}]", 1);
@@ -202,9 +216,9 @@ final class PlatformSpecializedRegistryTest {
         };
 
         PlatformSpecializedRegistry.registerArenaCleanupProvider(
-                sponge, PlatformSpecializedRegistry.PRIORITY_DEFAULT_SPONGE);
+                sponge, PlatformSpecializedRegistry.IMPL_PRIORITY_BASE);
         PlatformSpecializedRegistry.registerArenaCleanupProvider(
-                neoforge, PlatformSpecializedRegistry.PRIORITY_PLATFORM_SPECIALIZED);
+                neoforge, PlatformSpecializedRegistry.IMPL_PRIORITY_GAMEPLATFORM);
 
         assertEquals(7, PlatformSpecializedRegistry.cleanupArena(
                 "multiworldplatform:de_dust2", ArenaCleanupScope.PROJECTILES));
@@ -228,9 +242,9 @@ final class PlatformSpecializedRegistryTest {
         });
 
         PlatformSpecializedRegistry.registerCombatActionGuard(
-                sponge, PlatformSpecializedRegistry.PRIORITY_DEFAULT_SPONGE);
+                sponge, PlatformSpecializedRegistry.IMPL_PRIORITY_BASE);
         PlatformSpecializedRegistry.registerCombatActionGuard(
-                neoforge, PlatformSpecializedRegistry.PRIORITY_PLATFORM_SPECIALIZED);
+                neoforge, PlatformSpecializedRegistry.IMPL_PRIORITY_GAMEPLATFORM);
 
         final UUID playerId = UUID.randomUUID();
         assertEquals(CombatActionResult.PASS,

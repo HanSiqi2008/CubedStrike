@@ -17,7 +17,7 @@ import java.util.UUID;
 
 /**
  * Platform-specialized NeoForge implementation of {@link DamageInfoProvider}, registered
- * at {@link PlatformSpecializedRegistry#PRIORITY_PLATFORM_SPECIALIZED} ({@code 1000}).
+ * at {@link PlatformSpecializedRegistry#IMPL_PRIORITY_GAMEPLATFORM}.
  *
  * <p>Mod-specific combat hooks (such as TaCZ headshot/multiplier events) can enrich the
  * {@link DamageInfo} / {@link DeathInfo} emitted here without changing {@code :api} or

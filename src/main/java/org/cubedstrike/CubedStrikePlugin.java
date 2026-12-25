@@ -98,16 +98,16 @@ public final class CubedStrikePlugin {
         PlatformSpecializedRegistry.setCombatActionHandler(this.games::handleCombatAction);
         PlatformSpecializedRegistry.registerDamageInfoProvider(
                 this.spongeDamageProvider,
-                PlatformSpecializedRegistry.PRIORITY_DEFAULT_SPONGE);
+                PlatformSpecializedRegistry.IMPL_PRIORITY_BASE);
         PlatformSpecializedRegistry.registerItemCreationProvider(
                 this.spongeItemProvider,
-                PlatformSpecializedRegistry.PRIORITY_DEFAULT_SPONGE);
+                PlatformSpecializedRegistry.IMPL_PRIORITY_BASE);
         PlatformSpecializedRegistry.registerArenaCleanupProvider(
                 this.spongeCleanupProvider,
-                PlatformSpecializedRegistry.PRIORITY_DEFAULT_SPONGE);
+                PlatformSpecializedRegistry.IMPL_PRIORITY_BASE);
         PlatformSpecializedRegistry.registerCombatActionGuard(
                 this.spongeCombatGuard,
-                PlatformSpecializedRegistry.PRIORITY_DEFAULT_SPONGE);
+                PlatformSpecializedRegistry.IMPL_PRIORITY_BASE);
         // GameEventListener 不是插件主类，Sponge 不会自动注册它的 @Listener
         // 方法；不显式注册时伤害/死亡/物品交互/拾取/方块/重生等事件全部收不到。
         Sponge.eventManager().registerListeners(plugin, this.listener);

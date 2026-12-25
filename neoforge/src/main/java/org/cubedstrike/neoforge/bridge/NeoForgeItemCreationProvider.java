@@ -17,7 +17,7 @@ import java.util.UUID;
 
 /**
  * Platform-specialized NeoForge implementation of {@link ItemCreationProvider} registered at
- * {@link org.cubedstrike.api.PlatformSpecializedRegistry#PRIORITY_PLATFORM_SPECIALIZED} ({@code 1000}).
+ * {@link org.cubedstrike.api.PlatformSpecializedRegistry#IMPL_PRIORITY_GAMEPLATFORM}.
  *
  * <p>Parses vanilla and modded 1.21.1 item component specs directly through vanilla
  * {@link ItemParser} using the active server's registry access, without executing

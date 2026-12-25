@@ -16,7 +16,7 @@ import java.util.UUID;
 
 /**
  * Platform-specialized NeoForge implementation of {@link CombatActionGuard} registered at
- * {@link PlatformSpecializedRegistry#PRIORITY_PLATFORM_SPECIALIZED} ({@code 1000}).
+ * {@link PlatformSpecializedRegistry#IMPL_PRIORITY_GAMEPLATFORM}.
  *
  * <p>Intercepts server-side item right-click and melee attack events directly on NeoForge's
  * event bus, and exposes {@link #shouldCancel(UUID, CombatActionType, String, Object)} so

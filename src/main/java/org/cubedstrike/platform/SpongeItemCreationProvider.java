@@ -16,12 +16,12 @@ import java.util.UUID;
 
 /**
  * Default Sponge API implementation of {@link ItemCreationProvider} registered at
- * {@link org.cubedstrike.api.PlatformSpecializedRegistry#PRIORITY_DEFAULT_SPONGE} ({@code 2000}).
+ * {@link org.cubedstrike.api.PlatformSpecializedRegistry#IMPL_PRIORITY_BASE}.
  *
  * <p>Uses {@code /item replace} against the player's offhand staging slot so vanilla and
  * modded 1.21.1 component strings are parsed by the server. Superseded automatically when
  * a higher-priority platform provider (such as NeoForge's direct {@code ItemParser}
- * implementation at {@code 1000}) is registered.</p>
+ * implementation at {@code IMPL_PRIORITY_GAMEPLATFORM}) is registered.</p>
  */
 public final class SpongeItemCreationProvider implements ItemCreationProvider {
     public static final String ID = "sponge";

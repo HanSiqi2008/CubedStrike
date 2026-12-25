@@ -27,16 +27,16 @@ public final class CubedStrikeApiBridge {
     public static void register() {
         PlatformSpecializedRegistry.registerDamageInfoProvider(
                 DAMAGE_PROVIDER,
-                PlatformSpecializedRegistry.PRIORITY_PLATFORM_SPECIALIZED);
+                PlatformSpecializedRegistry.IMPL_PRIORITY_GAMEPLATFORM);
         PlatformSpecializedRegistry.registerItemCreationProvider(
                 ITEM_CREATION_PROVIDER,
-                PlatformSpecializedRegistry.PRIORITY_PLATFORM_SPECIALIZED);
+                PlatformSpecializedRegistry.IMPL_PRIORITY_GAMEPLATFORM);
         PlatformSpecializedRegistry.registerArenaCleanupProvider(
                 ARENA_CLEANUP_PROVIDER,
-                PlatformSpecializedRegistry.PRIORITY_PLATFORM_SPECIALIZED);
+                PlatformSpecializedRegistry.IMPL_PRIORITY_GAMEPLATFORM);
         PlatformSpecializedRegistry.registerCombatActionGuard(
                 COMBAT_ACTION_GUARD,
-                PlatformSpecializedRegistry.PRIORITY_PLATFORM_SPECIALIZED);
+                PlatformSpecializedRegistry.IMPL_PRIORITY_GAMEPLATFORM);
         if (LISTENERS_ATTACHED.compareAndSet(false, true)) {
             NeoForge.EVENT_BUS.addListener(DAMAGE_PROVIDER::onLivingIncomingDamage);
             NeoForge.EVENT_BUS.addListener(DAMAGE_PROVIDER::onLivingDeath);
