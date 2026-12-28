@@ -375,7 +375,7 @@ public final class BotCommand {
     ) {
         final BotDifficulty diff = BotDifficulty.parseOrDefault(level, null);
         if (diff == null) {
-            source.sendFailure(Component.literal("[CSBot] 无效难度，可选: easy / normal / hard / expert"));
+            source.sendFailure(Component.literal("[CSBot] 无效难度，可选: simple / normal / hard / professional"));
             return 0;
         }
         final int count = manager.setArenaDifficulty(arena, diff);
@@ -394,7 +394,8 @@ public final class BotCommand {
         for (final BotManager.ManagedBot entry : manager.bots()) {
             sb.append("\n - ").append(entry.player().getGameProfile().getName())
                     .append(" @").append(entry.arenaName())
-                    .append(" [").append(entry.brain().difficulty()).append(", ")
+                    .append(" [").append(entry.brain().difficulty()).append(" / ")
+                    .append(entry.brain().personality().displayName()).append(", ")
                     .append(entry.brain().state()).append("]");
         }
         reply(source, sb.toString());

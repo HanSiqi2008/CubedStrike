@@ -7,10 +7,10 @@ import java.util.Locale;
  * Difficulty preset controlling reaction time, FOV, turn speed, aim noise, and tactical features.
  */
 public enum BotDifficulty {
-    EASY(420L, 85.0f, 200.0f, 2.8f, 0.15f, false, false, false, false),
+    SIMPLE(420L, 85.0f, 200.0f, 2.8f, 0.15f, false, false, false, false),
     NORMAL(260L, 95.0f, 300.0f, 1.3f, 0.35f, true, true, true, false),
     HARD(180L, 105.0f, 400.0f, 0.65f, 0.60f, true, true, true, true),
-    EXPERT(110L, 115.0f, 560.0f, 0.25f, 0.85f, true, true, true, true);
+    PROFESSIONAL(105L, 118.0f, 580.0f, 0.22f, 0.85f, true, true, true, true);
 
     private final long reactionTimeMs;
     private final float fovDegrees;
@@ -84,8 +84,15 @@ public enum BotDifficulty {
         if (raw == null || raw.isBlank()) {
             return fallback;
         }
+        final String upper = raw.trim().toUpperCase(Locale.ROOT);
+        if ("EASY".equals(upper)) {
+            return SIMPLE;
+        }
+        if ("EXPERT".equals(upper) || "PRO".equals(upper)) {
+            return PROFESSIONAL;
+        }
         try {
-            return BotDifficulty.valueOf(raw.trim().toUpperCase(Locale.ROOT));
+            return BotDifficulty.valueOf(upper);
         } catch (final IllegalArgumentException ignored) {
             return fallback;
         }

@@ -24,7 +24,7 @@ final class BuyStrategyTest {
         );
 
         final List<String> ctFull = BuyStrategy.planPurchases(
-                5000, "CT", BotDifficulty.EXPERT, false, catalog);
+                5000, "CT", BotDifficulty.PROFESSIONAL, false, catalog);
         assertTrue(ctFull.contains("vest.toml"));
         assertTrue(ctFull.contains("helm.toml"));
         assertTrue(ctFull.contains("ak47.toml"));
@@ -35,5 +35,30 @@ final class BuyStrategyTest {
                 800, "T", BotDifficulty.NORMAL, false, catalog);
         assertFalse(tEco.contains("ak47.toml"));
         assertTrue(tEco.contains("usp.toml"));
+    }
+
+    @Test
+    void respectsPersonalityWeaponPreferencesAndNoDuplicateArmor() {
+        final List<ShopCatalogItem> catalog = List.of(
+                new ShopCatalogItem("gun-ak47.toml", "AK-47", "MAIN", 2700, "tacz:modern_kinetic_gun", "mcs2:cs_ak", true),
+                new ShopCatalogItem("gun-m4a1.toml", "M4A1", "MAIN", 3100, "tacz:modern_kinetic_gun", "mcs2:cs_m4a1", true),
+                new ShopCatalogItem("gun-awp.toml", "AWP", "MAIN", 4750, "tacz:modern_kinetic_gun", "mcs2:cs_awp", true),
+                new ShopCatalogItem("gun-shotgun.toml", "霰弹枪", "MAIN", 2200, "tacz:modern_kinetic_gun", "mcs2:shotgun", true),
+                new ShopCatalogItem("vest.toml", "Vest", "CHESTPLATE", 650, "minecraft:iron_chestplate", "", true),
+                new ShopCatalogItem("helm.toml", "Helm", "HELMET", 350, "minecraft:iron_helmet", "", true)
+        );
+
+        // Already wearing chestplate + helmet: must not buy duplicate armor.
+        final List<String> noDup = BuyStrategy.planPurchases(
+                6000, "CT", BotDifficulty.HARD, BotPersonality.RIFLER,
+                true, true, true, true, catalog, new java.util.Random(42L));
+        assertFalse(noDup.contains("vest.toml"));
+        assertFalse(noDup.contains("helm.toml"));
+
+        // Verify BotDifficulty aliases & 4 canonical tiers.
+        assertTrue(BotDifficulty.parseOrDefault("simple", null) == BotDifficulty.SIMPLE);
+        assertTrue(BotDifficulty.parseOrDefault("professional", null) == BotDifficulty.PROFESSIONAL);
+        assertTrue(BotDifficulty.parseOrDefault("easy", null) == BotDifficulty.SIMPLE);
+        assertTrue(BotDifficulty.parseOrDefault("expert", null) == BotDifficulty.PROFESSIONAL);
     }
 }

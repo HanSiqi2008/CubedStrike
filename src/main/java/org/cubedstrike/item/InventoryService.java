@@ -194,6 +194,15 @@ public final class InventoryService {
         }
     }
 
+    public boolean isC4(final org.spongepowered.api.item.inventory.ItemStackSnapshot snapshot) {
+        if (snapshot == null || snapshot.isEmpty()) {
+            return false;
+        }
+        return this.items.marker(snapshot.asMutableCopy())
+                .filter(marker -> marker == ItemMarker.C4)
+                .isPresent();
+    }
+
     public Optional<Integer> findCarrierSlot(final ServerPlayer player) {
         for (int slot : InventoryType.SPECIAL.allowedSlots()) {
             final ItemStack stack = this.peek(player, slot);

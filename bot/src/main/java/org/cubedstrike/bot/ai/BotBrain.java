@@ -49,16 +49,20 @@ public final class BotBrain {
         DEAD
     }
 
+    private static final long SESSION_TACTIC_SALT = System.nanoTime();
     private CsBotPlayer bot;
     private final WeaponAdapter weapons;
     private final AimController aim;
     private final Random random;
     private BotDifficulty difficulty;
+    private final BotPersonality personality;
+    private final float individualAimFactor;
     private State state = State.IDLE;
 
     private int lastBoughtRound = -1;
     private int lastRoundNumber = -1;
     private int prepareTicks;
+    private int liveTicks;
     private int buyRetryCooldown;
     private float watchYaw;
     private int nextWatchSwitchTick;
@@ -97,11 +101,17 @@ public final class BotBrain {
         this.difficulty = difficulty;
         this.aim = new AimController(bot.getYRot(), bot.getXRot());
         this.random = new Random(bot.getUUID().getLeastSignificantBits() ^ System.nanoTime());
+        this.personality = BotPersonality.random(this.random);
+        this.individualAimFactor = 0.88f + this.random.nextFloat() * 0.24f;
         this.strafeOffset = (this.random.nextDouble() - 0.5d) * 0.7d;
     }
 
     public BotDifficulty difficulty() {
         return this.difficulty;
+    }
+
+    public BotPersonality personality() {
+        return this.personality;
     }
 
     public void rebindPlayer(final CsBotPlayer freshBot) {
@@ -126,6 +136,7 @@ public final class BotBrain {
         final boolean reloading = this.weapons.isReloading(this.bot);
         return "state=" + this.state
                 + " diff=" + this.difficulty
+                + " role=" + this.personality.displayName()
                 + " slot=" + this.bot.getInventory().selected
                 + " ammo=" + ammo
                 + " reloading=" + reloading
@@ -192,6 +203,7 @@ public final class BotBrain {
             if (this.lastRoundNumber != arena.roundNumber()) {
                 this.lastRoundNumber = arena.roundNumber();
                 this.prepareTicks = 0;
+                this.liveTicks = 0;
                 this.buyRetryCooldown = 0;
                 this.roundAssignedGoal = null;
                 this.roundPlantSite = null;
@@ -234,6 +246,7 @@ public final class BotBrain {
 
         // LIVE or CHECK phase
         this.bot.setFrozen(false);
+        this.liveTicks++;
         final long nowMs = System.currentTimeMillis();
         final boolean flashed = bridge.remainingFlashMs(this.bot.getUUID()) > 0L;
 
@@ -270,7 +283,7 @@ public final class BotBrain {
             this.state = State.ENGAGE;
             this.bot.abortMining();
             this.bot.stopUsingMainHandItem();
-            this.tickEngage(visibleEnemy, nowMs);
+            this.tickEngage(arena, self, visibleEnemy, nowMs);
             return;
         }
 
@@ -293,7 +306,7 @@ public final class BotBrain {
             }
         }
 
-        // 5. Default navigation: hunt last known enemy, bomb site, or guard position.
+        // 5. Default navigation: hunt last known enemy, bomb site, or role-assigned position.
         this.state = State.NAVIGATE;
         this.bot.abortMining();
         this.bot.stopUsingMainHandItem();
@@ -302,7 +315,8 @@ public final class BotBrain {
 
         final BotPosition desiredGoal = this.chooseNavigationGoal(arena, self, navMesh);
         if (desiredGoal != null) {
-            this.navigateToward(desiredGoal, navMesh, false, arena);
+            final boolean stealthWalk = this.shouldStealthDefault(arena, self);
+            this.navigateToward(desiredGoal, navMesh, stealthWalk, arena);
         } else {
             input.resetMovement();
             this.aimAtOpenWatchAngle(arena, navMesh);
@@ -323,11 +337,13 @@ public final class BotBrain {
                 self.money(),
                 self.team(),
                 this.difficulty,
+                this.personality,
                 hasPrimary,
                 hasChestplate,
                 hasHelmet,
                 hasDefuser,
-                bridge.availableShopItems(this.bot.getUUID())
+                bridge.availableShopItems(this.bot.getUUID()),
+                this.random
         );
         if (toBuy.isEmpty()) {
             return true;
@@ -347,13 +363,22 @@ public final class BotBrain {
         return anySucceeded || !spawnZoneBlocked;
     }
 
-    private void tickEngage(final BotPlayerSnapshot enemy, final long nowMs) {
+    private void tickEngage(
+            final ArenaBotSnapshot arena,
+            final BotPlayerSnapshot self,
+            final BotPlayerSnapshot enemy,
+            final long nowMs
+    ) {
         this.equipBestWeapon();
         final BotInputState input = this.bot.input();
 
         final double dx = enemy.x() - this.bot.getX();
         final double dz = enemy.z() - this.bot.getZ();
-        final double targetYOffset = this.random.nextFloat() < this.difficulty.headshotBias()
+        final float effectiveHeadBias = Mth.clamp(
+                this.difficulty.headshotBias() + this.personality.headshotBiasDelta(), 0.05f, 0.95f);
+        final float effectiveAimNoise = this.difficulty.aimNoiseDegrees()
+                * this.personality.aimNoiseMultiplier() * this.individualAimFactor;
+        final double targetYOffset = this.random.nextFloat() < effectiveHeadBias
                 ? (enemy.sneaking() ? 1.25d : 1.55d)
                 : (enemy.sneaking() ? 0.90d : 1.15d);
         final double dy = (enemy.y() + targetYOffset) - this.bot.getEyeY();
@@ -366,21 +391,38 @@ public final class BotBrain {
                 targetYaw,
                 targetPitch,
                 this.difficulty.maxTurnSpeedDegPerSec(),
-                this.difficulty.aimNoiseDegrees(),
+                effectiveAimNoise,
                 this.random
         );
         input.yaw = this.aim.yaw();
         input.pitch = this.aim.pitch();
 
-        // Movement during combat: stop moving at mid-long range so TaCZ uses STAND/AIM accuracy
-        // instead of MOVE hip-fire spread.
-        if (this.difficulty.counterStrafe() && dist > 4.5d) {
+        // Friendly-fire safety: check if a living teammate is directly in our line of fire.
+        // If so, hold fire and strafe sideways to clear the lane instead of shooting teammates.
+        final float clearStrafeDir = this.teammateBlockingFireStrafe(
+                arena, self, enemy.x(), enemy.y() + targetYOffset, enemy.z());
+        final boolean teammateBlocking = clearStrafeDir != 0.0f;
+
+        // Movement during combat driven by difficulty + personality archetype.
+        if (teammateBlocking) {
+            input.forwardImpulse = 0.0f;
+            input.strafeImpulse = clearStrafeDir * 0.85f;
+            input.sprinting = false;
+            input.sneaking = false;
+        } else if (this.personality == BotPersonality.BREACHER && dist > 6.0d) {
+            // Breachers close distance aggressively while strafing.
+            input.forwardImpulse = 0.85f;
+            input.strafeImpulse = ((this.tickCounter / 10) % 2 == 0) ? 0.65f : -0.65f;
+            input.sprinting = false;
+            input.sneaking = false;
+        } else if ((this.difficulty.counterStrafe() || this.personality == BotPersonality.SNIPER)
+                && dist > (this.personality.aggression() > 0.75f ? 8.0d : 4.5d)) {
             input.forwardImpulse = 0.0f;
             input.strafeImpulse = 0.0f;
             input.sprinting = false;
-            input.sneaking = dist > 18.0d;
+            input.sneaking = dist > 16.0d || this.personality == BotPersonality.SNIPER;
         } else {
-            input.forwardImpulse = dist > 12.0d ? 0.4f : (dist < 3.5d ? -0.4f : 0.0f);
+            input.forwardImpulse = dist > 12.0d ? 0.45f : (dist < 3.5d ? -0.4f : 0.0f);
             input.strafeImpulse = ((this.tickCounter / 12) % 2 == 0) ? 0.55f : -0.55f;
             input.sprinting = false;
             input.sneaking = false;
@@ -399,23 +441,26 @@ public final class BotBrain {
                 this.reloadCooldownTicks--;
             }
 
-            if (this.difficulty.useAds() && dist > 8.0d) {
+            if ((this.difficulty.useAds() && dist > 8.0d)
+                    || (this.personality == BotPersonality.SNIPER && dist > 5.0d)) {
                 this.weapons.setAiming(this.bot, true);
             } else {
                 this.weapons.setAiming(this.bot, false);
             }
 
-            final boolean reacted = (nowMs - this.targetFirstSeenMs) >= this.difficulty.reactionTimeMs();
-            final float alignTol = Math.max(2.5f, this.difficulty.aimNoiseDegrees() * 2.0f);
-            if (reacted && this.aim.isAligned(targetYaw, targetPitch, alignTol)) {
+            final long effectiveReactionMs = Math.round(
+                    this.difficulty.reactionTimeMs() * this.personality.reactionMultiplier());
+            final boolean reacted = (nowMs - this.targetFirstSeenMs) >= effectiveReactionMs;
+            final float alignTol = Math.max(2.2f, effectiveAimNoise * 2.0f);
+            if (!teammateBlocking && reacted && this.aim.isAligned(targetYaw, targetPitch, alignTol)) {
                 if (this.fireCooldownTicks <= 0) {
                     this.weapons.shoot(this.bot, input.pitch, input.yaw);
-                    this.fireCooldownTicks = this.difficulty == BotDifficulty.EXPERT ? 2 : 3;
+                    this.fireCooldownTicks = this.difficulty == BotDifficulty.PROFESSIONAL ? 2 : 3;
                 } else {
                     this.fireCooldownTicks--;
                 }
             }
-        } else if (dist <= 3.2d && this.fireCooldownTicks <= 0) {
+        } else if (!teammateBlocking && dist <= 3.2d && this.fireCooldownTicks <= 0) {
             // Vanilla melee fallback when TaCZ is not installed or bot holds melee.
             this.bot.swing(InteractionHand.MAIN_HAND);
             final net.minecraft.world.entity.Entity targetEntity =
@@ -435,6 +480,19 @@ public final class BotBrain {
             final NavMesh navMesh
     ) {
         final C4BotSnapshot c4 = arena.c4();
+
+        // T when C4 is dropped on the ground: send the closest living T (or closest 2 if nearby)
+        // to retrieve the bomb instead of leaving it behind.
+        if ("T".equals(self.team())
+                && c4.state() == C4BotSnapshot.State.DROPPED
+                && c4.position() != null) {
+            final BotPosition dropped = c4.position();
+            if (this.isClosestTeammateTo(arena, self, dropped, 1)) {
+                this.state = State.NAVIGATE;
+                this.navigateToward(dropped, navMesh, false, arena);
+                return true;
+            }
+        }
 
         // T carrying C4: move well inside this round's chosen BOMB_SITE and only stop to plant
         // once CubedStrike has switched slot 7 from quartz to GOLDEN_APPLE (authoritative inPlantZone).
@@ -533,7 +591,9 @@ public final class BotBrain {
                 && horizontalDistSq(this.bot.getX(), this.bot.getZ(),
                 this.roundAssignedGoal.x(), this.roundAssignedGoal.z()) < 6.25d) {
             if (this.patrolHoldUntilTick == 0) {
-                this.patrolHoldUntilTick = this.tickCounter + 160 + this.random.nextInt(180);
+                final int baseHold = 150 + this.random.nextInt(170);
+                this.patrolHoldUntilTick = this.tickCounter
+                        + (int) Math.round(baseHold * this.personality.holdTimeMultiplier());
             }
             if (this.tickCounter >= this.patrolHoldUntilTick) {
                 this.roundAssignedGoal = null;
@@ -541,26 +601,185 @@ public final class BotBrain {
             }
         }
         if (this.roundAssignedGoal == null) {
-            final List<BotPosition> candidates = new java.util.ArrayList<>();
-            if ("CT".equals(self.team())) {
-                // CTs defend bomb sites instead of wandering into T spawn.
-                candidates.addAll(arena.c4PlantZones());
-                if (candidates.isEmpty()) {
-                    candidates.addAll(arena.ctSpawns());
-                }
-            } else {
-                // Ts attack bomb sites (occasionally flanking toward CT spawns if no sites exist).
-                candidates.addAll(arena.c4PlantZones());
-                if (candidates.isEmpty()) {
-                    candidates.addAll(arena.ctSpawns());
-                }
-            }
-            if (!candidates.isEmpty()) {
-                final BotPosition base = candidates.get(this.random.nextInt(candidates.size()));
-                this.roundAssignedGoal = this.jitterTarget(base, 3.5d, navMesh);
-            }
+            this.roundAssignedGoal = this.pickRoleGoal(arena, self, navMesh);
         }
         return this.roundAssignedGoal;
+    }
+
+    /**
+     * Assigns distinct per-slot tactical roles so a 5v5 team spreads across sites, mid control,
+     * flank/lurk lanes, and crossfire offsets instead of all running the exact same play.
+     */
+    private BotPosition pickRoleGoal(
+            final ArenaBotSnapshot arena,
+            final BotPlayerSnapshot self,
+            final NavMesh navMesh
+    ) {
+        final List<BotPosition> sites = arena.c4PlantZones();
+        if (sites.isEmpty()) {
+            final List<BotPosition> fallback = "CT".equals(self.team())
+                    ? arena.ctSpawns() : arena.ctSpawns();
+            return fallback.isEmpty() ? null : fallback.get(this.random.nextInt(fallback.size()));
+        }
+
+        final int[] slotInfo = teamSlotIndexAndCount(arena, self);
+        final int slot = slotInfo[0];
+        final int teamSize = Math.max(1, slotInfo[1]);
+        final int siteCount = sites.size();
+
+        if ("CT".equals(self.team())) {
+            // CT spread: divide defenders evenly across all sites; 5th player (or last slot when >=3)
+            // plays Mid / Roamer around the midpoint between bomb sites.
+            if (teamSize >= 3 && slot == teamSize - 1 && siteCount >= 2) {
+                final BotPosition mid = computeMidPoint(sites);
+                return this.jitterTarget(mid, 6.0d, navMesh);
+            }
+            final BotPosition assignedSite = sites.get((slot + arena.roundNumber()) % siteCount);
+            // Close-anchor personalities (BREACHER/ENTRY) hold tight on site; SNIPER/LURKER hold outer angles.
+            final double radius = this.personality.preferCloseAnchor()
+                    ? 3.0d
+                    : (this.personality == BotPersonality.SNIPER ? 9.0d
+                    : ((slot / siteCount) % 2 == 0 ? 3.5d : 7.5d));
+            return this.jitterTarget(assignedSite, radius, navMesh);
+        }
+
+        // T team tactics: coordinated per-round call with diverse per-player lanes.
+        final int teamCall = Math.floorMod(
+                (int) (SESSION_TACTIC_SALT ^ (arena.roundNumber() * 31L) ^ arena.arenaName().hashCode()),
+                4);
+        final int primarySiteIdx = Math.floorMod(
+                (int) ((SESSION_TACTIC_SALT >>> 8) + arena.roundNumber()), siteCount);
+        final int altSiteIdx = (primarySiteIdx + 1) % siteCount;
+
+        if (teamCall == 2 && this.liveTicks < 400) {
+            // DEFAULT_SLOW: spread across A, B, and Mid for the first 20s before executing.
+            if (slot == teamSize - 1 && siteCount >= 2) {
+                return this.jitterTarget(computeMidPoint(sites), 5.5d, navMesh);
+            }
+            return this.jitterTarget(sites.get(slot % siteCount), 5.0d, navMesh);
+        }
+        if (teamCall <= 1 && teamSize >= 3 && slot == teamSize - 1) {
+            // SPLIT / EXECUTE: last player lurks / fakes the opposite site or mid.
+            return this.jitterTarget(sites.get(altSiteIdx), 6.0d, navMesh);
+        }
+        final BotPosition targetSite = sites.get(teamCall == 1 ? altSiteIdx : primarySiteIdx);
+        return this.jitterTarget(targetSite, 4.5d, navMesh);
+    }
+
+    private boolean shouldStealthDefault(
+            final ArenaBotSnapshot arena,
+            final BotPlayerSnapshot self
+    ) {
+        if (!"T".equals(self.team()) || !this.difficulty.counterStrafe()) {
+            return false;
+        }
+        final int teamCall = Math.floorMod(
+                (int) (SESSION_TACTIC_SALT ^ (arena.roundNumber() * 31L) ^ arena.arenaName().hashCode()),
+                4);
+        final int[] slotInfo = teamSlotIndexAndCount(arena, self);
+        // LURKER / DEFAULT_SLOW opening walks quietly; ENTRY / BREACHER rarely slow-walk.
+        if (this.personality == BotPersonality.LURKER && this.liveTicks > 80) {
+            return true;
+        }
+        if (this.personality.stealthBias() <= 0.15f) {
+            return false;
+        }
+        return (teamCall == 2 && this.liveTicks > 80 && this.liveTicks < 360)
+                || (slotInfo[1] >= 3 && slotInfo[0] == slotInfo[1] - 1 && this.liveTicks > 120);
+    }
+
+    /**
+     * Returns non-zero strafe direction (+1 or -1) if any living teammate stands directly
+     * inside the firing corridor between this bot's eyes and the target point.
+     */
+    private float teammateBlockingFireStrafe(
+            final ArenaBotSnapshot arena,
+            final BotPlayerSnapshot self,
+            final double targetX,
+            final double targetY,
+            final double targetZ
+    ) {
+        if (arena == null || self == null) {
+            return 0.0f;
+        }
+        final Vec3 eye = this.bot.getEyePosition();
+        final Vec3 seg = new Vec3(targetX - eye.x, targetY - eye.y, targetZ - eye.z);
+        final double segLenSq = seg.lengthSqr();
+        if (segLenSq < 1e-4d) {
+            return 0.0f;
+        }
+        for (final BotPlayerSnapshot other : arena.players()) {
+            if (!other.alive() || other.spectator() || other.uuid().equals(self.uuid())) {
+                continue;
+            }
+            if (!other.team().equals(self.team())) {
+                continue;
+            }
+            final Vec3 mateCenter = new Vec3(other.x(), other.y() + 1.0d, other.z());
+            final Vec3 toMate = mateCenter.subtract(eye);
+            final double t = toMate.dot(seg) / segLenSq;
+            if (t <= 0.02d || t >= 0.98d) {
+                continue;
+            }
+            final Vec3 closest = eye.add(seg.scale(t));
+            if (closest.distanceToSqr(mateCenter) < 0.78d * 0.78d) {
+                // Choose strafe direction away from the teammate's lateral side.
+                final double crossY = seg.x * toMate.z - seg.z * toMate.x;
+                return crossY >= 0.0d ? 1.0f : -1.0f;
+            }
+        }
+        return 0.0f;
+    }
+
+    private boolean isClosestTeammateTo(
+            final ArenaBotSnapshot arena,
+            final BotPlayerSnapshot self,
+            final BotPosition target,
+            final int maxRank
+    ) {
+        final double myDistSq = horizontalDistSq(this.bot.getX(), this.bot.getZ(), target.x(), target.z());
+        int closerCount = 0;
+        for (final BotPlayerSnapshot other : arena.players()) {
+            if (!other.alive() || other.spectator() || !other.connected()
+                    || !other.team().equals(self.team()) || other.uuid().equals(self.uuid())) {
+                continue;
+            }
+            final double otherDistSq = horizontalDistSq(other.x(), other.z(), target.x(), target.z());
+            if (otherDistSq < myDistSq - 0.1d
+                    || (Math.abs(otherDistSq - myDistSq) <= 0.1d
+                    && other.uuid().compareTo(self.uuid()) < 0)) {
+                closerCount++;
+            }
+        }
+        return closerCount < maxRank;
+    }
+
+    private static int[] teamSlotIndexAndCount(
+            final ArenaBotSnapshot arena,
+            final BotPlayerSnapshot self
+    ) {
+        final List<UUID> teamIds = new java.util.ArrayList<>();
+        for (final BotPlayerSnapshot p : arena.players()) {
+            if (p.team().equals(self.team())) {
+                teamIds.add(p.uuid());
+            }
+        }
+        teamIds.sort(UUID::compareTo);
+        final int idx = Math.max(0, teamIds.indexOf(self.uuid()));
+        return new int[]{idx, teamIds.size()};
+    }
+
+    private static BotPosition computeMidPoint(final List<BotPosition> points) {
+        double sx = 0.0d;
+        double sy = 0.0d;
+        double sz = 0.0d;
+        for (final BotPosition p : points) {
+            sx += p.x();
+            sy += p.y();
+            sz += p.z();
+        }
+        final int n = points.size();
+        return new BotPosition(sx / n, sy / n, sz / n);
     }
 
     private BotPosition pickPlantTarget(

@@ -15,6 +15,7 @@ public record C4BotSnapshot(
     public enum State {
         NONE,
         CARRIED,
+        DROPPED,
         PLANTED
     }
 
@@ -24,6 +25,10 @@ public record C4BotSnapshot(
 
     public static C4BotSnapshot carried(final UUID carrierId, final BotPosition position) {
         return new C4BotSnapshot(State.CARRIED, carrierId, position, 0);
+    }
+
+    public static C4BotSnapshot dropped(final BotPosition position) {
+        return new C4BotSnapshot(State.DROPPED, null, position, 0);
     }
 
     public static C4BotSnapshot planted(final BotPosition position, final int remainingSeconds) {

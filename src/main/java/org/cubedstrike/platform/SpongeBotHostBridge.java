@@ -26,8 +26,11 @@ import org.cubedstrike.game.GameTeam;
 import org.cubedstrike.game.PlayerMatchState;
 import org.cubedstrike.item.InventoryService;
 import org.cubedstrike.shop.ShopMenuService;
+import org.spongepowered.api.ResourceKey;
 import org.spongepowered.api.Sponge;
 import org.spongepowered.api.data.Keys;
+import org.spongepowered.api.entity.Entity;
+import org.spongepowered.api.entity.Item;
 import org.spongepowered.api.entity.living.player.server.ServerPlayer;
 import org.spongepowered.api.event.Cause;
 import org.spongepowered.api.event.EventContext;
@@ -109,6 +112,11 @@ public final class SpongeBotHostBridge implements BotHostBridge {
                     .map(p -> new BotPosition(p.position().x(), p.position().y(), p.position().z()))
                     .orElse(null);
             c4Snapshot = C4BotSnapshot.carried(arena.c4Carrier(), carrierPos);
+        } else if (arena.phase() == GamePhase.LIVE) {
+            final BotPosition droppedPos = this.findDroppedC4Position(config.map().dimension());
+            c4Snapshot = droppedPos != null
+                    ? new C4BotSnapshot(C4BotSnapshot.State.DROPPED, null, droppedPos, 0)
+                    : C4BotSnapshot.none();
         } else {
             c4Snapshot = C4BotSnapshot.none();
         }
@@ -425,6 +433,33 @@ public final class SpongeBotHostBridge implements BotHostBridge {
                 state.money(),
                 x, y, z, yaw, pitch, sneaking
         );
+    }
+
+    private BotPosition findDroppedC4Position(final String dimensionKey) {
+        if (dimensionKey == null || dimensionKey.isBlank()) {
+            return null;
+        }
+        try {
+            final ResourceKey key = ResourceKey.resolve(dimensionKey);
+            final Optional<org.spongepowered.api.world.server.ServerWorld> worldOpt =
+                    Sponge.server().worldManager().world(key);
+            if (worldOpt.isEmpty()) {
+                return null;
+            }
+            for (final Entity entity : worldOpt.get().entities()) {
+                if (!(entity instanceof Item itemEntity)) {
+                    continue;
+                }
+                final Optional<org.spongepowered.api.item.inventory.ItemStackSnapshot> stackOpt =
+                        itemEntity.get(Keys.ITEM_STACK_SNAPSHOT);
+                if (stackOpt.isPresent() && this.inventories.isC4(stackOpt.get())) {
+                    final Vector3d pos = itemEntity.position();
+                    return new BotPosition(pos.x(), pos.y(), pos.z());
+                }
+            }
+        } catch (final Throwable ignored) {
+        }
+        return null;
     }
 
     private static BotPosition toBotPosition(final LocationPoint point) {
