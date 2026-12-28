@@ -28,6 +28,13 @@ public interface BotHostBridge {
 
     long remainingFlashMs(UUID playerId);
 
+    /**
+     * Runs host-side pre-login initialization (e.g. firing Sponge {@code ServerSideConnectionEvent.Auth})
+     * so permission plugins such as LuckPerms preload the bot's user data before {@code placeNewPlayer}.
+     */
+    default void prepareBotLogin(final UUID botId, final String botName) {
+    }
+
     BotActionResult joinArena(UUID botId, String arenaName, String preferredTeam);
 
     BotActionResult leaveArena(UUID botId);

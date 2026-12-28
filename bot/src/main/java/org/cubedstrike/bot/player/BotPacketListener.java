@@ -33,11 +33,8 @@ public final class BotPacketListener extends ServerGamePacketListenerImpl {
 
     @Override
     public void tick() {
-        // Skip vanilla keep-alive timeout checks; still run player.doTick() for potion effects,
-        // invulnerability ticks, item use timers, and block-break progress.
-        if (this.player instanceof CsBotPlayer bot && !bot.isRemoved()) {
-            bot.doTick();
-        }
+        // CsBotPlayer#tick() drives doTick() directly because BotConnection is not registered
+        // in ServerConnectionListener#connections.
     }
 
     @Override

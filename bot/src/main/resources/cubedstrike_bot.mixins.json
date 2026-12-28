@@ -4,7 +4,8 @@
   "package": "org.cubedstrike.bot.mixin",
   "compatibilityLevel": "JAVA_21",
   "server": [
-    "PlayerListBotMixin"
+    "PlayerListBotMixin",
+    "ServerCommonPacketListenerBotMixin"
   ],
   "injectors": {
     "defaultRequire": 1

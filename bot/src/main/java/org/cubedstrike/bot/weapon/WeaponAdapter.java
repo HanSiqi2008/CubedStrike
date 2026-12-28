@@ -25,6 +25,10 @@ public interface WeaponAdapter {
 
     void reload(ServerPlayer bot);
 
+    default boolean isReloading(final ServerPlayer bot) {
+        return false;
+    }
+
     /**
      * Returns remaining ammo in current magazine, or {@code -1} if unknown / not a gun.
      */

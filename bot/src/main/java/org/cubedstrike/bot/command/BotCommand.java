@@ -386,7 +386,7 @@ public final class BotCommand {
 
     private static int listBots(final CommandSourceStack source, final BotManager manager) {
         if (manager.bots().isEmpty()) {
-            source.sendSuccess(() -> Component.literal("[CSBot] 当前无在线 Bot。"), false);
+            reply(source, "[CSBot] 当前无在线 Bot。");
             return 0;
         }
         final StringBuilder sb = new StringBuilder("[CSBot] 在线 Bot (")
@@ -397,7 +397,7 @@ public final class BotCommand {
                     .append(" [").append(entry.brain().difficulty()).append(", ")
                     .append(entry.brain().state()).append("]");
         }
-        source.sendSuccess(() -> Component.literal(sb.toString()), false);
+        reply(source, sb.toString());
         return manager.bots().size();
     }
 
@@ -412,8 +412,7 @@ public final class BotCommand {
             return 0;
         }
         final BotManager.ManagedBot entry = opt.get();
-        source.sendSuccess(() -> Component.literal(
-                "[CSBot] " + botName + ": " + entry.brain().debugSummary()), false);
+        reply(source, "[CSBot] " + botName + ": " + entry.brain().debugSummary());
         return 1;
     }
 
@@ -1140,6 +1139,17 @@ public final class BotCommand {
     // =========================================================================
     // Helpers
     // =========================================================================
+
+    private static void reply(final CommandSourceStack source, final String message) {
+        final Component comp = Component.literal(message);
+        if (source.getEntity() instanceof ServerPlayer player) {
+            // Arena dimensions set gamerule sendCommandFeedback=false, which suppresses
+            // CommandSourceStack#sendSuccess; sendSystemMessage always delivers to the admin.
+            player.sendSystemMessage(comp);
+        } else {
+            source.sendSuccess(() -> comp, false);
+        }
+    }
 
     private static ServerPlayer requirePlayer(final CommandSourceStack source) {
         if (source.getEntity() instanceof ServerPlayer player) {

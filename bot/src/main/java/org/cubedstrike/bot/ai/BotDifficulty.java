@@ -7,10 +7,10 @@ import java.util.Locale;
  * Difficulty preset controlling reaction time, FOV, turn speed, aim noise, and tactical features.
  */
 public enum BotDifficulty {
-    EASY(450L, 85.0f, 180.0f, 4.5f, 0.15f, false, false, false, false),
-    NORMAL(300L, 95.0f, 260.0f, 2.5f, 0.35f, false, true, true, false),
-    HARD(200L, 105.0f, 360.0f, 1.2f, 0.60f, true, true, true, true),
-    EXPERT(130L, 115.0f, 520.0f, 0.45f, 0.85f, true, true, true, true);
+    EASY(420L, 85.0f, 200.0f, 2.8f, 0.15f, false, false, false, false),
+    NORMAL(260L, 95.0f, 300.0f, 1.3f, 0.35f, true, true, true, false),
+    HARD(180L, 105.0f, 400.0f, 0.65f, 0.60f, true, true, true, true),
+    EXPERT(110L, 115.0f, 560.0f, 0.25f, 0.85f, true, true, true, true);
 
     private final long reactionTimeMs;
     private final float fovDegrees;

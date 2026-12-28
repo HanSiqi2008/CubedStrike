@@ -29,7 +29,15 @@ import org.cubedstrike.shop.ShopMenuService;
 import org.spongepowered.api.Sponge;
 import org.spongepowered.api.data.Keys;
 import org.spongepowered.api.entity.living.player.server.ServerPlayer;
+import org.spongepowered.api.event.Cause;
+import org.spongepowered.api.event.EventContext;
+import org.spongepowered.api.event.SpongeEventFactory;
+import org.spongepowered.api.network.ServerSideConnection;
+import org.spongepowered.api.profile.GameProfile;
 import org.spongepowered.math.vector.Vector3d;
+
+import java.lang.reflect.Proxy;
+import java.net.InetSocketAddress;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -187,6 +195,56 @@ public final class SpongeBotHostBridge implements BotHostBridge {
             }
         }
         return 0L;
+    }
+
+    @Override
+    public void prepareBotLogin(final UUID botId, final String botName) {
+        if (botId == null || botName == null || botName.isBlank()) {
+            return;
+        }
+        final GameProfile profile = GameProfile.of(botId, botName);
+        final InetSocketAddress dummyAddr = InetSocketAddress.createUnresolved("127.0.0.1", 0);
+        final ServerSideConnection dummyConn = (ServerSideConnection) Proxy.newProxyInstance(
+                ServerSideConnection.class.getClassLoader(),
+                new Class<?>[]{ServerSideConnection.class},
+                (proxy, method, args) -> {
+                    final String m = method.getName();
+                    if ("profile".equals(m)) {
+                        return profile;
+                    }
+                    if ("address".equals(m) || "virtualHost".equals(m)) {
+                        return dummyAddr;
+                    }
+                    if ("isActive".equals(m)) {
+                        return true;
+                    }
+                    if ("toString".equals(m)) {
+                        return "BotAuthConnection[" + botName + "]";
+                    }
+                    if ("hashCode".equals(m)) {
+                        return botId.hashCode();
+                    }
+                    if ("equals".equals(m)) {
+                        return proxy == args[0];
+                    }
+                    final Class<?> ret = method.getReturnType();
+                    if (ret == boolean.class) {
+                        return false;
+                    }
+                    if (ret == int.class) {
+                        return 0;
+                    }
+                    if (ret == long.class) {
+                        return 0L;
+                    }
+                    if (ret == Optional.class) {
+                        return Optional.empty();
+                    }
+                    return null;
+                });
+        final Cause cause = Cause.of(EventContext.empty(), dummyConn);
+        Sponge.eventManager().post(SpongeEventFactory.createServerSideConnectionEventAuth(
+                cause, Component.empty(), Component.empty(), dummyConn, profile));
     }
 
     @Override

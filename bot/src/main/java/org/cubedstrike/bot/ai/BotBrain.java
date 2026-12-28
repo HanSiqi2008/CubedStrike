@@ -27,7 +27,9 @@ import org.cubedstrike.bot.player.BotInputState;
 import org.cubedstrike.bot.player.CsBotPlayer;
 import org.cubedstrike.bot.weapon.WeaponAdapter;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
 
@@ -54,11 +56,16 @@ public final class BotBrain {
     private State state = State.IDLE;
 
     private int lastBoughtRound = -1;
+    private int lastRoundNumber = -1;
     private int tickCounter;
     private List<NavMeshPathfinder.PathStep> currentPath = List.of();
     private int pathIndex;
     private BotPosition currentGoal;
+    private BotPosition roundAssignedGoal;
+    private final Map<Integer, Double> localAreaPenalties = new HashMap<>();
     private int pathReplanCooldown;
+    private int stuckEscapeTicks;
+    private float stuckEscapeStrafe = 1.0f;
 
     private UUID targetEnemyId;
     private BotPosition lastKnownEnemyPos;
@@ -97,8 +104,14 @@ public final class BotBrain {
     }
 
     public String debugSummary() {
+        final ItemStack held = this.bot.getMainHandItem();
+        final int ammo = this.weapons.currentMagazineAmmo(held);
+        final boolean reloading = this.weapons.isReloading(this.bot);
         return "state=" + this.state
                 + " diff=" + this.difficulty
+                + " slot=" + this.bot.getInventory().selected
+                + " ammo=" + ammo
+                + " reloading=" + reloading
                 + " path=" + this.pathIndex + "/" + this.currentPath.size()
                 + " target=" + (this.targetEnemyId == null ? "none" : this.targetEnemyId.toString().substring(0, 8))
                 + " stuck=" + this.bot.stuckTicks();
@@ -130,6 +143,15 @@ public final class BotBrain {
             return;
         }
 
+        // Guarantee living arena bots are strictly in ADVENTURE mode (never CREATIVE/invulnerable).
+        if (this.bot.gameMode.getGameModeForPlayer() != net.minecraft.world.level.GameType.ADVENTURE) {
+            this.bot.setGameMode(net.minecraft.world.level.GameType.ADVENTURE);
+            this.bot.getAbilities().invulnerable = false;
+            this.bot.getAbilities().instabuild = false;
+            this.bot.getAbilities().mayfly = false;
+            this.bot.getAbilities().flying = false;
+        }
+
         final String phase = arena.phase();
         if ("LOBBY".equals(phase) || "FINAL".equals(phase)) {
             this.state = State.IDLE;
@@ -150,6 +172,12 @@ public final class BotBrain {
             this.clearCombatTarget();
             this.currentPath = List.of();
             this.currentGoal = null;
+            if (this.lastRoundNumber != arena.roundNumber()) {
+                this.lastRoundNumber = arena.roundNumber();
+                this.roundAssignedGoal = null;
+                this.localAreaPenalties.clear();
+                this.stuckEscapeTicks = 0;
+            }
             if (this.lastBoughtRound != arena.roundNumber()) {
                 this.lastBoughtRound = arena.roundNumber();
                 this.executeRoundBuy(bridge, self);
@@ -219,6 +247,7 @@ public final class BotBrain {
         this.bot.abortMining();
         this.bot.stopUsingMainHandItem();
         this.equipBestWeapon();
+        this.tryReloadIfEmpty();
 
         final BotPosition desiredGoal = this.chooseNavigationGoal(arena, self);
         if (desiredGoal != null) {
@@ -267,15 +296,16 @@ public final class BotBrain {
         input.yaw = this.aim.yaw();
         input.pitch = this.aim.pitch();
 
-        // Movement during combat: counter-strafe/stop at mid-long range for TaCZ accuracy.
-        if (this.difficulty.counterStrafe() && dist > 6.0d) {
+        // Movement during combat: stop moving at mid-long range so TaCZ uses STAND/AIM accuracy
+        // instead of MOVE hip-fire spread.
+        if (this.difficulty.counterStrafe() && dist > 4.5d) {
             input.forwardImpulse = 0.0f;
             input.strafeImpulse = 0.0f;
             input.sprinting = false;
-            input.sneaking = dist > 20.0d;
+            input.sneaking = dist > 18.0d;
         } else {
-            input.forwardImpulse = dist > 12.0d ? 0.4f : (dist < 4.0d ? -0.4f : 0.0f);
-            input.strafeImpulse = ((this.tickCounter / 12) % 2 == 0) ? 0.65f : -0.65f;
+            input.forwardImpulse = dist > 12.0d ? 0.4f : (dist < 3.5d ? -0.4f : 0.0f);
+            input.strafeImpulse = ((this.tickCounter / 12) % 2 == 0) ? 0.55f : -0.55f;
             input.sprinting = false;
             input.sneaking = false;
         }
@@ -283,28 +313,24 @@ public final class BotBrain {
 
         final ItemStack held = this.bot.getMainHandItem();
         if (this.weapons.isGun(held)) {
-            if (this.difficulty.useAds() && dist > 10.0d) {
-                this.weapons.setAiming(this.bot, true);
-            } else {
-                this.weapons.setAiming(this.bot, false);
-            }
-
             final int ammo = this.weapons.currentMagazineAmmo(held);
-            if (ammo == 0) {
-                if (this.reloadCooldownTicks <= 0) {
-                    this.weapons.reload(this.bot);
-                    this.reloadCooldownTicks = 40;
-                } else {
-                    this.reloadCooldownTicks--;
-                }
+            if (ammo == 0 || this.weapons.isReloading(this.bot)) {
+                this.weapons.setAiming(this.bot, false);
+                this.tryReloadIfEmpty();
                 return;
             }
             if (this.reloadCooldownTicks > 0) {
                 this.reloadCooldownTicks--;
             }
 
+            if (this.difficulty.useAds() && dist > 8.0d) {
+                this.weapons.setAiming(this.bot, true);
+            } else {
+                this.weapons.setAiming(this.bot, false);
+            }
+
             final boolean reacted = (nowMs - this.targetFirstSeenMs) >= this.difficulty.reactionTimeMs();
-            final float alignTol = Math.max(4.0f, this.difficulty.aimNoiseDegrees() * 2.5f);
+            final float alignTol = Math.max(2.5f, this.difficulty.aimNoiseDegrees() * 2.0f);
             if (reacted && this.aim.isAligned(targetYaw, targetPitch, alignTol)) {
                 if (this.fireCooldownTicks <= 0) {
                     this.weapons.shoot(this.bot, input.pitch, input.yaw);
@@ -392,27 +418,30 @@ public final class BotBrain {
         if (this.lastKnownEnemyPos != null) {
             return this.lastKnownEnemyPos;
         }
-        if ("T".equals(self.team())) {
-            if (arena.c4().state() == C4BotSnapshot.State.PLANTED && arena.c4().position() != null) {
-                return arena.c4().position();
+        if ("T".equals(self.team())
+                && arena.c4().state() == C4BotSnapshot.State.PLANTED
+                && arena.c4().position() != null) {
+            return arena.c4().position();
+        }
+        // Pick a fresh random objective per round, and rotate to another site/spawn once reached.
+        if (this.roundAssignedGoal != null
+                && horizontalDistSq(this.bot.getX(), this.bot.getZ(),
+                this.roundAssignedGoal.x(), this.roundAssignedGoal.z()) < 6.25d) {
+            this.roundAssignedGoal = null;
+        }
+        if (this.roundAssignedGoal == null) {
+            final List<BotPosition> candidates = new java.util.ArrayList<>();
+            candidates.addAll(arena.c4PlantZones());
+            if ("T".equals(self.team())) {
+                candidates.addAll(arena.ctSpawns());
+            } else if ("CT".equals(self.team())) {
+                candidates.addAll(arena.tSpawns());
             }
-            if (!arena.c4PlantZones().isEmpty()) {
-                final int idx = Math.abs(this.bot.getUUID().hashCode()) % arena.c4PlantZones().size();
-                return arena.c4PlantZones().get(idx);
-            }
-            if (!arena.ctSpawns().isEmpty()) {
-                return arena.ctSpawns().getFirst();
-            }
-        } else if ("CT".equals(self.team())) {
-            if (!arena.c4PlantZones().isEmpty()) {
-                final int idx = Math.abs(this.bot.getUUID().hashCode()) % arena.c4PlantZones().size();
-                return arena.c4PlantZones().get(idx);
-            }
-            if (!arena.tSpawns().isEmpty()) {
-                return arena.tSpawns().getFirst();
+            if (!candidates.isEmpty()) {
+                this.roundAssignedGoal = candidates.get(this.random.nextInt(candidates.size()));
             }
         }
-        return null;
+        return this.roundAssignedGoal;
     }
 
     private void navigateToward(
@@ -425,24 +454,42 @@ public final class BotBrain {
             this.pathReplanCooldown--;
         }
 
+        // Brief back-up + strafe escape if stuck against a corner.
+        if (this.stuckEscapeTicks > 0) {
+            this.stuckEscapeTicks--;
+            input.forwardImpulse = -0.6f;
+            input.strafeImpulse = this.stuckEscapeStrafe * 0.8f;
+            input.sprinting = false;
+            input.sneaking = false;
+            input.jumping = (this.stuckEscapeTicks % 4 == 0);
+            return;
+        }
+
         final boolean goalChanged = this.currentGoal == null
                 || this.currentGoal.distanceSquared(goal) > 4.0d;
-        final boolean stuckReplan = this.bot.stuckTicks() >= 35;
+        final boolean stuckReplan = this.bot.stuckTicks() >= 25;
+
+        if (stuckReplan && !this.currentPath.isEmpty() && this.pathIndex < this.currentPath.size()) {
+            final int stuckAreaId = this.currentPath.get(this.pathIndex).areaId();
+            this.localAreaPenalties.merge(stuckAreaId, 45.0d, Double::sum);
+            this.stuckEscapeTicks = 8;
+            this.stuckEscapeStrafe = this.random.nextBoolean() ? 1.0f : -1.0f;
+            this.bot.resetStuckTicks();
+            this.currentPath = List.of();
+            return;
+        }
 
         if (navMesh != null && (goalChanged || this.currentPath.isEmpty()
-                || this.pathReplanCooldown == 0 || stuckReplan)) {
+                || this.pathReplanCooldown == 0)) {
             this.currentGoal = goal;
             this.currentPath = NavMeshPathfinder.findPath(
                     navMesh,
                     this.bot.getX(), this.bot.getY(), this.bot.getZ(),
                     goal.x(), goal.y(), goal.z(),
-                    null
+                    this.localAreaPenalties.isEmpty() ? null : this.localAreaPenalties
             );
             this.pathIndex = 0;
-            this.pathReplanCooldown = 20;
-            if (stuckReplan) {
-                this.bot.resetStuckTicks();
-            }
+            this.pathReplanCooldown = 25;
         }
 
         double waypointX = goal.x();
@@ -452,15 +499,39 @@ public final class BotBrain {
 
         if (!this.currentPath.isEmpty() && this.pathIndex < this.currentPath.size()) {
             NavMeshPathfinder.PathStep step = this.currentPath.get(this.pathIndex);
-            while (this.pathIndex < this.currentPath.size() - 1
-                    && horizontalDistSq(this.bot.getX(), this.bot.getZ(), step.x(), step.z()) < 1.3d) {
+            // Advance immediately if we are already inside step's NavArea (prevents circling
+            // back to touch a wide edge's fixed portal midpoint!) or within 1.2 blocks.
+            while (this.pathIndex < this.currentPath.size() - 1) {
+                final org.cubedstrike.bot.nav.NavArea stepArea =
+                        navMesh == null ? null : navMesh.area(step.areaId());
+                final boolean insideArea = stepArea != null
+                        && stepArea.contains(this.bot.getX(), this.bot.getY(), this.bot.getZ());
+                final boolean nearPortal = horizontalDistSq(
+                        this.bot.getX(), this.bot.getZ(), step.x(), step.z()) < 1.5d;
+                if (!insideArea && !nearPortal) {
+                    break;
+                }
                 this.pathIndex++;
                 step = this.currentPath.get(this.pathIndex);
             }
-            waypointX = step.x();
-            waypointY = step.y();
-            waypointZ = step.z();
             linkType = step.linkType();
+            final org.cubedstrike.bot.nav.NavArea targetArea =
+                    navMesh == null ? null : navMesh.area(step.areaId());
+            if (targetArea != null && this.pathIndex < this.currentPath.size() - 1) {
+                // Aim for the closest point inside targetArea (inset 0.5 blocks from walls)
+                // instead of forcing a detour to a wide edge's midpoint.
+                final double minX = targetArea.minX() + 0.5d;
+                final double maxX = Math.max(minX, targetArea.maxX() + 0.5d);
+                final double minZ = targetArea.minZ() + 0.5d;
+                final double maxZ = Math.max(minZ, targetArea.maxZ() + 0.5d);
+                waypointX = Mth.clamp(this.bot.getX(), minX, maxX);
+                waypointZ = Mth.clamp(this.bot.getZ(), minZ, maxZ);
+                waypointY = targetArea.y();
+            } else {
+                waypointX = step.x();
+                waypointY = step.y();
+                waypointZ = step.z();
+            }
         }
 
         final double dx = waypointX - this.bot.getX();
@@ -611,6 +682,27 @@ public final class BotBrain {
             }
         }
         return false;
+    }
+
+    private void tryReloadIfEmpty() {
+        final ItemStack held = this.bot.getMainHandItem();
+        if (!this.weapons.isGun(held)) {
+            return;
+        }
+        if (this.weapons.currentMagazineAmmo(held) != 0) {
+            return;
+        }
+        if (this.weapons.isReloading(this.bot)) {
+            return;
+        }
+        if (this.reloadCooldownTicks <= 0) {
+            // Ensure TaCZ currentGunItem is bound to the active slot before calling reload(),
+            // and retry every 5 ticks so post-shot shootCoolDown() never swallows the reload.
+            this.weapons.reload(this.bot);
+            this.reloadCooldownTicks = 5;
+        } else {
+            this.reloadCooldownTicks--;
+        }
     }
 
     private void equipBestWeapon() {

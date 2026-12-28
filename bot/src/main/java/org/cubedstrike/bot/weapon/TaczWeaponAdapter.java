@@ -28,6 +28,9 @@ public final class TaczWeaponAdapter implements WeaponAdapter {
     private final Method shootMethod;
     private final Method reloadMethod;
     private final Method getSynIsAimingMethod;
+    private final Method getSynReloadStateMethod;
+    private final Method reloadStateTypeMethod;
+    private final Method stateTypeIsReloadingMethod;
 
     public TaczWeaponAdapter() {
         Method mFrom = null;
@@ -36,6 +39,9 @@ public final class TaczWeaponAdapter implements WeaponAdapter {
         Method mShoot = null;
         Method mReload = null;
         Method mIsAiming = null;
+        Method mReloadState = null;
+        Method mReloadStateType = null;
+        Method mIsReloading = null;
         boolean ok = false;
         try {
             final Class<?> opClass = Class.forName(GUN_OPERATOR_CLASS);
@@ -49,6 +55,15 @@ public final class TaczWeaponAdapter implements WeaponAdapter {
             } catch (final NoSuchMethodException ignored) {
                 mIsAiming = null;
             }
+            try {
+                mReloadState = opClass.getMethod("getSynReloadState");
+                mReloadStateType = mReloadState.getReturnType().getMethod("getStateType");
+                mIsReloading = mReloadStateType.getReturnType().getMethod("isReloading");
+            } catch (final Throwable ignored) {
+                mReloadState = null;
+                mReloadStateType = null;
+                mIsReloading = null;
+            }
             ok = true;
             LOGGER.info("TaCZ IGunOperator detected; Bot TaCZ weapon adapter enabled.");
         } catch (final Throwable ignored) {
@@ -61,6 +76,9 @@ public final class TaczWeaponAdapter implements WeaponAdapter {
         this.shootMethod = mShoot;
         this.reloadMethod = mReload;
         this.getSynIsAimingMethod = mIsAiming;
+        this.getSynReloadStateMethod = mReloadState;
+        this.reloadStateTypeMethod = mReloadStateType;
+        this.stateTypeIsReloadingMethod = mIsReloading;
     }
 
     public boolean isAvailable() {
@@ -164,6 +182,31 @@ public final class TaczWeaponAdapter implements WeaponAdapter {
     }
 
     @Override
+    public boolean isReloading(final ServerPlayer bot) {
+        if (!this.available || this.getSynReloadStateMethod == null || bot == null) {
+            return false;
+        }
+        final Object op = this.operator(bot);
+        if (op == null) {
+            return false;
+        }
+        try {
+            final Object state = this.getSynReloadStateMethod.invoke(op);
+            if (state == null) {
+                return false;
+            }
+            final Object type = this.reloadStateTypeMethod.invoke(state);
+            if (type == null) {
+                return false;
+            }
+            final Object res = this.stateTypeIsReloadingMethod.invoke(type);
+            return res instanceof Boolean b && b;
+        } catch (final Throwable ignored) {
+            return false;
+        }
+    }
+
+    @Override
     public int currentMagazineAmmo(final ItemStack stack) {
         if (stack == null || stack.isEmpty()) {
             return -1;
@@ -173,10 +216,11 @@ public final class TaczWeaponAdapter implements WeaponAdapter {
             return -1;
         }
         final CompoundTag tag = custom.copyTag();
-        if (!tag.contains("GunCurrentAmmoCount")) {
+        if (!tag.contains("GunId")) {
             return -1;
         }
-        return tag.getInt("GunCurrentAmmoCount");
+        // TaCZ treats a gun without GunCurrentAmmoCount as empty (0).
+        return tag.contains("GunCurrentAmmoCount") ? tag.getInt("GunCurrentAmmoCount") : 0;
     }
 
     private Object operator(final ServerPlayer bot) {

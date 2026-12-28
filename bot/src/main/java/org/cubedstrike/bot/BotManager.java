@@ -116,6 +116,7 @@ public final class BotManager {
         final CommonListenerCookie cookie = CommonListenerCookie.createInitial(profile, false);
 
         try {
+            bridge.prepareBotLogin(botId, botName);
             server.getPlayerList().placeNewPlayer(connection, bot, cookie);
             bot.connection = new BotPacketListener(
                     server, connection, bot, cookie,
@@ -130,6 +131,11 @@ public final class BotManager {
             this.removeFromPlayerList(server, bot, connection);
             return joinRes;
         }
+        bot.setGameMode(net.minecraft.world.level.GameType.ADVENTURE);
+        bot.getAbilities().invulnerable = false;
+        bot.getAbilities().instabuild = false;
+        bot.getAbilities().mayfly = false;
+        bot.getAbilities().flying = false;
 
         final BotBrain brain = new BotBrain(bot, this.weapons, difficulty);
         this.bots.put(botId, new ManagedBot(bot, connection, brain, arenaName));
@@ -205,10 +211,17 @@ public final class BotManager {
                     staleBots.add(bot.getUUID());
                     continue;
                 }
+                // If the arena closed or removed the bot (e.g. match finished), auto-kick it
+                // so bots never linger in the overworld hub after a match.
+                final Optional<String> activeArena = bridge.arenaOfPlayer(bot.getUUID());
+                if (activeArena.isEmpty()) {
+                    staleBots.add(bot.getUUID());
+                    continue;
+                }
                 final ArenaBotSnapshot snapshot = snapshotCache.computeIfAbsent(
-                        entry.arenaName(),
+                        activeArena.get(),
                         name -> bridge.arenaSnapshot(name).orElse(null));
-                final NavMesh navMesh = this.navMeshes.get(entry.arenaName()).orElse(null);
+                final NavMesh navMesh = this.navMeshes.get(activeArena.get()).orElse(null);
                 try {
                     entry.brain().tick(bridge, snapshot, navMesh);
                 } catch (final Throwable t) {

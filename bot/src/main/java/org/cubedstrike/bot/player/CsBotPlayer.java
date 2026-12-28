@@ -142,7 +142,15 @@ public final class CsBotPlayer extends ServerPlayer {
     @Override
     public void tick() {
         super.tick();
-        if (this.isRemoved() || !this.isAlive()) {
+        if (this.isRemoved()) {
+            return;
+        }
+        // Drive ServerPlayer#doTick() every server tick (normally called by
+        // ServerGamePacketListenerImpl#tick() for real TCP clients). This decrements
+        // spawnInvulnerableTime, ticks TaCZ reload/aim/draw timers, item use (C4 eating),
+        // hurt invulnerability frames, and potion effects.
+        this.doTick();
+        if (!this.isAlive()) {
             return;
         }
         this.stepBotPhysics();
@@ -202,6 +210,11 @@ public final class CsBotPlayer extends ServerPlayer {
         // Execute vanilla LivingEntity/Player physics (gravity, collisions, step-up, friction).
         this.travel(new Vec3(this.xxa, 0.0d, this.zza));
 
+        // Apply vanilla entity-to-entity pushing and break exact-coordinate deadlocks
+        // (vanilla Entity#push ignores pairs with horizontal delta < 0.01).
+        this.pushEntities();
+        this.separateExactOverlaps();
+
         // Track stuck state when movement is requested but horizontal progress stalls.
         final boolean wantsMove = Math.abs(forward) > 0.05f || Math.abs(strafe) > 0.05f;
         if (wantsMove) {
@@ -216,6 +229,20 @@ public final class CsBotPlayer extends ServerPlayer {
         } else {
             this.stuckTicks = 0;
             this.lastMovementCheckPos = this.position();
+        }
+    }
+
+    private void separateExactOverlaps() {
+        for (final net.minecraft.world.entity.Entity other : this.level().getEntities(
+                this, this.getBoundingBox().inflate(0.05d),
+                e -> e != this && e.isPushable() && e.isAlive())) {
+            final double dx = this.getX() - other.getX();
+            final double dz = this.getZ() - other.getZ();
+            final double maxDelta = Math.max(Math.abs(dx), Math.abs(dz));
+            if (maxDelta < 0.015d) {
+                final double angle = (this.getUUID().getLeastSignificantBits() & 0xFF) * (Math.PI * 2.0d / 256.0d);
+                this.push(Math.cos(angle) * 0.05d, 0.0d, Math.sin(angle) * 0.05d);
+            }
         }
     }
 }
