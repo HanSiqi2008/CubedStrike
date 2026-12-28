@@ -850,9 +850,22 @@ public final class GameManager {
 
     public Optional<String> forceStart(final ServerPlayer player) {
         final String name = this.playerArenas.get(player.uniqueId());
-        final ArenaRuntime arena = name == null ? null : this.arenas.get(name);
-        if (arena == null || arena.phase() != GamePhase.LOBBY) {
+        if (name == null) {
             return Optional.of("你不在等待中的竞技场。");
+        }
+        return this.forceStart(name);
+    }
+
+    public Optional<String> forceStart(final String arenaName) {
+        if (arenaName == null || arenaName.isBlank()) {
+            return Optional.of("请指定竞技场名称。");
+        }
+        final ArenaRuntime arena = this.arenas.get(arenaName);
+        if (arena == null) {
+            return Optional.of("竞技场不存在: " + arenaName);
+        }
+        if (arena.phase() != GamePhase.LOBBY) {
+            return Optional.of("竞技场 '" + arenaName + "' 当前不在等待阶段。");
         }
         if (arena.players().size() < arena.config().rule().minPlayer()) {
             return Optional.of("玩家人数不足。");

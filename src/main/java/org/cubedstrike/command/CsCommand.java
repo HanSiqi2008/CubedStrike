@@ -74,7 +74,7 @@ public final class CsCommand implements Command.Raw {
                 case "enablearena" -> this.setEnabled(cause, rest, true);
                 case "disablearena" -> this.setEnabled(cause, rest, false);
                 case "rmarena" -> this.removeArena(cause, rest);
-                case "forcestart" -> this.forceStart(cause);
+                case "forcestart" -> this.forceStart(cause, rest);
                 case "reload" -> this.reload(cause, rest);
                 case "setwaitinglobby" -> this.setPlace(cause, "lobby");
                 case "tspawn" -> this.setPlace(cause, "t");
@@ -271,12 +271,22 @@ public final class CsCommand implements Command.Raw {
         return CommandResult.success();
     }
 
-    private CommandResult forceStart(final CommandCause cause) {
+    private CommandResult forceStart(final CommandCause cause, final String arenaName) {
         this.requireAdmin(cause, "cs.forcestart");
-        final ServerPlayer player = this.player(cause);
-        this.games.forceStart(player).ifPresent(message -> {
+        final Optional<String> error;
+        if (arenaName != null && !arenaName.isBlank()) {
+            error = this.games.forceStart(arenaName.trim());
+        } else {
+            final ServerPlayer player = this.player(cause);
+            error = this.games.forceStart(player);
+        }
+        error.ifPresent(message -> {
             throw new IllegalStateException(message);
         });
+        if (arenaName != null && !arenaName.isBlank()) {
+            cause.sendMessage(Component.text(
+                    "已强制开始竞技场: " + arenaName.trim(), NamedTextColor.GREEN));
+        }
         return CommandResult.success();
     }
 
@@ -435,7 +445,7 @@ public final class CsCommand implements Command.Raw {
             return ROOT_COMMANDS.stream().filter(value -> value.startsWith(raw))
                     .map(CommandCompletion::of).toList();
         }
-        if (Set.of("join", "spectate", "enablearena", "disablearena", "rmarena",
+        if (Set.of("join", "spectate", "forcestart", "enablearena", "disablearena", "rmarena",
                 "setuparena").contains(parts[0])) {
             final String prefix = parts[1];
             return this.configs.arenas().keySet().stream()
@@ -472,7 +482,7 @@ public final class CsCommand implements Command.Raw {
 
     private Component help() {
         return Component.text("""
-                /cs gui | join <arena> | spectate <arena> | leave | forcestart
+                /cs gui | join <arena> | spectate <arena> | leave | forcestart [arena]
                 /cs setuparena <arena> | setwaitinglobby | tspawn | ctspawn | c4pos | save
                 /cs enablearena|disablearena|rmarena <arena>
                 /cs reload [main|shop|arena|all]
