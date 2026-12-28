@@ -206,42 +206,30 @@ public final class ShopMenuService {
         }
     }
 
-    private void buy(final ServerPlayer player, final MenuSession session,
-            final ShopDefinition product) {
-        final ArenaRuntime arena = session.gate().arena(session.arenaName());
+    public Optional<String> purchaseDirect(final ServerPlayer player,
+            final ArenaRuntime arena, final ShopDefinition product,
+            final PurchaseGate gate) {
         if (arena == null) {
-            this.message(player, "竞技场已结束。", NamedTextColor.RED);
-            return;
+            return Optional.of("竞技场已结束。");
         }
-        final Optional<String> denied = session.gate().check(player, arena);
+        final Optional<String> denied = gate.check(player, arena);
         if (denied.isPresent()) {
-            this.plugin.logger().debug("[shop] buy {} denied: {}", player.name(),
-                    denied.get());
-            this.message(player, denied.get(), NamedTextColor.RED);
-            return;
+            return denied;
         }
         final PlayerMatchState state = arena.player(player.uniqueId());
         if (state == null) {
-            return;
+            return Optional.of("玩家不在竞技场中。");
         }
         if (state.money() < product.cost()) {
-            this.plugin.logger().debug("[shop] buy {} rejected: money {} < {}",
-                    player.name(), state.money(), product.cost());
-            this.message(player, "经济点不足！", NamedTextColor.RED);
-            return;
+            return Optional.of("经济点不足！");
         }
         final InventoryService.PurchasePlan plan =
                 this.inventories.planPurchase(player, product.items());
         if (!plan.success()) {
-            this.plugin.logger().debug("[shop] buy {} plan failed: {}",
-                    player.name(), plan.error());
-            this.message(player, plan.error(), NamedTextColor.RED);
-            return;
+            return Optional.of(plan.error());
         }
         if (!this.inventories.applyPurchase(player, plan)) {
-            this.plugin.logger().debug("[shop] buy {} apply failed", player.name());
-            this.message(player, "购买失败，背包未扣除经济点。", NamedTextColor.RED);
-            return;
+            return Optional.of("购买失败，背包未扣除经济点。");
         }
         state.money(state.money() - product.cost());
         if (arena.analyzer() != null) {
@@ -258,6 +246,28 @@ public final class ShopMenuService {
             arena.analyzer().recordBuy(
                     player.uniqueId(), product.fileName(), product.cost(), boughtItems);
         }
+        return Optional.empty();
+    }
+
+    public static String extractItemDetail(final String component) {
+        if (component == null || component.isBlank()) {
+            return null;
+        }
+        final java.util.regex.Matcher matcher = DETAIL_ID_PATTERN.matcher(component);
+        return matcher.find() ? matcher.group(1) : null;
+    }
+
+    private void buy(final ServerPlayer player, final MenuSession session,
+            final ShopDefinition product) {
+        final ArenaRuntime arena = session.gate().arena(session.arenaName());
+        final Optional<String> error =
+                this.purchaseDirect(player, arena, product, session.gate());
+        if (error.isPresent()) {
+            this.plugin.logger().debug("[shop] buy {} denied: {}",
+                    player.name(), error.get());
+            this.message(player, error.get(), NamedTextColor.RED);
+            return;
+        }
         this.plugin.logger().debug("[shop] buy {} ok: {} for {}", player.name(),
                 product.name(), product.cost());
         this.message(player, "已购买 " + product.name(), NamedTextColor.GREEN);
@@ -271,14 +281,6 @@ public final class ShopMenuService {
     private static final java.util.regex.Pattern DETAIL_ID_PATTERN =
             java.util.regex.Pattern.compile(
                     "(?:GunId|AmmoId|MeleeWeaponId|ThrowableId|AttachmentId)\\s*:\\s*\"([^\"]+)\"");
-
-    private static String extractItemDetail(final String component) {
-        if (component == null || component.isBlank()) {
-            return null;
-        }
-        final java.util.regex.Matcher matcher = DETAIL_ID_PATTERN.matcher(component);
-        return matcher.find() ? matcher.group(1) : null;
-    }
 
     private static String describe(final ItemStack stack) {
         return stack == null || stack.isEmpty() ? "empty" : String.valueOf(stack.type());

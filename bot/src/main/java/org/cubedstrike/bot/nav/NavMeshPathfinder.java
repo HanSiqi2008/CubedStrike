@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package org.cubedstrike.bot.nav;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.PriorityQueue;
+
+/**
+ * A* pathfinder operating on a baked {@link NavMesh} with optional dynamic area danger weights.
+ */
+public final class NavMeshPathfinder {
+
+    public record PathStep(
+            int areaId,
+            NavLinkType linkType,
+            double x,
+            double y,
+            double z
+    ) {
+    }
+
+    private NavMeshPathfinder() {
+    }
+
+    public static List<PathStep> findPath(
+            final NavMesh mesh,
+            final double startX,
+            final double startY,
+            final double startZ,
+            final double goalX,
+            final double goalY,
+            final double goalZ,
+            final Map<Integer, Double> areaDangerWeights
+    ) {
+        if (mesh == null || mesh.areaCount() == 0) {
+            return List.of();
+        }
+        final NavArea start = mesh.findNearestArea(startX, startY, startZ);
+        final NavArea goal = mesh.findNearestArea(goalX, goalY, goalZ);
+        if (start == null || goal == null) {
+            return List.of();
+        }
+        if (start.id() == goal.id()) {
+            return List.of(new PathStep(goal.id(), NavLinkType.WALK, goalX, goalY, goalZ));
+        }
+
+        final Map<Integer, Double> gScore = new HashMap<>();
+        final Map<Integer, Integer> cameFromArea = new HashMap<>();
+        final Map<Integer, NavConnection> cameFromConn = new HashMap<>();
+        final PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(Node::f));
+
+        gScore.put(start.id(), 0.0d);
+        open.add(new Node(start.id(), heuristic(start, goal)));
+
+        while (!open.isEmpty()) {
+            final Node current = open.poll();
+            if (current.areaId == goal.id()) {
+                return reconstruct(cameFromArea, cameFromConn, start.id(), goal.id(),
+                        goalX, goalY, goalZ);
+            }
+            final NavArea area = mesh.area(current.areaId);
+            if (area == null) {
+                continue;
+            }
+            final double currentG = gScore.getOrDefault(current.areaId, Double.MAX_VALUE);
+            for (final NavConnection conn : area.connections()) {
+                final NavArea next = mesh.area(conn.targetAreaId());
+                if (next == null) {
+                    continue;
+                }
+                final double stepDist = dist(
+                        area.centerX(), area.centerY(), area.centerZ(),
+                        next.centerX(), next.centerY(), next.centerZ());
+                final double danger = areaDangerWeights == null
+                        ? 0.0d
+                        : areaDangerWeights.getOrDefault(next.id(), 0.0d);
+                final double tentativeG = currentG
+                        + stepDist * conn.type().costMultiplier()
+                        + danger;
+                if (tentativeG < gScore.getOrDefault(next.id(), Double.MAX_VALUE)) {
+                    gScore.put(next.id(), tentativeG);
+                    cameFromArea.put(next.id(), area.id());
+                    cameFromConn.put(next.id(), conn);
+                    open.add(new Node(next.id(), tentativeG + heuristic(next, goal)));
+                }
+            }
+        }
+        return List.of();
+    }
+
+    private static List<PathStep> reconstruct(
+            final Map<Integer, Integer> cameFromArea,
+            final Map<Integer, NavConnection> cameFromConn,
+            final int startId,
+            final int goalId,
+            final double goalX,
+            final double goalY,
+            final double goalZ
+    ) {
+        final List<PathStep> steps = new ArrayList<>();
+        steps.add(new PathStep(goalId, NavLinkType.WALK, goalX, goalY, goalZ));
+        int cursor = goalId;
+        while (cursor != startId) {
+            final NavConnection conn = cameFromConn.get(cursor);
+            final Integer prev = cameFromArea.get(cursor);
+            if (conn == null || prev == null) {
+                break;
+            }
+            steps.add(new PathStep(cursor, conn.type(),
+                    conn.portalX(), conn.portalY(), conn.portalZ()));
+            cursor = prev;
+        }
+        Collections.reverse(steps);
+        return steps;
+    }
+
+    private static double heuristic(final NavArea a, final NavArea b) {
+        return dist(a.centerX(), a.centerY(), a.centerZ(), b.centerX(), b.centerY(), b.centerZ());
+    }
+
+    private static double dist(
+            final double x1, final double y1, final double z1,
+            final double x2, final double y2, final double z2
+    ) {
+        final double dx = x1 - x2;
+        final double dy = y1 - y2;
+        final double dz = z1 - z2;
+        return Math.sqrt(dx * dx + dy * dy + dz * dz);
+    }
+
+    private record Node(int areaId, double f) {
+    }
+}

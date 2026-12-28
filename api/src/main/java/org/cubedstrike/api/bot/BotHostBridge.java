@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package org.cubedstrike.api.bot;
+
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+/**
+ * Host bridge exposed by CubedStrike (Sponge) for the optional NeoForge bot extension.
+ *
+ * <p>Provides direct server-authoritative match snapshots and controlled match actions
+ * (join, leave, team preference, shop purchase, team radio) without duplicating host
+ * game rules inside the bot mod.</p>
+ */
+public interface BotHostBridge {
+
+    List<String> listEnabledArenas();
+
+    Optional<ArenaBotSnapshot> arenaSnapshot(String arenaName);
+
+    Optional<String> arenaOfPlayer(UUID playerId);
+
+    Optional<BotPlayerSnapshot> playerSnapshot(UUID playerId);
+
+    List<ActiveSmokeSnapshot> activeSmokes(String arenaName);
+
+    long remainingFlashMs(UUID playerId);
+
+    BotActionResult joinArena(UUID botId, String arenaName, String preferredTeam);
+
+    BotActionResult leaveArena(UUID botId);
+
+    BotActionResult purchaseItem(UUID botId, String shopEntryId);
+
+    List<ShopCatalogItem> availableShopItems(UUID botId);
+
+    void sendTeamRadio(UUID botId, String message);
+}

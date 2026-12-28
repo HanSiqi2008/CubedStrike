@@ -34,7 +34,7 @@ public final class CsCommand implements Command.Raw {
     private static final List<String> ROOT_COMMANDS = List.of(
             "gui", "join", "spectate", "leave", "setuparena", "enablearena",
             "disablearena", "rmarena", "forcestart", "reload",
-            "setwaitinglobby", "tspawn", "ctspawn", "c4pos", "save");
+            "setwaitinglobby", "tspawn", "ctspawn", "c4pos", "bake", "save");
 
     private final PluginContainer plugin;
     private final CubedStrikeConfigStore configs;
@@ -80,6 +80,7 @@ public final class CsCommand implements Command.Raw {
                 case "tspawn" -> this.setPlace(cause, "t");
                 case "ctspawn" -> this.setPlace(cause, "ct");
                 case "c4pos" -> this.setPlace(cause, "c4");
+                case "bake" -> this.bakeNav(cause);
                 case "save" -> this.save(cause);
                 default -> {
                     cause.sendMessage(this.help());
@@ -370,6 +371,35 @@ public final class CsCommand implements Command.Raw {
         return CommandResult.success();
     }
 
+    private CommandResult bakeNav(final CommandCause cause) {
+        this.requireAdmin(cause, "cs.setuparena");
+        final ServerPlayer player = this.player(cause);
+        final String name = this.games.setupArenaFor(player)
+                .orElseThrow(() -> new IllegalStateException("请先执行 /cs setuparena。"));
+        if (!player.world().key().equals(
+                org.multiworldplatform.MultiWorldPlatform.api().keyForName(name))) {
+            throw new IllegalStateException("你不在该竞技场维度。");
+        }
+        final var service = org.cubedstrike.api.PlatformSpecializedRegistry
+                .botNavBakeService()
+                .orElseThrow(() -> new IllegalStateException(
+                        "未安装 CubedStrike Bot 扩展，无法烘焙导航网格。"));
+        this.message(player, "正在烘焙 " + name + " 导航网格（后台线程合并与保存）...",
+                NamedTextColor.YELLOW);
+        service.bakeArenaNav(name).whenComplete((result, error) -> this.onServer(() -> {
+            if (error != null) {
+                this.message(player, "烘焙导航网格失败: " + rootMessage(error),
+                        NamedTextColor.RED);
+            } else if (result == null || !result.success()) {
+                this.message(player, "烘焙导航网格失败: "
+                        + (result == null ? "未知错误" : result.message()), NamedTextColor.RED);
+            } else {
+                this.message(player, result.message(), NamedTextColor.GREEN);
+            }
+        }));
+        return CommandResult.success();
+    }
+
     private CommandResult save(final CommandCause cause) {
         this.requireAdmin(cause, "cs.setuparena");
         final ServerPlayer player = this.player(cause);
@@ -473,7 +503,7 @@ public final class CsCommand implements Command.Raw {
     private Component help() {
         return Component.text("""
                 /cs gui | join <arena> | spectate <arena> | leave | forcestart
-                /cs setuparena <arena> | setwaitinglobby | tspawn | ctspawn | c4pos | save
+                /cs setuparena <arena> | setwaitinglobby | tspawn | ctspawn | c4pos | bake | save
                 /cs enablearena|disablearena|rmarena <arena>
                 /cs reload [main|shop|arena|all]
                 /shout <message>""");

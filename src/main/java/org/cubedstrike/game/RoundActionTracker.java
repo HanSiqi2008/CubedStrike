@@ -51,18 +51,50 @@ public final class RoundActionTracker {
     }
 
     public boolean isPlayerFlashed(final UUID playerId, final long nowMs) {
+        return this.remainingFlashMs(playerId, nowMs) > 0L;
+    }
+
+    public long remainingFlashMs(final UUID playerId, final long nowMs) {
         if (playerId == null || this.actions.isEmpty()) {
-            return false;
+            return 0L;
         }
+        long maxRemaining = 0L;
         for (int i = this.actions.size() - 1; i >= 0; i--) {
             final ExtraGameActionEvent event = this.actions.get(i);
             if (event.type() == ExtraGameActionType.PLAYER_FLASHED
                     && playerId.equals(event.targetId())
                     && event.isActiveAt(nowMs)) {
-                return true;
+                final long remaining = (event.timestampMs() + event.durationMs()) - nowMs;
+                if (remaining > maxRemaining) {
+                    maxRemaining = remaining;
+                }
             }
         }
-        return false;
+        return maxRemaining;
+    }
+
+    public List<ExtraGameActionEvent> activeSmokes(final long nowMs) {
+        if (this.actions.isEmpty()) {
+            return List.of();
+        }
+        final List<ExtraGameActionEvent> active = new ArrayList<>();
+        for (final ExtraGameActionEvent event : this.actions) {
+            if (!event.hasPosition() || event.radius() <= 0.0d) {
+                continue;
+            }
+            if (event.type() == ExtraGameActionType.SMOKE_DEPLOYED && event.isActiveAt(nowMs)) {
+                active.add(event);
+            } else if (event.type() == ExtraGameActionType.SMOKE_CLEARED) {
+                final double rSq = event.radius() * event.radius();
+                active.removeIf(smoke -> {
+                    final double dx = smoke.x() - event.x();
+                    final double dy = smoke.y() - event.y();
+                    final double dz = smoke.z() - event.z();
+                    return (dx * dx + dy * dy + dz * dz) <= rSq;
+                });
+            }
+        }
+        return active;
     }
 
     public boolean reloadedRecently(final UUID playerId, final long nowMs,

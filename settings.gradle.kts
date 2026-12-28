@@ -6,4 +6,4 @@ pluginManagement {
 }
 
 rootProject.name = "CubedStrike"
-include("api", "neoforge")
+include("api", "neoforge", "bot")

@@ -17,6 +17,7 @@ import org.cubedstrike.listener.GameEventListener;
 import org.cubedstrike.map.ArenaMapService;
 import org.cubedstrike.platform.NoOpExtraGameActionProvider;
 import org.cubedstrike.platform.SpongeArenaCleanupProvider;
+import org.cubedstrike.platform.SpongeBotHostBridge;
 import org.cubedstrike.platform.SpongeCombatActionGuard;
 import org.cubedstrike.platform.SpongeDamageInfoProvider;
 import org.cubedstrike.platform.SpongeItemCreationProvider;
@@ -100,6 +101,8 @@ public final class CubedStrikePlugin {
         });
         PlatformSpecializedRegistry.setCombatActionHandler(this.games::handleCombatAction);
         PlatformSpecializedRegistry.setExtraGameActionHandler(this.games::handleExtraGameAction);
+        PlatformSpecializedRegistry.setBotHostBridge(
+                new SpongeBotHostBridge(this.configs, this.games, this.inventories));
         PlatformSpecializedRegistry.registerDamageInfoProvider(
                 this.spongeDamageProvider,
                 PlatformSpecializedRegistry.IMPL_PRIORITY_BASE);

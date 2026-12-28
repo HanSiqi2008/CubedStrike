@@ -1,0 +1,12 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "org.cubedstrike.bot.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "server": [
+    "PlayerListBotMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
