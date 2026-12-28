@@ -103,12 +103,20 @@ public final class NavMeshManager {
             public boolean canCrossEdge(final int cx, final int y, final int cz, final int nx, final int nz) {
                 return canCrossBlockEdge(level, cursor, cx, y, cz, nx, nz);
             }
+
+            @Override
+            public boolean isClimbable(final int x, final int y, final int z) {
+                cursor.set(x, y, z);
+                return level.getBlockState(cursor).is(net.minecraft.tags.BlockTags.CLIMBABLE);
+            }
         };
+        final List<NavMeshBaker.BombSiteZone> bombSites = collectBombSites(snapshot);
         final NavMesh mesh = NavMeshBaker.bake(
                 snapshot.arenaName(),
                 seeds,
                 sampler,
-                NavMeshBaker.DEFAULT_MAX_CELLS
+                NavMeshBaker.DEFAULT_MAX_CELLS,
+                bombSites
         );
         applyTacticalTags(mesh, snapshot);
         this.loaded.put(snapshot.arenaName(), mesh);
@@ -157,6 +165,18 @@ public final class NavMeshManager {
         return seeds;
     }
 
+    private static List<NavMeshBaker.BombSiteZone> collectBombSites(final ArenaBotSnapshot snapshot) {
+        final List<NavMeshBaker.BombSiteZone> sites = new ArrayList<>();
+        final double radius = Math.max(0.5d, snapshot.c4PlantRadius());
+        int idx = 0;
+        for (final BotPosition p : snapshot.c4PlantZones()) {
+            sites.add(new NavMeshBaker.BombSiteZone(
+                    p.x(), p.y(), p.z(), radius, "SITE_" + (char) ('A' + (idx % 26))));
+            idx++;
+        }
+        return sites;
+    }
+
     private static void applyTacticalTags(final NavMesh mesh, final ArenaBotSnapshot snapshot) {
         for (final BotPosition p : snapshot.ctSpawns()) {
             final NavArea area = mesh.findNearestArea(p.x(), p.y(), p.z());
@@ -170,13 +190,25 @@ public final class NavMeshManager {
                 area.flags().add("T_SPAWN");
             }
         }
+        // BOMB_SITE areas are partitioned strictly during bake; only fall back to nearest area
+        // if a configured site has no baked BOMB_SITE area yet.
         int siteIdx = 0;
         for (final BotPosition p : snapshot.c4PlantZones()) {
-            final NavArea area = mesh.findNearestArea(p.x(), p.y(), p.z());
-            if (area != null) {
-                area.flags().add("BOMB_SITE");
-                if (area.placeName().isEmpty()) {
-                    area.setPlaceName("SITE_" + (char) ('A' + (siteIdx % 26)));
+            final String siteName = "SITE_" + (char) ('A' + (siteIdx % 26));
+            boolean hasSiteArea = false;
+            for (final NavArea area : mesh.areas()) {
+                if (area.flags().contains("BOMB_SITE") && siteName.equals(area.placeName())) {
+                    hasSiteArea = true;
+                    break;
+                }
+            }
+            if (!hasSiteArea) {
+                final NavArea area = mesh.findNearestArea(p.x(), p.y(), p.z());
+                if (area != null) {
+                    area.flags().add("BOMB_SITE");
+                    if (area.placeName().isEmpty()) {
+                        area.setPlaceName(siteName);
+                    }
                 }
             }
             siteIdx++;

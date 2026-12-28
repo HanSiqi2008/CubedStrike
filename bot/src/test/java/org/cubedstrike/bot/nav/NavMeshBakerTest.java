@@ -264,4 +264,119 @@ final class NavMeshBakerTest {
         assertEquals(4, RectilinearPartitioner.partitionAll(withHole, null).size(),
                 "Room with 1x1 pillar hole should partition into 4 rectangles");
     }
+
+    @Test
+    void bombSiteZonesArePartitionedIndependently() {
+        final NavMeshBaker.WalkabilitySampler flatFloor = (x, y, z) ->
+                (y == 0 && x >= 0 && x < 10 && z >= 0 && z < 10)
+                        ? NavMeshBaker.SampledCell.walkable(0.0d)
+                        : NavMeshBaker.SampledCell.BLOCKED;
+        final List<NavMeshBaker.BombSiteZone> sites = List.of(
+                new NavMeshBaker.BombSiteZone(2.5d, 0.0d, 2.5d, 1.8d, "SITE_A"));
+        final NavMesh mesh = NavMeshBaker.bake(
+                "site_test",
+                List.of(new NavMeshBaker.SeedPoint(5, 0, 5)),
+                flatFloor,
+                1000,
+                sites);
+
+        final List<NavArea> siteAreas = mesh.areas().stream()
+                .filter(a -> a.flags().contains("BOMB_SITE"))
+                .toList();
+        assertFalse(siteAreas.isEmpty(), "Expected dedicated BOMB_SITE NavAreas");
+        for (final NavArea area : siteAreas) {
+            assertEquals("SITE_A", area.placeName());
+            for (int x = area.minX(); x <= area.maxX(); x++) {
+                for (int z = area.minZ(); z <= area.maxZ(); z++) {
+                    final double dx = (x + 0.5d) - 2.5d;
+                    final double dz = (z + 0.5d) - 2.5d;
+                    assertTrue(dx * dx + dz * dz <= 1.8d * 1.8d + 1e-6d,
+                            "Every cell inside a BOMB_SITE area must lie strictly inside plant radius");
+                }
+            }
+        }
+        final NavArea outside = mesh.findNearestArea(8.5d, 0.0d, 8.5d);
+        assertNotNull(outside);
+        assertFalse(outside.flags().contains("BOMB_SITE"),
+                "Outside area must not inherit BOMB_SITE flag");
+    }
+
+    @Test
+    void ladderColumnCreatesBidirectionalLadderLinks() {
+        // Bottom platform at y=0 (x=0..3, z=0..3), upper platform at y=5 (x=1..4, z=0..3),
+        // connected ONLY by a ladder column at (x=0, z=1, y=0..4).
+        final NavMeshBaker.WalkabilitySampler sampler = new NavMeshBaker.WalkabilitySampler() {
+            @Override
+            public NavMeshBaker.SampledCell sample(final int x, final int y, final int z) {
+                if (y == 0 && x >= 0 && x <= 3 && z >= 0 && z <= 3) {
+                    return NavMeshBaker.SampledCell.walkable(0.0d);
+                }
+                if (y == 5 && x >= 1 && x <= 4 && z >= 0 && z <= 3) {
+                    return NavMeshBaker.SampledCell.walkable(5.0d);
+                }
+                return NavMeshBaker.SampledCell.BLOCKED;
+            }
+
+            @Override
+            public boolean isClimbable(final int x, final int y, final int z) {
+                return x == 0 && z == 1 && y >= 0 && y <= 4;
+            }
+        };
+
+        final NavMesh mesh = NavMeshBaker.bake(
+                "ladder_test",
+                List.of(new NavMeshBaker.SeedPoint(2, 0, 2)),
+                sampler,
+                1000);
+
+        final NavArea bottom = mesh.findNearestArea(2.5d, 0.0d, 2.5d);
+        final NavArea top = mesh.findNearestArea(3.5d, 5.0d, 2.5d);
+        assertNotNull(bottom);
+        assertNotNull(top);
+        assertTrue(bottom.id() != top.id(), "Bottom and top platforms must be distinct areas");
+        assertEquals(0.0d, bottom.y(), 0.01d);
+        assertEquals(5.0d, top.y(), 0.01d);
+
+        final List<NavMeshPathfinder.PathStep> pathUp = NavMeshPathfinder.findPath(
+                mesh, 2.5d, 0.0d, 2.5d, 3.5d, 5.0d, 2.5d, null);
+        assertTrue(pathUp.stream().anyMatch(s -> s.linkType() == NavLinkType.LADDER),
+                "Path from bottom to upper platform must use LADDER link");
+
+        final List<NavMeshPathfinder.PathStep> pathDown = NavMeshPathfinder.findPath(
+                mesh, 3.5d, 5.0d, 2.5d, 2.5d, 0.0d, 2.5d, null);
+        assertTrue(pathDown.stream().anyMatch(s -> s.linkType() == NavLinkType.LADDER),
+                "Path from upper to bottom platform must use LADDER link");
+    }
+
+    @Test
+    void funnelSmootherStraightensOpenCorridorAndHugsCorners() {
+        // 1. Open plaza split into 3 wide rectangular areas along Z (X=0..10):
+        //    start=(1, 0) -> goal=(9, 15). Funnel must collapse all intermediate portals
+        //    into a SINGLE direct waypoint straight to the goal!
+        final List<FunnelSmoother.Portal> openPortals = List.of(
+                new FunnelSmoother.Portal(0.5, 5.0, 9.5, 5.0, 0.0, NavLinkType.WALK, 2, 5.0, 2.5, 5.0, 7.5),
+                new FunnelSmoother.Portal(0.5, 10.0, 9.5, 10.0, 0.0, NavLinkType.WALK, 3, 5.0, 7.5, 5.0, 12.5)
+        );
+        final List<FunnelSmoother.SmoothWaypoint> straight = FunnelSmoother.smooth(
+                1.0, 0.0, 0.5, openPortals, 9.0, 0.0, 15.0, 3);
+        assertEquals(1, straight.size(),
+                "Open multi-area corridor should collapse to a single direct straight-line waypoint");
+        assertEquals(9.0, straight.get(0).x(), 0.01);
+        assertEquals(15.0, straight.get(0).z(), 0.01);
+
+        // 2. L-shaped corridor turning right around a wall corner at (2.0, 5.0):
+        //    start=(1, 1) -> portal1 X=[0.5..2.0] at Z=5 -> portal2 Z=[5.5..8.0] at X=2 -> goal=(8, 7).
+        //    Funnel must produce a corner waypoint hugging (2.0, 5.5) and then straight to (8, 7).
+        final List<FunnelSmoother.Portal> lPortals = List.of(
+                new FunnelSmoother.Portal(0.5, 5.0, 2.0, 5.0, 0.0, NavLinkType.WALK, 2, 1.0, 2.5, 1.0, 6.5),
+                new FunnelSmoother.Portal(2.0, 5.5, 2.0, 8.0, 0.0, NavLinkType.WALK, 3, 1.0, 6.5, 5.0, 6.5)
+        );
+        final List<FunnelSmoother.SmoothWaypoint> lPath = FunnelSmoother.smooth(
+                1.0, 0.0, 1.0, lPortals, 8.0, 0.0, 7.0, 3);
+        assertEquals(2, lPath.size(), "L-corridor should produce 1 corner waypoint + 1 goal waypoint");
+        assertEquals(2.0, lPath.get(0).x(), 0.01);
+        assertEquals(5.5, lPath.get(0).z(), 0.01);
+        assertEquals(8.0, lPath.get(1).x(), 0.01);
+        assertEquals(7.0, lPath.get(1).z(), 0.01);
+    }
 }

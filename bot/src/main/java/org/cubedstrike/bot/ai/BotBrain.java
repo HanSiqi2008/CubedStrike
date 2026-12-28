@@ -19,6 +19,7 @@ import org.cubedstrike.api.bot.BotHostBridge;
 import org.cubedstrike.api.bot.BotPlayerSnapshot;
 import org.cubedstrike.api.bot.BotPosition;
 import org.cubedstrike.api.bot.C4BotSnapshot;
+import org.cubedstrike.bot.nav.FunnelSmoother;
 import org.cubedstrike.bot.nav.NavLinkType;
 import org.cubedstrike.bot.nav.NavMesh;
 import org.cubedstrike.bot.nav.NavMeshManager;
@@ -48,7 +49,7 @@ public final class BotBrain {
         DEAD
     }
 
-    private final CsBotPlayer bot;
+    private CsBotPlayer bot;
     private final WeaponAdapter weapons;
     private final AimController aim;
     private final Random random;
@@ -57,12 +58,22 @@ public final class BotBrain {
 
     private int lastBoughtRound = -1;
     private int lastRoundNumber = -1;
+    private int prepareTicks;
+    private int buyRetryCooldown;
+    private float watchYaw;
+    private int nextWatchSwitchTick;
     private int tickCounter;
-    private List<NavMeshPathfinder.PathStep> currentPath = List.of();
+    private List<FunnelSmoother.SmoothWaypoint> currentPath = List.of();
     private int pathIndex;
     private BotPosition currentGoal;
     private BotPosition roundAssignedGoal;
+    private BotPosition roundPlantSite;
+    private BotPosition roundGuardPos;
+    private long roundRouteSeed;
+    private boolean retakeRoutePicked;
+    private int patrolHoldUntilTick;
     private final Map<Integer, Double> localAreaPenalties = new HashMap<>();
+    private final Map<Integer, Integer> ladderVisitTick = new HashMap<>();
     private int pathReplanCooldown;
     private int stuckEscapeTicks;
     private float stuckEscapeStrafe = 1.0f;
@@ -91,6 +102,12 @@ public final class BotBrain {
 
     public BotDifficulty difficulty() {
         return this.difficulty;
+    }
+
+    public void rebindPlayer(final CsBotPlayer freshBot) {
+        if (freshBot != null) {
+            this.bot = freshBot;
+        }
     }
 
     public void setDifficulty(final BotDifficulty difficulty) {
@@ -174,15 +191,44 @@ public final class BotBrain {
             this.currentGoal = null;
             if (this.lastRoundNumber != arena.roundNumber()) {
                 this.lastRoundNumber = arena.roundNumber();
+                this.prepareTicks = 0;
+                this.buyRetryCooldown = 0;
                 this.roundAssignedGoal = null;
+                this.roundPlantSite = null;
+                this.roundGuardPos = null;
+                this.roundRouteSeed = this.random.nextLong();
+                if (this.roundRouteSeed == 0L) {
+                    this.roundRouteSeed = 1L;
+                }
+                this.retakeRoutePicked = false;
+                this.patrolHoldUntilTick = 0;
                 this.localAreaPenalties.clear();
+                this.ladderVisitTick.clear();
                 this.stuckEscapeTicks = 0;
             }
-            if (this.lastBoughtRound != arena.roundNumber()) {
-                this.lastBoughtRound = arena.roundNumber();
-                this.executeRoundBuy(bridge, self);
+            this.prepareTicks++;
+            if (this.buyRetryCooldown > 0) {
+                this.buyRetryCooldown--;
             }
-            this.equipBestWeapon();
+            // Wait 10 ticks into PREPARE so respawn/teleport into team spawn zone has settled,
+            // and retry if any purchase failed due to transient spawn-zone timing.
+            if (this.lastBoughtRound != arena.roundNumber()
+                    && this.prepareTicks >= 10
+                    && this.buyRetryCooldown == 0) {
+                if (this.executeRoundBuy(bridge, self)) {
+                    this.lastBoughtRound = arena.roundNumber();
+                    this.equipBestWeapon();
+                    this.weapons.onEquipSlot(this.bot, this.bot.getInventory().selected);
+                } else {
+                    this.buyRetryCooldown = 10;
+                }
+            } else {
+                this.equipBestWeapon();
+            }
+            // Face an open/corridor direction instead of staring at the spawn wall.
+            this.aimAtOpenWatchAngle(arena, navMesh);
+            // Reload empty magazines during PREPARE so bots enter LIVE ready to shoot.
+            this.tryReloadIfEmpty();
             return;
         }
 
@@ -191,9 +237,14 @@ public final class BotBrain {
         final long nowMs = System.currentTimeMillis();
         final boolean flashed = bridge.remainingFlashMs(this.bot.getUUID()) > 0L;
 
-        // 1. Server-assisted perception with fairness filters (every 2 ticks).
+        // 1. Server-assisted perception with fairness filters (every 2 ticks, or immediately when hit).
+        final boolean recentlyHurt = (this.bot.tickCount - this.bot.lastHurtTick()) <= 50;
+        if (recentlyHurt && this.bot.lastHurtSourcePos() != null && this.targetEnemyId == null) {
+            final Vec3 hurtPos = this.bot.lastHurtSourcePos();
+            this.lastKnownEnemyPos = new BotPosition(hurtPos.x, hurtPos.y, hurtPos.z);
+        }
         BotPlayerSnapshot visibleEnemy = null;
-        if (!flashed && (this.tickCounter % 2 == 0 || this.targetEnemyId != null)) {
+        if (!flashed && (this.tickCounter % 2 == 0 || this.targetEnemyId != null || recentlyHurt)) {
             final List<ActiveSmokeSnapshot> smokes = bridge.activeSmokes(arena.arenaName());
             visibleEnemy = this.findVisibleEnemy(arena, self, smokes, nowMs);
         }
@@ -242,33 +293,58 @@ public final class BotBrain {
             }
         }
 
-        // 5. Default navigation: hunt last known enemy, bomb site, or enemy spawn.
+        // 5. Default navigation: hunt last known enemy, bomb site, or guard position.
         this.state = State.NAVIGATE;
         this.bot.abortMining();
         this.bot.stopUsingMainHandItem();
         this.equipBestWeapon();
         this.tryReloadIfEmpty();
 
-        final BotPosition desiredGoal = this.chooseNavigationGoal(arena, self);
+        final BotPosition desiredGoal = this.chooseNavigationGoal(arena, self, navMesh);
         if (desiredGoal != null) {
-            this.navigateToward(desiredGoal, navMesh, false);
+            this.navigateToward(desiredGoal, navMesh, false, arena);
         } else {
             input.resetMovement();
+            this.aimAtOpenWatchAngle(arena, navMesh);
         }
     }
 
-    private void executeRoundBuy(final BotHostBridge bridge, final BotPlayerSnapshot self) {
+    private boolean executeRoundBuy(final BotHostBridge bridge, final BotPlayerSnapshot self) {
         final boolean hasPrimary = !this.bot.getInventory().getItem(0).isEmpty();
+        final ItemStack chest = this.bot.getItemBySlot(net.minecraft.world.entity.EquipmentSlot.CHEST);
+        final ItemStack head = this.bot.getItemBySlot(net.minecraft.world.entity.EquipmentSlot.HEAD);
+        final boolean hasChestplate = !chest.isEmpty()
+                && (!chest.isDamageableItem() || chest.getDamageValue() < chest.getMaxDamage() * 0.85f);
+        final boolean hasHelmet = !head.isEmpty()
+                && (!head.isDamageableItem() || head.getDamageValue() < head.getMaxDamage() * 0.85f);
+        final boolean hasDefuser = "CT".equals(self.team())
+                && !this.bot.getInventory().getItem(7).isEmpty();
         final List<String> toBuy = BuyStrategy.planPurchases(
                 self.money(),
                 self.team(),
                 this.difficulty,
                 hasPrimary,
+                hasChestplate,
+                hasHelmet,
+                hasDefuser,
                 bridge.availableShopItems(this.bot.getUUID())
         );
-        for (final String itemId : toBuy) {
-            bridge.purchaseItem(this.bot.getUUID(), itemId);
+        if (toBuy.isEmpty()) {
+            return true;
         }
+        boolean anySucceeded = false;
+        boolean spawnZoneBlocked = false;
+        for (final String itemId : toBuy) {
+            final org.cubedstrike.api.bot.BotActionResult res =
+                    bridge.purchaseItem(this.bot.getUUID(), itemId);
+            if (res.success()) {
+                anySucceeded = true;
+            } else if (res.message() != null && res.message().contains("购买区")) {
+                spawnZoneBlocked = true;
+            }
+        }
+        // Retry later if blocked only by transient spawn-zone teleport timing.
+        return anySucceeded || !spawnZoneBlocked;
     }
 
     private void tickEngage(final BotPlayerSnapshot enemy, final long nowMs) {
@@ -360,24 +436,34 @@ public final class BotBrain {
     ) {
         final C4BotSnapshot c4 = arena.c4();
 
-        // T carrying C4: move to nearest bomb site and eat golden apple to plant.
+        // T carrying C4: move well inside this round's chosen BOMB_SITE and only stop to plant
+        // once CubedStrike has switched slot 7 from quartz to GOLDEN_APPLE (authoritative inPlantZone).
         if ("T".equals(self.team())
                 && c4.state() == C4BotSnapshot.State.CARRIED
                 && this.bot.getUUID().equals(c4.carrierId())
                 && !arena.c4PlantZones().isEmpty()) {
-            final BotPosition site = nearestPoint(arena.c4PlantZones(),
-                    this.bot.getX(), this.bot.getY(), this.bot.getZ());
-            final double distSq = horizontalDistSq(this.bot.getX(), this.bot.getZ(), site.x(), site.z());
-            final double plantRange = Math.max(1.5d, arena.c4PlantRadius() - 0.5d);
-            if (distSq <= plantRange * plantRange) {
+            if (this.roundPlantSite == null) {
+                this.roundPlantSite = this.pickPlantTarget(arena, navMesh);
+            }
+            final BotPosition site = this.roundPlantSite;
+            final boolean c4ReadyToPlant = this.bot.getInventory().getItem(7)
+                    .is(net.minecraft.world.item.Items.GOLDEN_APPLE);
+            final double distToTargetSq = horizontalDistSq(
+                    this.bot.getX(), this.bot.getZ(), site.x(), site.z());
+            if (c4ReadyToPlant && distToTargetSq <= 1.25d) {
                 this.state = State.PLANT_C4;
                 this.bot.input().resetMovement();
-                this.bot.selectHotbarSlot(5); // InventoryType.SPECIAL
+                this.bot.selectHotbarSlot(7); // InventoryType.SPECIAL (C4)
                 this.bot.useMainHandItem();
                 return true;
             }
+            // If we reached the chosen point but slot 7 is still not GOLDEN_APPLE, pull straight
+            // toward the nearest configured site center so we never stall on the outer rim.
+            final BotPosition navGoal = (!c4ReadyToPlant && distToTargetSq <= 1.5d)
+                    ? nearestPoint(arena.c4PlantZones(), this.bot.getX(), this.bot.getY(), this.bot.getZ())
+                    : site;
             this.state = State.NAVIGATE;
-            this.navigateToward(site, navMesh, false);
+            this.navigateToward(navGoal, navMesh, false, arena);
             return true;
         }
 
@@ -385,6 +471,15 @@ public final class BotBrain {
         if ("CT".equals(self.team())
                 && c4.state() == C4BotSnapshot.State.PLANTED
                 && c4.position() != null) {
+            if (!this.retakeRoutePicked) {
+                this.retakeRoutePicked = true;
+                // Pick a fresh macro-sector retake route (e.g. B-doors vs B-tunnels vs Mid).
+                this.roundRouteSeed = this.random.nextLong();
+                if (this.roundRouteSeed == 0L) {
+                    this.roundRouteSeed = 1L;
+                }
+                this.currentPath = List.of();
+            }
             final BotPosition c4Pos = c4.position();
             final double dx = c4Pos.x() - this.bot.getX();
             final double dy = c4Pos.y() - this.bot.getY();
@@ -393,7 +488,7 @@ public final class BotBrain {
             if (distSq <= 10.5d) {
                 this.state = State.DEFUSE_C4;
                 this.bot.input().resetMovement();
-                this.bot.selectHotbarSlot(5); // InventoryType.SPECIAL (defuser)
+                this.bot.selectHotbarSlot(7); // InventoryType.SPECIAL (defuser)
                 final float yaw = AimController.computeYaw(dx, dz);
                 final float pitch = AimController.computePitch(dx, (c4Pos.y() + 0.5d) - this.bot.getEyeY(), dz);
                 this.aim.stepToward(yaw, pitch, this.difficulty.maxTurnSpeedDegPerSec(), 0.0f, null);
@@ -404,7 +499,11 @@ public final class BotBrain {
             }
             this.bot.abortMining();
             this.state = State.NAVIGATE;
-            this.navigateToward(c4Pos, navMesh, false);
+            // Quietly walk in when approaching the planted site with enough time left on the bomb.
+            final boolean stealthApproach = c4.remainingSeconds() > 14
+                    && distSq > 25.0d && distSq < 225.0d
+                    && this.difficulty.counterStrafe();
+            this.navigateToward(c4Pos, navMesh, stealthApproach, arena);
             return true;
         }
 
@@ -413,41 +512,153 @@ public final class BotBrain {
 
     private BotPosition chooseNavigationGoal(
             final ArenaBotSnapshot arena,
-            final BotPlayerSnapshot self
+            final BotPlayerSnapshot self,
+            final NavMesh navMesh
     ) {
         if (this.lastKnownEnemyPos != null) {
             return this.lastKnownEnemyPos;
         }
+        // T after C4 is planted: pick a nearby guard spot 4-8 blocks away from the C4 obsidian
+        // instead of standing directly on top of the planted block.
         if ("T".equals(self.team())
                 && arena.c4().state() == C4BotSnapshot.State.PLANTED
                 && arena.c4().position() != null) {
-            return arena.c4().position();
+            if (this.roundGuardPos == null) {
+                this.roundGuardPos = this.pickGuardPositionAround(arena.c4().position(), navMesh);
+            }
+            return this.roundGuardPos;
         }
-        // Pick a fresh random objective per round, and rotate to another site/spawn once reached.
+        // Hold current site for a randomized duration before rotating to another site.
         if (this.roundAssignedGoal != null
                 && horizontalDistSq(this.bot.getX(), this.bot.getZ(),
                 this.roundAssignedGoal.x(), this.roundAssignedGoal.z()) < 6.25d) {
-            this.roundAssignedGoal = null;
+            if (this.patrolHoldUntilTick == 0) {
+                this.patrolHoldUntilTick = this.tickCounter + 160 + this.random.nextInt(180);
+            }
+            if (this.tickCounter >= this.patrolHoldUntilTick) {
+                this.roundAssignedGoal = null;
+                this.patrolHoldUntilTick = 0;
+            }
         }
         if (this.roundAssignedGoal == null) {
             final List<BotPosition> candidates = new java.util.ArrayList<>();
-            candidates.addAll(arena.c4PlantZones());
-            if ("T".equals(self.team())) {
-                candidates.addAll(arena.ctSpawns());
-            } else if ("CT".equals(self.team())) {
-                candidates.addAll(arena.tSpawns());
+            if ("CT".equals(self.team())) {
+                // CTs defend bomb sites instead of wandering into T spawn.
+                candidates.addAll(arena.c4PlantZones());
+                if (candidates.isEmpty()) {
+                    candidates.addAll(arena.ctSpawns());
+                }
+            } else {
+                // Ts attack bomb sites (occasionally flanking toward CT spawns if no sites exist).
+                candidates.addAll(arena.c4PlantZones());
+                if (candidates.isEmpty()) {
+                    candidates.addAll(arena.ctSpawns());
+                }
             }
             if (!candidates.isEmpty()) {
-                this.roundAssignedGoal = candidates.get(this.random.nextInt(candidates.size()));
+                final BotPosition base = candidates.get(this.random.nextInt(candidates.size()));
+                this.roundAssignedGoal = this.jitterTarget(base, 3.5d, navMesh);
             }
         }
         return this.roundAssignedGoal;
     }
 
+    private BotPosition pickPlantTarget(
+            final ArenaBotSnapshot arena,
+            final NavMesh navMesh
+    ) {
+        if (navMesh != null) {
+            final Map<String, List<org.cubedstrike.bot.nav.NavArea>> bySite = new java.util.LinkedHashMap<>();
+            for (final org.cubedstrike.bot.nav.NavArea area : navMesh.areas()) {
+                if (!area.flags().contains("BOMB_SITE")) {
+                    continue;
+                }
+                final String key = area.placeName().isEmpty() ? "SITE" : area.placeName();
+                bySite.computeIfAbsent(key, ignored -> new java.util.ArrayList<>()).add(area);
+            }
+            if (!bySite.isEmpty()) {
+                final List<String> siteNames = new java.util.ArrayList<>(bySite.keySet());
+                final List<org.cubedstrike.bot.nav.NavArea> siteAreas =
+                        bySite.get(siteNames.get(this.random.nextInt(siteNames.size())));
+                final double safeRadius = Math.max(0.5d, arena.c4PlantRadius() - 0.8d);
+                final double safeRadiusSq = safeRadius * safeRadius;
+                for (int attempt = 0; attempt < 8; attempt++) {
+                    final org.cubedstrike.bot.nav.NavArea chosen =
+                            siteAreas.get(this.random.nextInt(siteAreas.size()));
+                    final double x = chosen.minX() + 0.4d
+                            + this.random.nextDouble() * Math.max(0.2d, (chosen.maxX() - chosen.minX()) + 0.2d);
+                    final double z = chosen.minZ() + 0.4d
+                            + this.random.nextDouble() * Math.max(0.2d, (chosen.maxZ() - chosen.minZ()) + 0.2d);
+                    for (final BotPosition zone : arena.c4PlantZones()) {
+                        if (horizontalDistSq(x, z, zone.x(), zone.z()) <= safeRadiusSq) {
+                            return new BotPosition(x, chosen.y(), z);
+                        }
+                    }
+                }
+            }
+        }
+        final BotPosition baseSite = arena.c4PlantZones()
+                .get(this.random.nextInt(arena.c4PlantZones().size()));
+        return this.jitterTarget(baseSite, Math.max(0.5d, arena.c4PlantRadius() - 1.2d), navMesh);
+    }
+
+    private BotPosition jitterTarget(
+            final BotPosition base,
+            final double maxRadius,
+            final NavMesh navMesh
+    ) {
+        if (maxRadius <= 0.25d) {
+            return base;
+        }
+        for (int attempt = 0; attempt < 6; attempt++) {
+            final double angle = this.random.nextDouble() * Math.PI * 2.0d;
+            final double radius = this.random.nextDouble() * maxRadius;
+            final double x = base.x() + Math.cos(angle) * radius;
+            final double z = base.z() + Math.sin(angle) * radius;
+            if (navMesh == null) {
+                return new BotPosition(x, base.y(), z);
+            }
+            final org.cubedstrike.bot.nav.NavArea area = navMesh.findNearestArea(x, base.y(), z);
+            if (area != null && area.contains(x, area.y(), z)
+                    && Math.abs(area.y() - base.y()) <= 2.5d) {
+                return new BotPosition(x, area.y(), z);
+            }
+        }
+        return base;
+    }
+
+    private BotPosition pickGuardPositionAround(
+            final BotPosition center,
+            final NavMesh navMesh
+    ) {
+        if (navMesh != null) {
+            final List<BotPosition> ring = new java.util.ArrayList<>();
+            for (final org.cubedstrike.bot.nav.NavArea area : navMesh.areas()) {
+                if (Math.abs(area.y() - center.y()) > 2.5d) {
+                    continue;
+                }
+                final double d2 = horizontalDistSq(area.centerX(), area.centerZ(), center.x(), center.z());
+                if (d2 >= 12.0d && d2 <= 64.0d) {
+                    ring.add(new BotPosition(area.centerX(), area.y(), area.centerZ()));
+                }
+            }
+            if (!ring.isEmpty()) {
+                return ring.get(this.random.nextInt(ring.size()));
+            }
+        }
+        final double angle = this.random.nextDouble() * Math.PI * 2.0d;
+        return new BotPosition(
+                center.x() + Math.cos(angle) * 4.5d,
+                center.y(),
+                center.z() + Math.sin(angle) * 4.5d
+        );
+    }
+
     private void navigateToward(
             final BotPosition goal,
             final NavMesh navMesh,
-            final boolean sneak
+            final boolean sneak,
+            final ArenaBotSnapshot arena
     ) {
         final BotInputState input = this.bot.input();
         if (this.pathReplanCooldown > 0) {
@@ -470,7 +681,7 @@ public final class BotBrain {
         final boolean stuckReplan = this.bot.stuckTicks() >= 25;
 
         if (stuckReplan && !this.currentPath.isEmpty() && this.pathIndex < this.currentPath.size()) {
-            final int stuckAreaId = this.currentPath.get(this.pathIndex).areaId();
+            final int stuckAreaId = this.currentPath.get(this.pathIndex).targetAreaId();
             this.localAreaPenalties.merge(stuckAreaId, 45.0d, Double::sum);
             this.stuckEscapeTicks = 8;
             this.stuckEscapeStrafe = this.random.nextBoolean() ? 1.0f : -1.0f;
@@ -479,54 +690,96 @@ public final class BotBrain {
             return;
         }
 
+        final boolean onActiveLadderStep = !this.currentPath.isEmpty()
+                && this.pathIndex < this.currentPath.size()
+                && this.currentPath.get(this.pathIndex).linkType() == NavLinkType.LADDER;
+
         if (navMesh != null && (goalChanged || this.currentPath.isEmpty()
-                || this.pathReplanCooldown == 0)) {
+                || (this.pathReplanCooldown == 0 && !onActiveLadderStep && !this.bot.onClimbable()))) {
             this.currentGoal = goal;
-            this.currentPath = NavMeshPathfinder.findPath(
+            final List<NavMeshPathfinder.PathStep> rawCorridor = NavMeshPathfinder.findPath(
                     navMesh,
                     this.bot.getX(), this.bot.getY(), this.bot.getZ(),
                     goal.x(), goal.y(), goal.z(),
-                    this.localAreaPenalties.isEmpty() ? null : this.localAreaPenalties
+                    this.localAreaPenalties.isEmpty() ? null : this.localAreaPenalties,
+                    this.roundRouteSeed
             );
+            this.currentPath = this.buildSmoothedPath(navMesh, rawCorridor, goal);
             this.pathIndex = 0;
-            this.pathReplanCooldown = 25;
+            this.pathReplanCooldown = 30;
+            if (this.currentPath.isEmpty()) {
+                // Unreachable goal in NavMesh: never walk blindly into an intervening wall.
+                this.roundAssignedGoal = null;
+                input.resetMovement();
+                return;
+            }
         }
 
         double waypointX = goal.x();
         double waypointY = goal.y();
         double waypointZ = goal.z();
         NavLinkType linkType = NavLinkType.WALK;
+        boolean isFinalStep = true;
 
         if (!this.currentPath.isEmpty() && this.pathIndex < this.currentPath.size()) {
-            NavMeshPathfinder.PathStep step = this.currentPath.get(this.pathIndex);
-            // Advance immediately if we are already inside step's NavArea (prevents circling
-            // back to touch a wide edge's fixed portal midpoint!) or within 1.2 blocks.
+            FunnelSmoother.SmoothWaypoint step = this.currentPath.get(this.pathIndex);
             while (this.pathIndex < this.currentPath.size() - 1) {
-                final org.cubedstrike.bot.nav.NavArea stepArea =
-                        navMesh == null ? null : navMesh.area(step.areaId());
-                final boolean insideArea = stepArea != null
-                        && stepArea.contains(this.bot.getX(), this.bot.getY(), this.bot.getZ());
-                final boolean nearPortal = horizontalDistSq(
-                        this.bot.getX(), this.bot.getZ(), step.x(), step.z()) < 1.5d;
-                if (!insideArea && !nearPortal) {
+                final boolean reached;
+                if (step.linkType() == NavLinkType.LADDER) {
+                    final org.cubedstrike.bot.nav.NavArea stepArea =
+                            navMesh == null ? null : navMesh.area(step.targetAreaId());
+                    reached = stepArea != null
+                            && stepArea.contains(this.bot.getX(), this.bot.getY(), this.bot.getZ());
+                } else {
+                    reached = horizontalDistSq(this.bot.getX(), this.bot.getZ(), step.x(), step.z()) < 0.36d
+                            && Math.abs(this.bot.getY() - step.y()) < 1.2d;
+                }
+                if (!reached) {
                     break;
                 }
                 this.pathIndex++;
                 step = this.currentPath.get(this.pathIndex);
             }
+            isFinalStep = (this.pathIndex >= this.currentPath.size() - 1);
             linkType = step.linkType();
             final org.cubedstrike.bot.nav.NavArea targetArea =
-                    navMesh == null ? null : navMesh.area(step.areaId());
-            if (targetArea != null && this.pathIndex < this.currentPath.size() - 1) {
-                // Aim for the closest point inside targetArea (inset 0.5 blocks from walls)
-                // instead of forcing a detour to a wide edge's midpoint.
-                final double minX = targetArea.minX() + 0.5d;
-                final double maxX = Math.max(minX, targetArea.maxX() + 0.5d);
-                final double minZ = targetArea.minZ() + 0.5d;
-                final double maxZ = Math.max(minZ, targetArea.maxZ() + 0.5d);
-                waypointX = Mth.clamp(this.bot.getX(), minX, maxX);
-                waypointZ = Mth.clamp(this.bot.getZ(), minZ, maxZ);
-                waypointY = targetArea.y();
+                    navMesh == null ? null : navMesh.area(step.targetAreaId());
+            if (linkType == NavLinkType.LADDER) {
+                // Detect ladder climb-and-fall loops: if we re-enter the same ladder step
+                // within 25 seconds (500 ticks) after previously starting it, penalize this
+                // ladder area heavily for the rest of the round so the bot takes stairs/ramps.
+                final Integer prevTick = this.ladderVisitTick.get(step.targetAreaId());
+                if (prevTick != null && (this.tickCounter - prevTick) > 30
+                        && (this.tickCounter - prevTick) < 500
+                        && Math.abs(this.bot.getY() - step.y()) > 1.0d) {
+                    this.localAreaPenalties.merge(step.targetAreaId(), 150.0d, Double::sum);
+                    this.currentPath = List.of();
+                    this.ladderVisitTick.put(step.targetAreaId(), this.tickCounter);
+                    input.resetMovement();
+                    return;
+                }
+                if (prevTick == null || (this.tickCounter - prevTick) >= 500) {
+                    this.ladderVisitTick.put(step.targetAreaId(), this.tickCounter);
+                }
+
+                // Dedicated ladder traversal: steer to ladder column center while climbing,
+                // then step onto the CLOSEST point of targetArea (not distant center) so we
+                // never step sideways off a narrow ledge and fall back down.
+                final boolean climbingUp = step.y() > this.bot.getY() + 0.25d;
+                final boolean climbingDown = step.y() < this.bot.getY() - 0.35d;
+                if (climbingUp || climbingDown) {
+                    waypointX = step.x();
+                    waypointY = step.y();
+                    waypointZ = step.z();
+                } else if (targetArea != null) {
+                    waypointX = Mth.clamp(step.x(), targetArea.minX() + 0.45d, targetArea.maxX() + 0.55d);
+                    waypointY = targetArea.y();
+                    waypointZ = Mth.clamp(step.z(), targetArea.minZ() + 0.45d, targetArea.maxZ() + 0.55d);
+                } else {
+                    waypointX = step.x();
+                    waypointY = step.y();
+                    waypointZ = step.z();
+                }
             } else {
                 waypointX = step.x();
                 waypointY = step.y();
@@ -537,8 +790,9 @@ public final class BotBrain {
         final double dx = waypointX - this.bot.getX();
         final double dz = waypointZ - this.bot.getZ();
         final double horizDistSq = dx * dx + dz * dz;
-        if (horizDistSq < 0.8d) {
+        if (isFinalStep && horizDistSq < 0.45d) {
             input.resetMovement();
+            this.aimAtOpenWatchAngle(arena, navMesh);
             return;
         }
 
@@ -549,10 +803,44 @@ public final class BotBrain {
         input.forwardImpulse = 1.0f;
         input.strafeImpulse = this.bot.stuckTicks() > 10 ? (float) Math.signum(this.strafeOffset) : 0.0f;
         input.sneaking = sneak || linkType == NavLinkType.CROUCH;
-        input.sprinting = !input.sneaking && horizDistSq > 9.0d;
+        input.sprinting = !input.sneaking && linkType != NavLinkType.JUMP && horizDistSq > 9.0d;
         input.jumping = linkType == NavLinkType.JUMP
                 || (linkType != NavLinkType.WALK && (waypointY - this.bot.getY()) > 0.65d)
                 || this.bot.stuckTicks() > 10;
+        if (linkType == NavLinkType.JUMP) {
+            input.forwardImpulse = 0.75f;
+        }
+
+        // Dedicated ladder traversal physics:
+        // - Climbing up: hold jumping while on ladder (never sneak), step onto ledge at top.
+        // - Climbing down: release jumping and sneaking so gravity slides smoothly down the ladder.
+        // - Accidental ladder touch when not on a LADDER link: sidestep off immediately.
+        if (linkType == NavLinkType.LADDER) {
+            input.sneaking = false;
+            input.sprinting = false;
+            if (waypointY > this.bot.getY() + 0.2d) {
+                input.jumping = true;
+                input.forwardImpulse = horizDistSq > 0.04d ? 0.85f : 0.35f;
+            } else if (waypointY < this.bot.getY() - 0.35d) {
+                input.jumping = false;
+                input.forwardImpulse = horizDistSq > 0.04d ? 0.65f : 0.0f;
+            } else {
+                input.jumping = this.bot.onClimbable();
+                input.forwardImpulse = 1.0f;
+            }
+        } else if (this.bot.onClimbable()) {
+            if (waypointY > this.bot.getY() + 0.4d) {
+                input.jumping = true;
+                input.forwardImpulse = 1.0f;
+            } else {
+                input.jumping = false;
+                input.strafeImpulse = this.strafeOffset >= 0.0d ? 0.9f : -0.9f;
+            }
+        }
+
+        // Dynamic obstacle handling (e.g. mid-round planted C4 obsidian not in static NavMesh):
+        // jump immediately over 1-block-tall obstacles ahead, or sidestep if ceiling is blocked.
+        this.handleDynamicObstacleAhead(dx, dz, input);
 
         // Pure-geometry door interaction: only toggle a hand-openable door if its CURRENT
         // collision box physically blocks our forward movement edge (never reads DoorBlock.OPEN).
@@ -560,6 +848,280 @@ public final class BotBrain {
             this.doorInteractCooldownTicks--;
         } else {
             this.tryToggleBlockingDoorAhead(dx, dz);
+        }
+    }
+
+    private List<FunnelSmoother.SmoothWaypoint> buildSmoothedPath(
+            final NavMesh navMesh,
+            final List<NavMeshPathfinder.PathStep> corridor,
+            final BotPosition goal
+    ) {
+        if (corridor == null || corridor.isEmpty()) {
+            return List.of();
+        }
+        final int goalAreaId = corridor.get(corridor.size() - 1).areaId();
+        if (corridor.size() == 1) {
+            final NavMeshPathfinder.PathStep only = corridor.get(0);
+            return List.of(new FunnelSmoother.SmoothWaypoint(
+                    only.x(), only.y(), only.z(), only.linkType(), only.areaId()));
+        }
+
+        final List<FunnelSmoother.Portal> portals = new java.util.ArrayList<>(corridor.size() - 1);
+        org.cubedstrike.bot.nav.NavArea prevArea = navMesh.findNearestArea(
+                this.bot.getX(), this.bot.getY(), this.bot.getZ());
+
+        // Steps 0 .. corridor.size()-2 represent transitions into the next area;
+        // the final step is the exact goal position inside goalAreaId.
+        for (int i = 0; i < corridor.size() - 1; i++) {
+            final NavMeshPathfinder.PathStep step = corridor.get(i);
+            final org.cubedstrike.bot.nav.NavArea nextArea = navMesh.area(step.areaId());
+            if (prevArea == null || nextArea == null || prevArea.id() == nextArea.id()) {
+                prevArea = nextArea != null ? nextArea : prevArea;
+                continue;
+            }
+            if (step.linkType() == NavLinkType.WALK) {
+                portals.add(this.extractWalkPortal(prevArea, nextArea, step));
+            } else {
+                // Non-WALK transitions (LADDER / JUMP / DROP / CROUCH) remain exact anchor points.
+                portals.add(new FunnelSmoother.Portal(
+                        step.x(), step.z(), step.x(), step.z(),
+                        step.y(), step.linkType(), nextArea.id(),
+                        prevArea.centerX(), prevArea.centerZ(),
+                        nextArea.centerX(), nextArea.centerZ()));
+            }
+            prevArea = nextArea;
+        }
+
+        return FunnelSmoother.smooth(
+                this.bot.getX(), this.bot.getY(), this.bot.getZ(),
+                portals,
+                goal.x(), goal.y(), goal.z(),
+                goalAreaId
+        );
+    }
+
+    /**
+     * Expands outward from the baked unobstructed portal coordinate along the shared rectangle
+     * edge of {@code prevArea} and {@code nextArea} using live block collision checks, then
+     * insets both ends by 0.42 blocks for player-radius corner clearance.
+     */
+    private FunnelSmoother.Portal extractWalkPortal(
+            final org.cubedstrike.bot.nav.NavArea prev,
+            final org.cubedstrike.bot.nav.NavArea next,
+            final NavMeshPathfinder.PathStep step
+    ) {
+        final double clearance = 0.42d;
+        final double surfaceY = Math.max(prev.y(), next.y());
+
+        // Case 1: Areas share a vertical X border (prev.maxX + 1 == next.minX or vice versa).
+        final boolean shareEast = prev.maxX() + 1 == next.minX();
+        final boolean shareWest = next.maxX() + 1 == prev.minX();
+        if (shareEast || shareWest) {
+            final int fromX = shareEast ? prev.maxX() : prev.minX();
+            final int toX = shareEast ? next.minX() : next.maxX();
+            final double sharedX = shareEast ? (prev.maxX() + 1.0d) : prev.minX();
+            final int minZ = Math.max(prev.minZ(), next.minZ());
+            final int maxZ = Math.min(prev.maxZ(), next.maxZ());
+            if (minZ <= maxZ) {
+                final int seedZ = Mth.clamp((int) Math.floor(step.z()), minZ, maxZ);
+                int openMinZ = seedZ;
+                while (openMinZ > minZ && this.canCrossStraight(
+                        fromX + 0.5d, openMinZ - 0.5d, toX + 0.5d, openMinZ - 0.5d, surfaceY)) {
+                    openMinZ--;
+                }
+                int openMaxZ = seedZ;
+                while (openMaxZ < maxZ && this.canCrossStraight(
+                        fromX + 0.5d, openMaxZ + 1.5d, toX + 0.5d, openMaxZ + 1.5d, surfaceY)) {
+                    openMaxZ++;
+                }
+                final double z0 = openMinZ + clearance;
+                final double z1 = (openMaxZ + 1.0d) - clearance;
+                final double az = z0 <= z1 ? z0 : (openMinZ + openMaxZ + 1.0d) * 0.5d;
+                final double bz = z0 <= z1 ? z1 : az;
+                return new FunnelSmoother.Portal(
+                        sharedX, az, sharedX, bz,
+                        next.y(), NavLinkType.WALK, next.id(),
+                        prev.centerX(), prev.centerZ(),
+                        next.centerX(), next.centerZ());
+            }
+        }
+
+        // Case 2: Areas share a horizontal Z border (prev.maxZ + 1 == next.minZ or vice versa).
+        final boolean shareSouth = prev.maxZ() + 1 == next.minZ();
+        final boolean shareNorth = next.maxZ() + 1 == prev.minZ();
+        if (shareSouth || shareNorth) {
+            final int fromZ = shareSouth ? prev.maxZ() : prev.minZ();
+            final int toZ = shareSouth ? next.minZ() : next.maxZ();
+            final double sharedZ = shareSouth ? (prev.maxZ() + 1.0d) : prev.minZ();
+            final int minX = Math.max(prev.minX(), next.minX());
+            final int maxX = Math.min(prev.maxX(), next.maxX());
+            if (minX <= maxX) {
+                final int seedX = Mth.clamp((int) Math.floor(step.x()), minX, maxX);
+                int openMinX = seedX;
+                while (openMinX > minX && this.canCrossStraight(
+                        openMinX - 0.5d, fromZ + 0.5d, openMinX - 0.5d, toZ + 0.5d, surfaceY)) {
+                    openMinX--;
+                }
+                int openMaxX = seedX;
+                while (openMaxX < maxX && this.canCrossStraight(
+                        openMaxX + 1.5d, fromZ + 0.5d, openMaxX + 1.5d, toZ + 0.5d, surfaceY)) {
+                    openMaxX++;
+                }
+                final double x0 = openMinX + clearance;
+                final double x1 = (openMaxX + 1.0d) - clearance;
+                final double ax = x0 <= x1 ? x0 : (openMinX + openMaxX + 1.0d) * 0.5d;
+                final double bx = x0 <= x1 ? x1 : ax;
+                return new FunnelSmoother.Portal(
+                        ax, sharedZ, bx, sharedZ,
+                        next.y(), NavLinkType.WALK, next.id(),
+                        prev.centerX(), prev.centerZ(),
+                        next.centerX(), next.centerZ());
+            }
+        }
+
+        // Fallback: degenerate portal at the baked portal point.
+        return new FunnelSmoother.Portal(
+                step.x(), step.z(), step.x(), step.z(),
+                next.y(), NavLinkType.WALK, next.id(),
+                prev.centerX(), prev.centerZ(),
+                next.centerX(), next.centerZ());
+    }
+
+    /**
+     * Smoothly faces an open sightline, doorway portal, or planted C4 while holding a position
+     * or waiting in PREPARE so bots never stand staring blankly into a wall.
+     */
+    private void aimAtOpenWatchAngle(
+            final ArenaBotSnapshot arena,
+            final NavMesh navMesh
+    ) {
+        if (this.tickCounter >= this.nextWatchSwitchTick) {
+            this.nextWatchSwitchTick = this.tickCounter + 50 + this.random.nextInt(50);
+            Float chosenYaw = null;
+
+            // 1. If C4 is planted, watch the C4 position.
+            if (arena != null && arena.c4() != null
+                    && arena.c4().state() == C4BotSnapshot.State.PLANTED
+                    && arena.c4().position() != null) {
+                final BotPosition c4 = arena.c4().position();
+                final double dx = c4.x() - this.bot.getX();
+                final double dz = c4.z() - this.bot.getZ();
+                if (dx * dx + dz * dz > 1.0d) {
+                    chosenYaw = AimController.computeYaw(dx, dz);
+                }
+            }
+
+            // 2. Otherwise pick the direction with the longest unobstructed sightline among
+            //    connected NavArea portals and 8 compass directions.
+            if (chosenYaw == null) {
+                final ServerLevel level = this.bot.serverLevel();
+                final Vec3 eye = this.bot.getEyePosition();
+                final List<Float> candidateYaws = new java.util.ArrayList<>();
+                if (navMesh != null) {
+                    final org.cubedstrike.bot.nav.NavArea cur = navMesh.findNearestArea(
+                            this.bot.getX(), this.bot.getY(), this.bot.getZ());
+                    if (cur != null) {
+                        for (final org.cubedstrike.bot.nav.NavConnection conn : cur.connections()) {
+                            final double dx = conn.portalX() - this.bot.getX();
+                            final double dz = conn.portalZ() - this.bot.getZ();
+                            if (dx * dx + dz * dz > 1.0d) {
+                                candidateYaws.add(AimController.computeYaw(dx, dz));
+                            }
+                        }
+                    }
+                }
+                for (int i = 0; i < 8; i++) {
+                    candidateYaws.add(i * 45.0f - 180.0f);
+                }
+                float bestYaw = this.bot.getYRot();
+                double bestDistSq = -1.0d;
+                for (final float yaw : candidateYaws) {
+                    final double rad = Math.toRadians(yaw);
+                    final Vec3 end = eye.add(-Math.sin(rad) * 18.0d, 0.0d, Math.cos(rad) * 18.0d);
+                    final HitResult hit = level.clip(new ClipContext(
+                            eye, end, ClipContext.Block.VISUAL, ClipContext.Fluid.NONE, this.bot));
+                    final double d2 = hit.getLocation().distanceToSqr(eye);
+                    // Add mild jitter so bots periodically check multiple open angles.
+                    final double score = d2 * (0.75d + this.random.nextDouble() * 0.5d);
+                    if (score > bestDistSq) {
+                        bestDistSq = score;
+                        bestYaw = yaw;
+                    }
+                }
+                chosenYaw = bestYaw;
+            }
+            this.watchYaw = chosenYaw;
+        }
+
+        this.aim.stepToward(
+                this.watchYaw, 0.0f,
+                this.difficulty.maxTurnSpeedDegPerSec() * 0.55f, 0.0f, null);
+        this.bot.input().yaw = this.aim.yaw();
+        this.bot.input().pitch = this.aim.pitch();
+    }
+
+    private boolean canCrossStraight(
+            final double fromX,
+            final double fromZ,
+            final double toX,
+            final double toZ,
+            final double surfaceY
+    ) {
+        final ServerLevel level = this.bot.serverLevel();
+        final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        final int y = (int) Math.floor(surfaceY + 0.05d);
+        final int sx = (int) Math.floor(fromX);
+        final int sz = (int) Math.floor(fromZ);
+        final int tx = (int) Math.floor(toX);
+        final int tz = (int) Math.floor(toZ);
+        // Require the two blocks across the border to be directly adjacent and passable at foot+head.
+        if (Math.abs(tx - sx) + Math.abs(tz - sz) != 1) {
+            return false;
+        }
+        return NavMeshManager.isBlockPassable(level, cursor, sx, y, sz)
+                && NavMeshManager.isBlockPassable(level, cursor, sx, y + 1, sz)
+                && NavMeshManager.isBlockPassable(level, cursor, tx, y, tz)
+                && NavMeshManager.isBlockPassable(level, cursor, tx, y + 1, tz)
+                && NavMeshManager.canCrossBlockEdge(level, cursor, sx, y, sz, tx, tz)
+                && NavMeshManager.canCrossBlockEdge(level, cursor, sx, y + 1, sz, tx, tz);
+    }
+
+    private void handleDynamicObstacleAhead(
+            final double dx,
+            final double dz,
+            final BotInputState input
+    ) {
+        final double len = Math.sqrt(dx * dx + dz * dz);
+        if (len < 0.2d) {
+            return;
+        }
+        final double ux = dx / len;
+        final double uz = dz / len;
+        final ServerLevel level = this.bot.serverLevel();
+        final BlockPos aheadFoot = BlockPos.containing(
+                this.bot.getX() + ux * 0.85d,
+                this.bot.getY() + 0.1d,
+                this.bot.getZ() + uz * 0.85d);
+        if (aheadFoot.equals(this.bot.blockPosition())) {
+            return;
+        }
+        final BlockState footState = level.getBlockState(aheadFoot);
+        if (NavMeshManager.isHandOpenableDoor(footState)) {
+            return;
+        }
+        final VoxelShape footShape = footState.getCollisionShape(level, aheadFoot);
+        if (footShape.isEmpty() || footShape.max(Direction.Axis.Y) <= 0.55d) {
+            return;
+        }
+        final boolean headClear1 = level.getBlockState(aheadFoot.above())
+                .getCollisionShape(level, aheadFoot.above()).isEmpty();
+        final boolean headClear2 = level.getBlockState(aheadFoot.above(2))
+                .getCollisionShape(level, aheadFoot.above(2)).isEmpty();
+        if (headClear1 && headClear2) {
+            input.jumping = true;
+            input.sneaking = false;
+        } else {
+            input.strafeImpulse = this.strafeOffset >= 0.0d ? 0.85f : -0.85f;
         }
     }
 
@@ -623,12 +1185,15 @@ public final class BotBrain {
                 continue;
             }
 
-            // FOV check (also allow close-range hearing awareness for non-sneaking enemies).
+            // FOV check: allow close-range hearing for non-sneaking enemies, and allow 360-degree
+            // turn-around awareness if this enemy just shot/damaged us within the last 2.5 seconds.
             final float yawToEnemy = AimController.computeYaw(dx, dz);
             final float yawDiff = Math.abs(Mth.wrapDegrees(yawToEnemy - this.bot.getYRot()));
             final boolean heardClose = this.difficulty.hearingEnabled()
-                    && !other.sneaking() && distSq <= 14.0d * 14.0d;
-            if (yawDiff > halfFov && !heardClose) {
+                    && !other.sneaking() && distSq <= 18.0d * 18.0d;
+            final boolean recentAttacker = (this.bot.tickCount - this.bot.lastHurtTick()) <= 50
+                    && other.uuid().equals(this.bot.lastHurtAttackerId());
+            if (yawDiff > halfFov && !heardClose && !recentAttacker) {
                 continue;
             }
 

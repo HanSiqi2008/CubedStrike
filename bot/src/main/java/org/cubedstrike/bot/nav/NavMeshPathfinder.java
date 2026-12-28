@@ -36,6 +36,20 @@ public final class NavMeshPathfinder {
             final double goalZ,
             final Map<Integer, Double> areaDangerWeights
     ) {
+        return findPath(mesh, startX, startY, startZ, goalX, goalY, goalZ, areaDangerWeights, 0L);
+    }
+
+    public static List<PathStep> findPath(
+            final NavMesh mesh,
+            final double startX,
+            final double startY,
+            final double startZ,
+            final double goalX,
+            final double goalY,
+            final double goalZ,
+            final Map<Integer, Double> areaDangerWeights,
+            final long routeNoiseSeed
+    ) {
         if (mesh == null || mesh.areaCount() == 0) {
             return List.of();
         }
@@ -78,8 +92,11 @@ public final class NavMeshPathfinder {
                 final double danger = areaDangerWeights == null
                         ? 0.0d
                         : areaDangerWeights.getOrDefault(next.id(), 0.0d);
+                final double noiseMult = routeNoiseSeed == 0L
+                        ? 1.0d
+                        : macroSectorCostMultiplier(routeNoiseSeed, next);
                 final double tentativeG = currentG
-                        + stepDist * conn.type().costMultiplier()
+                        + stepDist * conn.type().costMultiplier() * noiseMult
                         + danger;
                 if (tentativeG < gScore.getOrDefault(next.id(), Double.MAX_VALUE)) {
                     gScore.put(next.id(), tentativeG);
@@ -90,6 +107,27 @@ public final class NavMeshPathfinder {
             }
         }
         return List.of();
+    }
+
+    /**
+     * Coarse 16x16 macro-sector route preference multiplier in [0.65, 2.25] so entire
+     * corridors (e.g. B-doors vs B-tunnels vs Mid) are preferred or avoided coherently
+     * per round/retake instead of averaging out across small NavAreas.
+     */
+    private static double macroSectorCostMultiplier(final long seed, final NavArea area) {
+        final long sectorX = (long) Math.floor(area.centerX() / 16.0d);
+        final long sectorZ = (long) Math.floor(area.centerZ() / 16.0d);
+        final long sectorKey = (sectorX * 73856093L) ^ (sectorZ * 19349663L);
+        final double macro = hashUnit(seed ^ sectorKey);
+        final double micro = hashUnit(seed ^ (area.id() * 0x9E3779B97F4A7C15L));
+        return 0.65d + macro * 1.45d + micro * 0.15d;
+    }
+
+    private static double hashUnit(long z) {
+        z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
+        z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
+        z = z ^ (z >>> 31);
+        return ((z >>> 11) & 0x1FFFFFFFFFFFFFL) / (double) (1L << 53);
     }
 
     private static List<PathStep> reconstruct(

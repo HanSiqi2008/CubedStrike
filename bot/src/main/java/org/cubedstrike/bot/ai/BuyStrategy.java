@@ -28,23 +28,41 @@ public final class BuyStrategy {
             final boolean hasPrimaryWeapon,
             final List<ShopCatalogItem> catalog
     ) {
+        return planPurchases(startMoney, team, difficulty,
+                hasPrimaryWeapon, false, false, false, catalog);
+    }
+
+    public static List<String> planPurchases(
+            final int startMoney,
+            final String team,
+            final BotDifficulty difficulty,
+            final boolean hasPrimaryWeapon,
+            final boolean hasChestplate,
+            final boolean hasHelmet,
+            final boolean hasDefuser,
+            final List<ShopCatalogItem> catalog
+    ) {
         if (catalog == null || catalog.isEmpty() || startMoney <= 0) {
             return List.of();
         }
         int budget = startMoney;
         final List<String> chosen = new ArrayList<>();
 
-        // 1. Armor (chestplate + helmet) when affordable and not in strict eco.
+        // 1. Armor (chestplate + helmet) when missing and affordable (skip in pistol/eco round).
         if (budget >= 1000) {
-            final ShopCatalogItem chest = findBestAffordable(catalog, "CHESTPLATE", budget);
-            if (chest != null) {
-                chosen.add(chest.id());
-                budget -= chest.price();
+            if (!hasChestplate) {
+                final ShopCatalogItem chest = findBestAffordable(catalog, "CHESTPLATE", budget);
+                if (chest != null) {
+                    chosen.add(chest.id());
+                    budget -= chest.price();
+                }
             }
-            final ShopCatalogItem helmet = findBestAffordable(catalog, "HELMET", budget);
-            if (helmet != null && budget >= helmet.price()) {
-                chosen.add(helmet.id());
-                budget -= helmet.price();
+            if (!hasHelmet) {
+                final ShopCatalogItem helmet = findBestAffordable(catalog, "HELMET", budget);
+                if (helmet != null && budget >= helmet.price()) {
+                    chosen.add(helmet.id());
+                    budget -= helmet.price();
+                }
             }
         }
 
@@ -77,8 +95,8 @@ public final class BuyStrategy {
             }
         }
 
-        // 5. CT defuser (SPECIAL) when affordable.
-        if ("CT".equalsIgnoreCase(team)) {
+        // 5. CT defuser (SPECIAL) when missing and affordable.
+        if ("CT".equalsIgnoreCase(team) && !hasDefuser) {
             final ShopCatalogItem defuser = findBestAffordable(catalog, "SPECIAL", budget);
             if (defuser != null) {
                 chosen.add(defuser.id());

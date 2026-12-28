@@ -79,9 +79,22 @@ public final class NavMeshBaker {
         default boolean canCrossEdge(final int cx, final int y, final int cz, final int nx, final int nz) {
             return true;
         }
+
+        /**
+         * Returns {@code true} if the block at {@code (x, y, z)} is climbable (e.g. ladder or vine).
+         */
+        default boolean isClimbable(final int x, final int y, final int z) {
+            return false;
+        }
+    }
+
+    private record LadderColumn(int x, int yBottom, int yTop, int z) {
     }
 
     public record SeedPoint(int x, int y, int z) {
+    }
+
+    public record BombSiteZone(double x, double y, double z, double radius, String name) {
     }
 
     private NavMeshBaker() {
@@ -93,8 +106,18 @@ public final class NavMeshBaker {
             final WalkabilitySampler sampler,
             final int maxCells
     ) {
+        return bake(arenaName, seeds, sampler, maxCells, List.of());
+    }
+
+    public static NavMesh bake(
+            final String arenaName,
+            final List<SeedPoint> seeds,
+            final WalkabilitySampler sampler,
+            final int maxCells,
+            final List<BombSiteZone> bombSites
+    ) {
         final Map<Long, SampledCell> visited = sampleCells(seeds, sampler, maxCells);
-        final NavMesh raw = buildFromCells(arenaName, visited, sampler);
+        final NavMesh raw = buildFromCells(arenaName, visited, sampler, bombSites);
         raw.optimize(MAX_OPTIMIZED_SIDE);
         return raw;
     }
@@ -158,8 +181,70 @@ public final class NavMeshBaker {
                     break;
                 }
             }
+
+            // Discover vertical ladder columns touching (cx, cy, cz) or its 4 horizontal neighbors
+            // so upper/lower platforms reachable only via ladders are included in the NavMesh.
+            discoverLadderExits(cx, cy, cz, sampler, visited, queue, limit);
         }
         return visited;
+    }
+
+    private static void discoverLadderExits(
+            final int cx,
+            final int cy,
+            final int cz,
+            final WalkabilitySampler sampler,
+            final Map<Long, SampledCell> visited,
+            final Queue<long[]> queue,
+            final int limit
+    ) {
+        final int[][] offsets = {{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        final int[] yChecks = {0, 1, -1};
+        for (final int[] off : offsets) {
+            final int lx = cx + off[0];
+            final int lz = cz + off[1];
+            int seedY = Integer.MIN_VALUE;
+            for (final int dy : yChecks) {
+                if (sampler.isClimbable(lx, cy + dy, lz)) {
+                    seedY = cy + dy;
+                    break;
+                }
+            }
+            if (seedY == Integer.MIN_VALUE) {
+                continue;
+            }
+            int yBottom = seedY;
+            while (yBottom > seedY - 64 && sampler.isClimbable(lx, yBottom - 1, lz)) {
+                yBottom--;
+            }
+            int yTop = seedY;
+            while (yTop < seedY + 64 && sampler.isClimbable(lx, yTop + 1, lz)) {
+                yTop++;
+            }
+            if (yTop - yBottom < 1) {
+                continue;
+            }
+            // Enqueue walkable exits at top (yTop + 1, yTop) and bottom (yBottom, yBottom - 1).
+            final int[] exitYs = {yTop + 1, yTop, yBottom, yBottom - 1};
+            for (final int ey : exitYs) {
+                for (final int[] eOff : offsets) {
+                    if (visited.size() >= limit) {
+                        return;
+                    }
+                    final int ex = lx + eOff[0];
+                    final int ez = lz + eOff[1];
+                    final long eKey = pack(ex, ey, ez);
+                    if (visited.containsKey(eKey)) {
+                        continue;
+                    }
+                    final SampledCell eCell = sampler.sample(ex, ey, ez);
+                    if (eCell.isWalkable()) {
+                        visited.put(eKey, eCell);
+                        queue.add(new long[]{ex, ey, ez});
+                    }
+                }
+            }
+        }
     }
 
     static boolean canTransition(
@@ -208,19 +293,36 @@ public final class NavMeshBaker {
             final Map<Long, SampledCell> visited,
             final WalkabilitySampler sampler
     ) {
+        return buildFromCells(arenaName, visited, sampler, List.of());
+    }
+
+    public static NavMesh buildFromCells(
+            final String arenaName,
+            final Map<Long, SampledCell> visited,
+            final WalkabilitySampler sampler,
+            final List<BombSiteZone> bombSites
+    ) {
         final int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
         final int[] dyOffsets = {0, 1, -1, -2, -3, -4};
+        final List<BombSiteZone> sites = bombSites == null ? List.of() : bombSites;
 
-        // Group cells by (quantized surfaceY, cellType, stair, door) so uniform connected
-        // rectilinear polygons are partitioned into a minimum number of rectangles.
+        // Group cells by (quantized surfaceY, cellType, stair, door, bombSiteIndex) so
+        // BOMB_SITE cells are partitioned into strictly independent NavAreas that never
+        // spill outside the valid C4 plant radius.
         final Map<String, Map<Long, SampledCell>> byLayerGroup = new TreeMap<>();
+        final Map<String, Integer> groupSiteIndex = new HashMap<>();
         for (final Map.Entry<Long, SampledCell> entry : visited.entrySet()) {
+            final long packed = entry.getKey();
             final SampledCell c = entry.getValue();
             final long surfaceLayer = quantizeY(c.surfaceY());
+            final int siteIdx = findBombSiteIndex(
+                    unpackX(packed) + 0.5d, c.surfaceY(), unpackZ(packed) + 0.5d, sites);
             final String groupKey = surfaceLayer + "|" + c.type().ordinal()
-                    + "|" + (c.stair() ? 1 : 0) + "|" + (c.door() ? 1 : 0);
+                    + "|" + (c.stair() ? 1 : 0) + "|" + (c.door() ? 1 : 0)
+                    + "|site:" + siteIdx;
             byLayerGroup.computeIfAbsent(groupKey, ignored -> new HashMap<>())
-                    .put(entry.getKey(), c);
+                    .put(packed, c);
+            groupSiteIndex.putIfAbsent(groupKey, siteIdx);
         }
 
         final List<NavArea> areas = new ArrayList<>();
@@ -229,10 +331,12 @@ public final class NavMeshBaker {
         final Map<Integer, SampledCell> areaRepresentative = new HashMap<>();
         int nextId = 1;
 
-        for (final Map<Long, SampledCell> layerCells : byLayerGroup.values()) {
+        for (final Map.Entry<String, Map<Long, SampledCell>> groupEntry : byLayerGroup.entrySet()) {
+            final Map<Long, SampledCell> layerCells = groupEntry.getValue();
             if (layerCells.isEmpty()) {
                 continue;
             }
+            final int siteIdx = groupSiteIndex.getOrDefault(groupEntry.getKey(), -1);
             final SampledCell rep = layerCells.values().iterator().next();
             final double surfaceY = quantizeY(rep.surfaceY()) / 16.0d;
             final Map<Long, Long> xzToPacked = new HashMap<>(layerCells.size());
@@ -258,8 +362,11 @@ public final class NavMeshBaker {
                     RectilinearPartitioner.partitionAll(xzSet, edgeCheck);
 
             for (final RectilinearPartitioner.Rect rect : rects) {
+                final String placeName = siteIdx >= 0 && siteIdx < sites.size()
+                        ? sites.get(siteIdx).name()
+                        : "";
                 final NavArea area = new NavArea(
-                        nextId++, rect.minX(), rect.maxX(), rect.minZ(), rect.maxZ(), surfaceY, "");
+                        nextId++, rect.minX(), rect.maxX(), rect.minZ(), rect.maxZ(), surfaceY, placeName);
                 if (rep.type() == CellType.CROUCH) {
                     area.flags().add("CROUCH");
                 }
@@ -268,6 +375,9 @@ public final class NavMeshBaker {
                 }
                 if (rep.door()) {
                     area.flags().add("DOOR");
+                }
+                if (siteIdx >= 0) {
+                    area.flags().add("BOMB_SITE");
                 }
                 areas.add(area);
                 areaCellY.put(area.id(), checkY);
@@ -363,7 +473,110 @@ public final class NavMeshBaker {
             }
         }
 
+        // Build bidirectional LADDER connections for every ladder column touching baked areas.
+        if (sampler != null) {
+            buildLadderConnections(areas, visited, cellToArea, areaMap, sampler);
+        }
+
         return new NavMesh(arenaName, areas);
+    }
+
+    private static void buildLadderConnections(
+            final List<NavArea> areas,
+            final Map<Long, SampledCell> visited,
+            final Map<Long, Integer> cellToArea,
+            final Map<Integer, NavArea> areaMap,
+            final WalkabilitySampler sampler
+    ) {
+        final int[][] offsets = {{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        final int[] yChecks = {0, 1, -1};
+        final Set<Long> seenColumns = new HashSet<>();
+        final List<LadderColumn> columns = new ArrayList<>();
+
+        for (final long packed : visited.keySet()) {
+            final int cx = unpackX(packed);
+            final int cy = unpackY(packed);
+            final int cz = unpackZ(packed);
+            for (final int[] off : offsets) {
+                final int lx = cx + off[0];
+                final int lz = cz + off[1];
+                int seedY = Integer.MIN_VALUE;
+                for (final int dy : yChecks) {
+                    if (sampler.isClimbable(lx, cy + dy, lz)) {
+                        seedY = cy + dy;
+                        break;
+                    }
+                }
+                if (seedY == Integer.MIN_VALUE) {
+                    continue;
+                }
+                int yBottom = seedY;
+                while (yBottom > seedY - 64 && sampler.isClimbable(lx, yBottom - 1, lz)) {
+                    yBottom--;
+                }
+                int yTop = seedY;
+                while (yTop < seedY + 64 && sampler.isClimbable(lx, yTop + 1, lz)) {
+                    yTop++;
+                }
+                if (yTop - yBottom < 1) {
+                    continue;
+                }
+                final long colKey = pack(lx, yBottom, lz);
+                if (seenColumns.add(colKey)) {
+                    columns.add(new LadderColumn(lx, yBottom, yTop, lz));
+                }
+            }
+        }
+
+        for (final LadderColumn col : columns) {
+            final Set<Integer> bottomAreas = new HashSet<>();
+            final Set<Integer> topAreas = new HashSet<>();
+            for (final int[] off : offsets) {
+                final int nx = col.x() + off[0];
+                final int nz = col.z() + off[1];
+                for (int dy = -1; dy <= 1; dy++) {
+                    final Integer bId = cellToArea.get(pack(nx, col.yBottom() + dy, nz));
+                    if (bId != null) {
+                        final NavArea a = areaMap.get(bId);
+                        if (a != null && Math.abs(a.y() - col.yBottom()) <= 1.25d) {
+                            bottomAreas.add(bId);
+                        }
+                    }
+                    final Integer tId = cellToArea.get(pack(nx, col.yTop() + 1 + dy, nz));
+                    if (tId != null) {
+                        final NavArea a = areaMap.get(tId);
+                        if (a != null && Math.abs(a.y() - (col.yTop() + 1.0d)) <= 1.25d) {
+                            topAreas.add(tId);
+                        }
+                    }
+                }
+            }
+            final double lx = col.x() + 0.5d;
+            final double lz = col.z() + 0.5d;
+            for (final int bId : bottomAreas) {
+                final NavArea bArea = areaMap.get(bId);
+                if (bArea == null) {
+                    continue;
+                }
+                for (final int tId : topAreas) {
+                    if (bId == tId) {
+                        continue;
+                    }
+                    final NavArea tArea = areaMap.get(tId);
+                    if (tArea == null) {
+                        continue;
+                    }
+                    if (bArea.connectionTo(tId).isEmpty()) {
+                        bArea.putConnection(new NavConnection(
+                                tId, NavLinkType.LADDER, lx, col.yTop() + 1.0d, lz));
+                    }
+                    if (tArea.connectionTo(bId).isEmpty()) {
+                        tArea.putConnection(new NavConnection(
+                                bId, NavLinkType.LADDER, lx, col.yBottom(), lz));
+                    }
+                }
+            }
+        }
     }
 
     private static int findGroundY(
@@ -381,6 +594,26 @@ public final class NavMeshBaker {
             }
         }
         return Integer.MIN_VALUE;
+    }
+
+    private static int findBombSiteIndex(
+            final double cellCenterX,
+            final double surfaceY,
+            final double cellCenterZ,
+            final List<BombSiteZone> sites
+    ) {
+        for (int i = 0; i < sites.size(); i++) {
+            final BombSiteZone site = sites.get(i);
+            if (Math.abs(surfaceY - site.y()) > 4.0d) {
+                continue;
+            }
+            final double dx = cellCenterX - site.x();
+            final double dz = cellCenterZ - site.z();
+            if ((dx * dx + dz * dz) <= site.radius() * site.radius()) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     private static long quantizeY(final double surfaceY) {

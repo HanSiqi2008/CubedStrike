@@ -2,6 +2,7 @@
 package org.cubedstrike.bot;
 
 import com.mojang.authlib.GameProfile;
+import net.minecraft.network.protocol.game.ServerboundClientCommandPacket;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
@@ -62,6 +63,7 @@ public final class BotManager {
     private final NavEditorManager navEditors;
     private final TaczWeaponAdapter weapons;
     private final Map<UUID, ManagedBot> bots = new LinkedHashMap<>();
+    private final Map<UUID, Integer> pendingDespawnTicks = new HashMap<>();
     private final AtomicInteger nameCounter = new AtomicInteger(0);
 
     public BotManager(final Path configRoot) {
@@ -149,6 +151,7 @@ public final class BotManager {
             final BotHostBridge bridge,
             final UUID botId
     ) {
+        this.pendingDespawnTicks.remove(botId);
         final ManagedBot entry = this.bots.remove(botId);
         if (entry == null) {
             return false;
@@ -204,19 +207,46 @@ public final class BotManager {
         if (!this.bots.isEmpty() && bridge != null) {
             final Map<String, ArenaBotSnapshot> snapshotCache = new HashMap<>();
             final List<UUID> staleBots = new ArrayList<>();
+            final Map<UUID, ManagedBot> reboundBots = new HashMap<>();
 
             for (final ManagedBot entry : this.bots.values()) {
-                final CsBotPlayer bot = entry.player();
-                if (bot.isRemoved()) {
-                    staleBots.add(bot.getUUID());
-                    continue;
-                }
-                // If the arena closed or removed the bot (e.g. match finished), auto-kick it
-                // so bots never linger in the overworld hub after a match.
+                CsBotPlayer bot = entry.player();
+                // If the arena closed or removed the bot (e.g. match finished), wait until
+                // GameManager's async teleportOut returns the bot to overworld (or 30 ticks)
+                // before removing it from PlayerList so post-match cleanup never fails with
+                // "Could not teleport Bot".
                 final Optional<String> activeArena = bridge.arenaOfPlayer(bot.getUUID());
                 if (activeArena.isEmpty()) {
-                    staleBots.add(bot.getUUID());
+                    final int waited = this.pendingDespawnTicks.merge(bot.getUUID(), 1, Integer::sum);
+                    final boolean returnedToOverworld = bot.serverLevel() == server.overworld();
+                    if (returnedToOverworld || waited >= 30 || bot.isRemoved()) {
+                        staleBots.add(bot.getUUID());
+                    }
                     continue;
+                }
+                this.pendingDespawnTicks.remove(bot.getUUID());
+                // Simulate the client clicking "Respawn" (doImmediateRespawn) when a bot dies
+                // inside an active match so CubedStrike transitions it into spectator mode
+                // instead of treating the removed dead entity as a disconnect.
+                if (bot.isDeadOrDying() || bot.isRemoved()) {
+                    if (bot.connection != null) {
+                        try {
+                            bot.connection.handleClientCommand(new ServerboundClientCommandPacket(
+                                    ServerboundClientCommandPacket.Action.PERFORM_RESPAWN));
+                            if (bot.connection.player instanceof CsBotPlayer fresh && fresh != bot) {
+                                entry.brain().rebindPlayer(fresh);
+                                reboundBots.put(fresh.getUUID(), new ManagedBot(
+                                        fresh, entry.connection(), entry.brain(), entry.arenaName()));
+                                bot = fresh;
+                            }
+                        } catch (final Throwable t) {
+                            LOGGER.warn("Bot '{}' respawn error: {}",
+                                    bot.getGameProfile().getName(), t.getMessage());
+                        }
+                    }
+                    if (bot.isRemoved() || bot.isDeadOrDying()) {
+                        continue;
+                    }
                 }
                 final ArenaBotSnapshot snapshot = snapshotCache.computeIfAbsent(
                         activeArena.get(),
@@ -229,6 +259,9 @@ public final class BotManager {
                 }
             }
 
+            if (!reboundBots.isEmpty()) {
+                this.bots.putAll(reboundBots);
+            }
             for (final UUID stale : staleBots) {
                 this.removeBot(server, bridge, stale);
             }

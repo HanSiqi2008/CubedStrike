@@ -6,10 +6,10 @@ package org.cubedstrike.bot.nav;
  */
 public enum NavLinkType {
     WALK(1.0d),
-    JUMP(1.6d),
-    DROP(1.2d),
+    JUMP(2.6d),
+    DROP(1.3d),
     CROUCH(1.5d),
-    LADDER(2.0d);
+    LADDER(3.8d);
 
     private final double costMultiplier;
 

@@ -26,8 +26,12 @@ public final class CsBotPlayer extends ServerPlayer {
     private int jumpCooldownTicks;
     private BlockPos activeMiningPos;
     private int miningTicks;
+    private float miningProgress;
     private Vec3 lastMovementCheckPos = Vec3.ZERO;
     private int stuckTicks;
+    private int lastHurtTick = -1000;
+    private java.util.UUID lastHurtAttackerId;
+    private Vec3 lastHurtSourcePos;
 
     public CsBotPlayer(
             final MinecraftServer server,
@@ -58,6 +62,37 @@ public final class CsBotPlayer extends ServerPlayer {
         return this.stuckTicks;
     }
 
+    public int lastHurtTick() {
+        return this.lastHurtTick;
+    }
+
+    public java.util.UUID lastHurtAttackerId() {
+        return this.lastHurtAttackerId;
+    }
+
+    public Vec3 lastHurtSourcePos() {
+        return this.lastHurtSourcePos;
+    }
+
+    @Override
+    public boolean hurt(
+            final net.minecraft.world.damagesource.DamageSource source,
+            final float amount
+    ) {
+        final boolean hurt = super.hurt(source, amount);
+        if (hurt && source != null) {
+            this.lastHurtTick = this.tickCount;
+            final net.minecraft.world.entity.Entity attacker = source.getEntity();
+            if (attacker != null && attacker != this) {
+                this.lastHurtAttackerId = attacker.getUUID();
+                this.lastHurtSourcePos = attacker.position();
+            } else if (source.getSourcePosition() != null) {
+                this.lastHurtSourcePos = source.getSourcePosition();
+            }
+        }
+        return hurt;
+    }
+
     public void resetStuckTicks() {
         this.stuckTicks = 0;
         this.lastMovementCheckPos = this.position();
@@ -75,16 +110,28 @@ public final class CsBotPlayer extends ServerPlayer {
 
     /**
      * Begins or continues mining a block (used by CT bots to defuse planted C4 obsidian).
+     * Mirrors vanilla client mining protocol: sends START_DESTROY_BLOCK, accumulates
+     * {@link net.minecraft.world.level.block.state.BlockState#getDestroyProgress} per tick,
+     * and sends STOP_DESTROY_BLOCK once progress reaches 1.0f so the server actually breaks it.
      */
     public void tickMineBlock(final BlockPos pos) {
         if (pos == null) {
             this.abortMining();
             return;
         }
+        final net.minecraft.world.level.block.state.BlockState state =
+                this.level().getBlockState(pos);
+        if (state.isAir()) {
+            this.activeMiningPos = null;
+            this.miningTicks = 0;
+            this.miningProgress = 0.0f;
+            return;
+        }
         if (!pos.equals(this.activeMiningPos)) {
             this.abortMining();
             this.activeMiningPos = pos.immutable();
             this.miningTicks = 0;
+            this.miningProgress = 0.0f;
             this.gameMode.handleBlockBreakAction(
                     this.activeMiningPos,
                     ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK,
@@ -95,13 +142,23 @@ public final class CsBotPlayer extends ServerPlayer {
             this.swing(InteractionHand.MAIN_HAND);
         } else {
             this.miningTicks++;
+            this.miningProgress += state.getDestroyProgress(this, this.level(), this.activeMiningPos);
             if (this.miningTicks % 4 == 0) {
                 this.swing(InteractionHand.MAIN_HAND);
             }
-            // Complete break once block is gone or after sufficient progress ticks.
-            if (this.level().getBlockState(this.activeMiningPos).isAir()) {
-                this.activeMiningPos = null;
-                this.miningTicks = 0;
+            if (this.miningProgress >= 1.0f) {
+                this.gameMode.handleBlockBreakAction(
+                        this.activeMiningPos,
+                        ServerboundPlayerActionPacket.Action.STOP_DESTROY_BLOCK,
+                        Direction.UP,
+                        this.level().getMaxBuildHeight(),
+                        0
+                );
+                if (this.level().getBlockState(this.activeMiningPos).isAir()) {
+                    this.activeMiningPos = null;
+                    this.miningTicks = 0;
+                    this.miningProgress = 0.0f;
+                }
             }
         }
     }
@@ -117,6 +174,7 @@ public final class CsBotPlayer extends ServerPlayer {
             );
             this.activeMiningPos = null;
             this.miningTicks = 0;
+            this.miningProgress = 0.0f;
         }
     }
 
@@ -145,18 +203,26 @@ public final class CsBotPlayer extends ServerPlayer {
         if (this.isRemoved()) {
             return;
         }
-        // Drive ServerPlayer#doTick() every server tick (normally called by
-        // ServerGamePacketListenerImpl#tick() for real TCP clients). This decrements
-        // spawnInvulnerableTime, ticks TaCZ reload/aim/draw timers, item use (C4 eating),
-        // hurt invulnerability frames, and potion effects.
+        // Vanilla ServerPlayer sets isChangingDimension=true on cross-dimension teleports
+        // and only clears it when the client sends ServerboundMovePlayerPacket. Because
+        // ServerPlayer#isInvulnerableTo returns true while isChangingDimension() is set,
+        // a fake player without a client would become permanently invulnerable after
+        // entering an arena dimension unless we clear it here.
+        if (this.isChangingDimension()) {
+            this.hasChangedDimension();
+        }
+        // Apply virtual inputs BEFORE doTick() so LivingEntity#aiStep() (invoked inside doTick())
+        // executes travel(), jumpFromGround(), gravity, collisions, and pushEntities() ONCE per tick
+        // at exact vanilla player speed.
+        this.applyBotInputs();
         this.doTick();
         if (!this.isAlive()) {
             return;
         }
-        this.stepBotPhysics();
+        this.postPhysicsUpdate();
     }
 
-    private void stepBotPhysics() {
+    private void applyBotInputs() {
         // Apply rotation from AI controller.
         this.setYRot(Mth.wrapDegrees(this.input.yaw));
         this.setXRot(Mth.clamp(this.input.pitch, -89.0f, 89.0f));
@@ -167,6 +233,7 @@ public final class CsBotPlayer extends ServerPlayer {
         if (this.frozen || this.gameMode.getGameModeForPlayer() == GameType.SPECTATOR) {
             this.zza = 0.0f;
             this.xxa = 0.0f;
+            this.jumping = false;
             this.setSprinting(false);
             this.setShiftKeyDown(false);
             this.stuckTicks = 0;
@@ -195,32 +262,37 @@ public final class CsBotPlayer extends ServerPlayer {
         this.zza = forward;
         this.xxa = strafe;
 
-        // Match player base movement speed attribute (0.10 walk, 0.13 sprint).
-        final double attrSpeed = this.getAttributeValue(Attributes.MOVEMENT_SPEED);
-        this.setSpeed((float) attrSpeed);
-
         if (this.jumpCooldownTicks > 0) {
             this.jumpCooldownTicks--;
         }
-        if (this.input.jumping && this.onGround() && this.jumpCooldownTicks == 0) {
-            this.jumpFromGround();
-            this.jumpCooldownTicks = 10;
+        // While on a ladder/vine, vanilla LivingEntity climbs upward whenever jumping is held,
+        // even while airborne (not onGround).
+        if (this.input.jumping && this.onClimbable()) {
+            this.jumping = true;
+        } else if (this.input.jumping && this.onGround() && this.jumpCooldownTicks == 0) {
+            this.jumping = true;
+            this.jumpCooldownTicks = 3;
+        } else {
+            this.jumping = false;
         }
+    }
 
-        // Execute vanilla LivingEntity/Player physics (gravity, collisions, step-up, friction).
-        this.travel(new Vec3(this.xxa, 0.0d, this.zza));
-
-        // Apply vanilla entity-to-entity pushing and break exact-coordinate deadlocks
-        // (vanilla Entity#push ignores pairs with horizontal delta < 0.01).
-        this.pushEntities();
+    private void postPhysicsUpdate() {
+        if (this.frozen || this.gameMode.getGameModeForPlayer() == GameType.SPECTATOR) {
+            return;
+        }
+        // Break exact-coordinate deadlocks (vanilla Entity#push ignores pairs with delta < 0.01).
         this.separateExactOverlaps();
 
-        // Track stuck state when movement is requested but horizontal progress stalls.
-        final boolean wantsMove = Math.abs(forward) > 0.05f || Math.abs(strafe) > 0.05f;
+        // Track stuck state when movement is requested but 3D progress stalls
+        // (including vertical progress so climbing ladders is not misclassified as stuck).
+        final boolean wantsMove = Math.abs(this.zza) > 0.05f || Math.abs(this.xxa) > 0.05f
+                || (this.onClimbable() && this.jumping);
         if (wantsMove) {
             final double dx = this.getX() - this.lastMovementCheckPos.x;
+            final double dy = this.getY() - this.lastMovementCheckPos.y;
             final double dz = this.getZ() - this.lastMovementCheckPos.z;
-            if ((dx * dx + dz * dz) < 0.0025d) {
+            if ((dx * dx + dy * dy + dz * dz) < 0.0025d) {
                 this.stuckTicks++;
             } else {
                 this.stuckTicks = 0;

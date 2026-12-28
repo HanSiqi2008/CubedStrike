@@ -284,7 +284,9 @@ public final class SpongeBotHostBridge implements BotHostBridge {
             this.games.disconnect(botId);
             return BotActionResult.ok("disconnected");
         }
-        final Optional<String> error = this.games.leave(playerOpt.get(), false);
+        // Pass disconnected=true because the bot is immediately removed from PlayerList;
+        // avoids scheduling an async teleportOut that fails on the already-removed bot.
+        final Optional<String> error = this.games.leave(playerOpt.get(), true);
         return error.map(BotActionResult::fail).orElseGet(() -> BotActionResult.ok("left"));
     }
 
