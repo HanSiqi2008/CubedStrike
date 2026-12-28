@@ -16,6 +16,8 @@ public interface BotHostBridge {
 
     List<String> listEnabledArenas();
 
+    List<String> listAllArenas();
+
     Optional<ArenaBotSnapshot> arenaSnapshot(String arenaName);
 
     Optional<String> arenaOfPlayer(UUID playerId);

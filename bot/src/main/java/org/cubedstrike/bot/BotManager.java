@@ -16,6 +16,7 @@ import org.cubedstrike.bot.ai.BotBrain;
 import org.cubedstrike.bot.ai.BotDifficulty;
 import org.cubedstrike.bot.nav.NavMesh;
 import org.cubedstrike.bot.nav.NavMeshManager;
+import org.cubedstrike.bot.nav.editor.NavEditorManager;
 import org.cubedstrike.bot.player.BotConnection;
 import org.cubedstrike.bot.player.BotPacketListener;
 import org.cubedstrike.bot.player.CsBotPlayer;
@@ -58,19 +59,23 @@ public final class BotManager {
     }
 
     private final NavMeshManager navMeshes;
+    private final NavEditorManager navEditors;
     private final TaczWeaponAdapter weapons;
     private final Map<UUID, ManagedBot> bots = new LinkedHashMap<>();
-    private final Set<UUID> navDebugViewers = ConcurrentHashMap.newKeySet();
     private final AtomicInteger nameCounter = new AtomicInteger(0);
-    private int tickCounter;
 
     public BotManager(final Path configRoot) {
         this.navMeshes = new NavMeshManager(configRoot.resolve("nav"));
+        this.navEditors = new NavEditorManager(this.navMeshes);
         this.weapons = new TaczWeaponAdapter();
     }
 
     public NavMeshManager navMeshes() {
         return this.navMeshes;
+    }
+
+    public NavEditorManager navEditors() {
+        return this.navEditors;
     }
 
     public Collection<ManagedBot> bots() {
@@ -87,15 +92,6 @@ public final class BotManager {
             }
         }
         return Optional.empty();
-    }
-
-    public boolean toggleNavDebug(final UUID playerId) {
-        if (this.navDebugViewers.contains(playerId)) {
-            this.navDebugViewers.remove(playerId);
-            return false;
-        }
-        this.navDebugViewers.add(playerId);
-        return true;
     }
 
     public BotActionResult spawnBotInArena(
@@ -184,7 +180,7 @@ public final class BotManager {
 
     public void shutdownAll(final MinecraftServer server, final BotHostBridge bridge) {
         this.kickAllInArena(server, bridge, null);
-        this.navDebugViewers.clear();
+        this.navEditors.shutdownAll(server);
     }
 
     public int setArenaDifficulty(final String arenaName, final BotDifficulty difficulty) {
@@ -199,8 +195,6 @@ public final class BotManager {
     }
 
     public void onServerTick(final MinecraftServer server, final BotHostBridge bridge) {
-        this.tickCounter++;
-
         if (!this.bots.isEmpty() && bridge != null) {
             final Map<String, ArenaBotSnapshot> snapshotCache = new HashMap<>();
             final List<UUID> staleBots = new ArrayList<>();
@@ -227,25 +221,8 @@ public final class BotManager {
             }
         }
 
-        // Render nav debug particles every 10 ticks for subscribed admins.
-        if (this.tickCounter % 10 == 0 && !this.navDebugViewers.isEmpty() && bridge != null) {
-            for (final UUID viewerId : this.navDebugViewers) {
-                final ServerPlayer viewer = server.getPlayerList().getPlayer(viewerId);
-                if (viewer == null) {
-                    this.navDebugViewers.remove(viewerId);
-                    continue;
-                }
-                final String dimKey = viewer.serverLevel().dimension().location().toString();
-                for (final String arenaName : bridge.listEnabledArenas()) {
-                    final Optional<ArenaBotSnapshot> snap = bridge.arenaSnapshot(arenaName);
-                    if (snap.isPresent() && dimKey.equals(snap.get().worldKey())) {
-                        this.navMeshes.get(arenaName)
-                                .ifPresent(mesh -> this.navMeshes.renderDebugParticles(viewer, mesh));
-                        break;
-                    }
-                }
-            }
-        }
+        // Update interactive NavMesh editor displays and connection particles.
+        this.navEditors.tick(server, bridge);
     }
 
     public Optional<ServerLevel> resolveArenaLevel(

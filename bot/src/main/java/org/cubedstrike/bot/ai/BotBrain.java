@@ -2,13 +2,17 @@
 package org.cubedstrike.bot.ai;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.VoxelShape;
 import org.cubedstrike.api.bot.ActiveSmokeSnapshot;
 import org.cubedstrike.api.bot.ArenaBotSnapshot;
 import org.cubedstrike.api.bot.BotHostBridge;
@@ -17,6 +21,7 @@ import org.cubedstrike.api.bot.BotPosition;
 import org.cubedstrike.api.bot.C4BotSnapshot;
 import org.cubedstrike.bot.nav.NavLinkType;
 import org.cubedstrike.bot.nav.NavMesh;
+import org.cubedstrike.bot.nav.NavMeshManager;
 import org.cubedstrike.bot.nav.NavMeshPathfinder;
 import org.cubedstrike.bot.player.BotInputState;
 import org.cubedstrike.bot.player.CsBotPlayer;
@@ -61,6 +66,7 @@ public final class BotBrain {
     private long targetLastSeenMs;
     private int fireCooldownTicks;
     private int reloadCooldownTicks;
+    private int doorInteractCooldownTicks;
     private final double strafeOffset;
 
     public BotBrain(
@@ -474,8 +480,46 @@ public final class BotBrain {
         input.sneaking = sneak || linkType == NavLinkType.CROUCH;
         input.sprinting = !input.sneaking && horizDistSq > 9.0d;
         input.jumping = linkType == NavLinkType.JUMP
-                || (waypointY - this.bot.getY()) > 0.55d
+                || (linkType != NavLinkType.WALK && (waypointY - this.bot.getY()) > 0.65d)
                 || this.bot.stuckTicks() > 10;
+
+        // Pure-geometry door interaction: only toggle a hand-openable door if its CURRENT
+        // collision box physically blocks our forward movement edge (never reads DoorBlock.OPEN).
+        if (this.doorInteractCooldownTicks > 0) {
+            this.doorInteractCooldownTicks--;
+        } else {
+            this.tryToggleBlockingDoorAhead(dx, dz);
+        }
+    }
+
+    private void tryToggleBlockingDoorAhead(final double dx, final double dz) {
+        final double len = Math.sqrt(dx * dx + dz * dz);
+        if (len < 1e-4d) {
+            return;
+        }
+        final int stepX = Math.abs(dx) >= Math.abs(dz) ? (dx > 0 ? 1 : -1) : 0;
+        final int stepZ = Math.abs(dz) > Math.abs(dx) ? (dz > 0 ? 1 : -1) : 0;
+        final ServerLevel level = this.bot.serverLevel();
+        final BlockPos cur = this.bot.blockPosition();
+        final BlockPos ahead = cur.offset(stepX, 0, stepZ);
+
+        for (final BlockPos candidate : new BlockPos[]{cur, ahead}) {
+            final BlockState state = level.getBlockState(candidate);
+            if (!NavMeshManager.isHandOpenableDoor(state)) {
+                continue;
+            }
+            final VoxelShape shape = state.getCollisionShape(level, candidate);
+            final int dirX = candidate.equals(cur) ? stepX : -stepX;
+            final int dirZ = candidate.equals(cur) ? stepZ : -stepZ;
+            if (!shape.isEmpty() && NavMeshManager.isEdgeBlocked(shape, dirX, dirZ)) {
+                final BlockHitResult hit = new BlockHitResult(
+                        Vec3.atCenterOf(candidate), Direction.UP, candidate, false);
+                this.bot.gameMode.useItemOn(
+                        this.bot, level, this.bot.getMainHandItem(), InteractionHand.MAIN_HAND, hit);
+                this.doorInteractCooldownTicks = 15;
+                return;
+            }
+        }
     }
 
     private BotPlayerSnapshot findVisibleEnemy(

@@ -2,23 +2,21 @@
 package org.cubedstrike.bot;
 
 import net.minecraft.server.MinecraftServer;
-import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionHand;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
-import net.neoforged.neoforge.event.server.ServerAboutToStartEvent;
+import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import org.cubedstrike.api.PlatformSpecializedRegistry;
-import org.cubedstrike.api.bot.ArenaBotSnapshot;
-import org.cubedstrike.api.bot.BotActionResult;
 import org.cubedstrike.api.bot.BotHostBridge;
 import org.cubedstrike.bot.command.BotCommand;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.nio.file.Path;
-import java.util.Optional;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -29,7 +27,6 @@ public final class BotRuntimeBridge {
     private static final Logger LOGGER = LoggerFactory.getLogger(BotRuntimeBridge.class);
     private static final AtomicBoolean INITIALIZED = new AtomicBoolean(false);
     private static BotManager manager;
-    private static volatile MinecraftServer activeServer;
 
     private BotRuntimeBridge() {
     }
@@ -39,47 +36,15 @@ public final class BotRuntimeBridge {
             return;
         }
         manager = new BotManager(configDir);
-        PlatformSpecializedRegistry.setBotNavBakeService(BotRuntimeBridge::bakeArenaNav);
-        NeoForge.EVENT_BUS.addListener(BotRuntimeBridge::onServerAboutToStart);
         NeoForge.EVENT_BUS.addListener(BotRuntimeBridge::onRegisterCommands);
         NeoForge.EVENT_BUS.addListener(BotRuntimeBridge::onServerTick);
         NeoForge.EVENT_BUS.addListener(BotRuntimeBridge::onServerStopping);
+        NeoForge.EVENT_BUS.addListener(BotRuntimeBridge::onRightClickItem);
+        NeoForge.EVENT_BUS.addListener(BotRuntimeBridge::onRightClickBlock);
+        NeoForge.EVENT_BUS.addListener(BotRuntimeBridge::onLeftClickBlock);
+        NeoForge.EVENT_BUS.addListener(BotRuntimeBridge::onPlayerLogout);
         LOGGER.info("CubedStrike Bot runtime bridge initialized (navDir={}).",
                 configDir.resolve("nav"));
-    }
-
-    private static void onServerAboutToStart(final ServerAboutToStartEvent event) {
-        activeServer = event.getServer();
-    }
-
-    private static CompletableFuture<BotActionResult> bakeArenaNav(final String arenaName) {
-        final MinecraftServer server = activeServer;
-        final BotHostBridge bridge = PlatformSpecializedRegistry.botHostBridge().orElse(null);
-        if (manager == null || server == null || bridge == null) {
-            return CompletableFuture.completedFuture(
-                    BotActionResult.fail("Bot 烘焙服务未就绪。"));
-        }
-        final Optional<ArenaBotSnapshot> snapOpt = bridge.arenaSnapshot(arenaName);
-        if (snapOpt.isEmpty()) {
-            return CompletableFuture.completedFuture(
-                    BotActionResult.fail("竞技场不存在: " + arenaName));
-        }
-        final Optional<ServerLevel> levelOpt = manager.resolveArenaLevel(server, snapOpt.get());
-        if (levelOpt.isEmpty()) {
-            return CompletableFuture.completedFuture(
-                    BotActionResult.fail("竞技场世界未加载: " + snapOpt.get().worldKey()));
-        }
-        final long startMs = System.currentTimeMillis();
-        return manager.navMeshes().bakeAsync(levelOpt.get(), snapOpt.get())
-                .handle((mesh, error) -> {
-                    if (error != null) {
-                        final Throwable cause = error.getCause() != null ? error.getCause() : error;
-                        return BotActionResult.fail("导航网格烘焙失败: " + cause.getMessage());
-                    }
-                    final long elapsed = System.currentTimeMillis() - startMs;
-                    return BotActionResult.ok("导航网格烘焙完成: " + arenaName + " ("
-                            + mesh.areaCount() + " 个区域, 耗时 " + elapsed + " ms)");
-                });
     }
 
     private static void onRegisterCommands(final RegisterCommandsEvent event) {
@@ -96,20 +61,66 @@ public final class BotRuntimeBridge {
             return;
         }
         final MinecraftServer server = event.getServer();
-        activeServer = server;
         final BotHostBridge bridge = PlatformSpecializedRegistry.botHostBridge().orElse(null);
         manager.onServerTick(server, bridge);
     }
 
     private static void onServerStopping(final ServerStoppingEvent event) {
-        PlatformSpecializedRegistry.setBotNavBakeService(null);
-        activeServer = null;
         if (manager == null) {
             return;
         }
         final BotHostBridge bridge = PlatformSpecializedRegistry.botHostBridge().orElse(null);
         manager.shutdownAll(event.getServer(), bridge);
-        manager.navMeshes().shutdown();
         LOGGER.info("Cleaned up all CubedStrike bots on server stopping.");
+    }
+
+    private static void onRightClickItem(final PlayerInteractEvent.RightClickItem event) {
+        if (manager == null || event.getHand() != InteractionHand.MAIN_HAND) {
+            return;
+        }
+        if (!(event.getEntity() instanceof ServerPlayer player) || !player.hasPermissions(3)) {
+            return;
+        }
+        if (!manager.navEditors().isNavTool(event.getItemStack())) {
+            return;
+        }
+        event.setCanceled(true);
+        final BotHostBridge bridge = PlatformSpecializedRegistry.botHostBridge().orElse(null);
+        manager.navEditors().onPlayerRightClickTool(player, bridge);
+    }
+
+    private static void onRightClickBlock(final PlayerInteractEvent.RightClickBlock event) {
+        if (manager == null || event.getHand() != InteractionHand.MAIN_HAND) {
+            return;
+        }
+        if (!(event.getEntity() instanceof ServerPlayer player) || !player.hasPermissions(3)) {
+            return;
+        }
+        if (!manager.navEditors().isNavTool(event.getItemStack())) {
+            return;
+        }
+        event.setCanceled(true);
+        final BotHostBridge bridge = PlatformSpecializedRegistry.botHostBridge().orElse(null);
+        manager.navEditors().onPlayerRightClickTool(player, bridge);
+    }
+
+    private static void onLeftClickBlock(final PlayerInteractEvent.LeftClickBlock event) {
+        if (manager == null || event.getHand() != InteractionHand.MAIN_HAND) {
+            return;
+        }
+        if (!(event.getEntity() instanceof ServerPlayer player) || !player.hasPermissions(3)) {
+            return;
+        }
+        if (!manager.navEditors().isNavTool(event.getItemStack())) {
+            return;
+        }
+        event.setCanceled(true);
+        manager.navEditors().onPlayerLeftClickTool(player);
+    }
+
+    private static void onPlayerLogout(final PlayerEvent.PlayerLoggedOutEvent event) {
+        if (manager != null && event.getEntity() instanceof ServerPlayer player) {
+            manager.navEditors().onPlayerLogout(player.getUUID());
+        }
     }
 }

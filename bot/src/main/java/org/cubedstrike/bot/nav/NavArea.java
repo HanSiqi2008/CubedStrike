@@ -4,6 +4,7 @@ package org.cubedstrike.bot.nav;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -11,11 +12,11 @@ import java.util.Set;
  */
 public final class NavArea {
     private final int id;
-    private final int minX;
-    private final int maxX;
-    private final int minZ;
-    private final int maxZ;
-    private final int y;
+    private int minX;
+    private int maxX;
+    private int minZ;
+    private int maxZ;
+    private double y;
     private String placeName;
     private final Set<String> flags = new LinkedHashSet<>();
     private final List<NavConnection> connections = new ArrayList<>();
@@ -26,14 +27,14 @@ public final class NavArea {
             final int maxX,
             final int minZ,
             final int maxZ,
-            final int y,
+            final double y,
             final String placeName
     ) {
         this.id = id;
-        this.minX = minX;
-        this.maxX = maxX;
-        this.minZ = minZ;
-        this.maxZ = maxZ;
+        this.minX = Math.min(minX, maxX);
+        this.maxX = Math.max(minX, maxX);
+        this.minZ = Math.min(minZ, maxZ);
+        this.maxZ = Math.max(minZ, maxZ);
         this.y = y;
         this.placeName = placeName == null ? "" : placeName;
     }
@@ -58,8 +59,16 @@ public final class NavArea {
         return this.maxZ;
     }
 
-    public int y() {
+    public double y() {
         return this.y;
+    }
+
+    public void resize(final int minX, final int maxX, final int minZ, final int maxZ, final double y) {
+        this.minX = Math.min(minX, maxX);
+        this.maxX = Math.max(minX, maxX);
+        this.minZ = Math.min(minZ, maxZ);
+        this.maxZ = Math.max(minZ, maxZ);
+        this.y = y;
     }
 
     public String placeName() {
@@ -76,6 +85,24 @@ public final class NavArea {
 
     public List<NavConnection> connections() {
         return this.connections;
+    }
+
+    public Optional<NavConnection> connectionTo(final int targetAreaId) {
+        for (final NavConnection conn : this.connections) {
+            if (conn.targetAreaId() == targetAreaId) {
+                return Optional.of(conn);
+            }
+        }
+        return Optional.empty();
+    }
+
+    public void putConnection(final NavConnection connection) {
+        this.connections.removeIf(c -> c.targetAreaId() == connection.targetAreaId());
+        this.connections.add(connection);
+    }
+
+    public boolean removeConnectionTo(final int targetAreaId) {
+        return this.connections.removeIf(c -> c.targetAreaId() == targetAreaId);
     }
 
     public double centerX() {

@@ -5,7 +5,6 @@ import org.cubedstrike.api.action.ExtraGameActionEvent;
 import org.cubedstrike.api.action.ExtraGameActionHandler;
 import org.cubedstrike.api.action.ExtraGameActionProvider;
 import org.cubedstrike.api.bot.BotHostBridge;
-import org.cubedstrike.api.bot.BotNavBakeService;
 import org.cubedstrike.api.combat.CombatActionContext;
 import org.cubedstrike.api.combat.CombatActionGuard;
 import org.cubedstrike.api.combat.CombatActionHandler;
@@ -87,7 +86,6 @@ public final class PlatformSpecializedRegistry {
     private static volatile CombatActionHandler combatActionHandler;
     private static volatile ExtraGameActionHandler extraGameActionHandler;
     private static volatile BotHostBridge botHostBridge;
-    private static volatile BotNavBakeService botNavBakeService;
 
     private PlatformSpecializedRegistry() {
     }
@@ -393,14 +391,6 @@ public final class PlatformSpecializedRegistry {
         return Optional.ofNullable(botHostBridge);
     }
 
-    public static void setBotNavBakeService(final BotNavBakeService service) {
-        botNavBakeService = service;
-    }
-
-    public static Optional<BotNavBakeService> botNavBakeService() {
-        return Optional.ofNullable(botNavBakeService);
-    }
-
     /**
      * Clears all registered providers and handlers. Intended for tests or shutdown.
      */
@@ -414,7 +404,6 @@ public final class PlatformSpecializedRegistry {
         combatActionHandler = null;
         extraGameActionHandler = null;
         botHostBridge = null;
-        botNavBakeService = null;
     }
 
     /**

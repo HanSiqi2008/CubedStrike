@@ -67,6 +67,11 @@ public final class SpongeBotHostBridge implements BotHostBridge {
     }
 
     @Override
+    public List<String> listAllArenas() {
+        return List.copyOf(this.games.arenas().keySet());
+    }
+
+    @Override
     public Optional<ArenaBotSnapshot> arenaSnapshot(final String arenaName) {
         if (arenaName == null || arenaName.isBlank()) {
             return Optional.empty();

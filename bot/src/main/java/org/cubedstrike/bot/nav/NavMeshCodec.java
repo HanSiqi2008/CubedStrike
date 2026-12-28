@@ -2,22 +2,42 @@
 package org.cubedstrike.bot.nav;
 
 import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * JSON serializer/deserializer for {@link NavMesh} files ({@code config/cs-sponge/nav/<arena>.nav.json}).
  */
 public final class NavMeshCodec {
-    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+    private static final Gson GSON = new Gson();
+    private static final DateTimeFormatter BACKUP_TS =
+            DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss");
 
     private NavMeshCodec() {
+    }
+
+    public static Optional<Path> backupIfExists(
+            final Path existingFile,
+            final Path backupDirectory,
+            final String arenaName
+    ) throws IOException {
+        if (!Files.isRegularFile(existingFile)) {
+            return Optional.empty();
+        }
+        Files.createDirectories(backupDirectory);
+        final String stamp = LocalDateTime.now().format(BACKUP_TS);
+        final Path backupFile = backupDirectory.resolve(arenaName + "-" + stamp + ".nav.json");
+        Files.copy(existingFile, backupFile, StandardCopyOption.REPLACE_EXISTING);
+        return Optional.of(backupFile);
     }
 
     public static void save(final NavMesh mesh, final Path file) throws IOException {
@@ -93,7 +113,7 @@ public final class NavMeshCodec {
         int maxX;
         int minZ;
         int maxZ;
-        int y;
+        double y;
         String place;
         List<String> flags;
         List<SerializedConn> connections;

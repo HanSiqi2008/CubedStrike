@@ -2,10 +2,12 @@
 package org.cubedstrike.bot.command;
 
 import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.arguments.DoubleArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -16,14 +18,21 @@ import org.cubedstrike.api.bot.BotHostBridge;
 import org.cubedstrike.bot.BotManager;
 import org.cubedstrike.bot.ai.BotDifficulty;
 import org.cubedstrike.bot.nav.NavArea;
+import org.cubedstrike.bot.nav.NavConnection;
+import org.cubedstrike.bot.nav.NavLinkType;
 import org.cubedstrike.bot.nav.NavMesh;
+import org.cubedstrike.bot.nav.NavMeshManager;
+import org.cubedstrike.bot.nav.editor.NavEditorSession;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.function.Supplier;
 
 /**
- * Brigadier {@code /csbot} administrative command suite.
+ * Brigadier {@code /csbot} administrative command suite including interactive NavMesh CRUD editor.
  */
 public final class BotCommand {
 
@@ -89,24 +98,209 @@ public final class BotCommand {
                                     () -> Component.literal("[CSBot] 已重载导航网格缓存。"), false);
                             return 1;
                         }))
-                .then(Commands.literal("nav")
-                        .then(Commands.literal("bake")
-                                .then(Commands.argument("arena", StringArgumentType.word())
-                                        .executes(ctx -> bakeNav(ctx.getSource(), manager, bridgeSupplier.get(),
-                                                StringArgumentType.getString(ctx, "arena")))))
-                        .then(Commands.literal("show")
-                                .executes(ctx -> toggleNavShow(ctx.getSource(), manager)))
-                        .then(Commands.literal("place")
-                                .then(Commands.argument("arena", StringArgumentType.word())
-                                        .then(Commands.argument("name", StringArgumentType.word())
-                                                .executes(ctx -> setNavPlace(ctx.getSource(), manager,
-                                                        StringArgumentType.getString(ctx, "arena"),
-                                                        StringArgumentType.getString(ctx, "name"))))))
-                        .then(Commands.literal("save")
-                                .then(Commands.argument("arena", StringArgumentType.word())
-                                        .executes(ctx -> saveNav(ctx.getSource(), manager,
-                                                StringArgumentType.getString(ctx, "arena")))))));
+                .then(buildNavSubtree(manager, bridgeSupplier)));
     }
+
+    private static com.mojang.brigadier.builder.LiteralArgumentBuilder<CommandSourceStack> buildNavSubtree(
+            final BotManager manager,
+            final Supplier<BotHostBridge> bridgeSupplier
+    ) {
+        return Commands.literal("nav")
+                // /csbot nav show [on|off|maxdepth <0..4>]
+                .then(Commands.literal("show")
+                        .executes(ctx -> toggleNavShow(ctx.getSource(), manager, null))
+                        .then(Commands.literal("on")
+                                .executes(ctx -> toggleNavShow(ctx.getSource(), manager, Boolean.TRUE)))
+                        .then(Commands.literal("off")
+                                .executes(ctx -> toggleNavShow(ctx.getSource(), manager, Boolean.FALSE)))
+                        .then(Commands.literal("maxdepth")
+                                .then(Commands.argument("depth", IntegerArgumentType.integer(0, 4))
+                                        .executes(ctx -> setNavShowMaxDepth(ctx.getSource(), manager,
+                                                IntegerArgumentType.getInteger(ctx, "depth"))))))
+                // /csbot nav tool
+                .then(Commands.literal("tool")
+                        .executes(ctx -> giveNavTool(ctx.getSource(), manager)))
+                // /csbot nav bake [arena]
+                .then(Commands.literal("bake")
+                        .executes(ctx -> bakeNav(ctx.getSource(), manager, bridgeSupplier.get(), null))
+                        .then(Commands.argument("arena", StringArgumentType.word())
+                                .executes(ctx -> bakeNav(ctx.getSource(), manager, bridgeSupplier.get(),
+                                        StringArgumentType.getString(ctx, "arena")))))
+                // /csbot nav save [arena]
+                .then(Commands.literal("save")
+                        .executes(ctx -> saveNav(ctx.getSource(), manager, bridgeSupplier.get(), null))
+                        .then(Commands.argument("arena", StringArgumentType.word())
+                                .executes(ctx -> saveNav(ctx.getSource(), manager, bridgeSupplier.get(),
+                                        StringArgumentType.getString(ctx, "arena")))))
+                // /csbot nav reload
+                .then(Commands.literal("reload")
+                        .executes(ctx -> {
+                            manager.navMeshes().reloadAll();
+                            ctx.getSource().sendSuccess(
+                                    () -> Component.literal("[CSBot] 已重载导航网格。"), false);
+                            return 1;
+                        }))
+                // /csbot nav optimize
+                .then(Commands.literal("optimize")
+                        .executes(ctx -> optimizeNav(ctx.getSource(), manager, bridgeSupplier.get())))
+                // /csbot nav select ...
+                .then(Commands.literal("select")
+                        .then(Commands.literal("mode")
+                                .then(Commands.literal("single")
+                                        .executes(ctx -> setSelectMode(ctx.getSource(), manager, false)))
+                                .then(Commands.literal("multi")
+                                        .executes(ctx -> setSelectMode(ctx.getSource(), manager, true))))
+                        .then(Commands.literal("clear")
+                                .executes(ctx -> clearSelection(ctx.getSource(), manager)))
+                        .then(Commands.literal("add")
+                                .executes(ctx -> modifySelection(ctx.getSource(), manager, bridgeSupplier.get(), true, null))
+                                .then(Commands.argument("id", IntegerArgumentType.integer(1))
+                                        .executes(ctx -> modifySelection(ctx.getSource(), manager, bridgeSupplier.get(),
+                                                true, IntegerArgumentType.getInteger(ctx, "id")))))
+                        .then(Commands.literal("remove")
+                                .executes(ctx -> modifySelection(ctx.getSource(), manager, bridgeSupplier.get(), false, null))
+                                .then(Commands.argument("id", IntegerArgumentType.integer(1))
+                                        .executes(ctx -> modifySelection(ctx.getSource(), manager, bridgeSupplier.get(),
+                                                false, IntegerArgumentType.getInteger(ctx, "id"))))))
+                // /csbot nav area ... (CRUD)
+                .then(Commands.literal("area")
+                        .then(Commands.literal("pos1")
+                                .executes(ctx -> setAreaCorner(ctx.getSource(), manager, true)))
+                        .then(Commands.literal("pos2")
+                                .executes(ctx -> setAreaCorner(ctx.getSource(), manager, false)))
+                        .then(Commands.literal("create")
+                                .executes(ctx -> createAreaFromCorners(ctx.getSource(), manager, bridgeSupplier.get()))
+                                .then(Commands.argument("minX", IntegerArgumentType.integer())
+                                        .then(Commands.argument("minZ", IntegerArgumentType.integer())
+                                                .then(Commands.argument("maxX", IntegerArgumentType.integer())
+                                                        .then(Commands.argument("maxZ", IntegerArgumentType.integer())
+                                                                .then(Commands.argument("y", DoubleArgumentType.doubleArg())
+                                                                        .executes(ctx -> createAreaExplicit(
+                                                                                ctx.getSource(), manager, bridgeSupplier.get(),
+                                                                                IntegerArgumentType.getInteger(ctx, "minX"),
+                                                                                IntegerArgumentType.getInteger(ctx, "minZ"),
+                                                                                IntegerArgumentType.getInteger(ctx, "maxX"),
+                                                                                IntegerArgumentType.getInteger(ctx, "maxZ"),
+                                                                                DoubleArgumentType.getDouble(ctx, "y")))))))))
+                        .then(Commands.literal("info")
+                                .executes(ctx -> areaInfo(ctx.getSource(), manager, bridgeSupplier.get(), null))
+                                .then(Commands.argument("id", IntegerArgumentType.integer(1))
+                                        .executes(ctx -> areaInfo(ctx.getSource(), manager, bridgeSupplier.get(),
+                                                IntegerArgumentType.getInteger(ctx, "id")))))
+                        .then(Commands.literal("place")
+                                .then(Commands.argument("name", StringArgumentType.word())
+                                        .executes(ctx -> updateAreaPlace(ctx.getSource(), manager, bridgeSupplier.get(),
+                                                StringArgumentType.getString(ctx, "name")))))
+                        .then(Commands.literal("flag")
+                                .then(Commands.literal("add")
+                                        .then(Commands.argument("flag", StringArgumentType.word())
+                                                .executes(ctx -> updateAreaFlag(ctx.getSource(), manager, bridgeSupplier.get(),
+                                                        true, StringArgumentType.getString(ctx, "flag")))))
+                                .then(Commands.literal("remove")
+                                        .then(Commands.argument("flag", StringArgumentType.word())
+                                                .executes(ctx -> updateAreaFlag(ctx.getSource(), manager, bridgeSupplier.get(),
+                                                        false, StringArgumentType.getString(ctx, "flag"))))))
+                        .then(Commands.literal("resize")
+                                .then(Commands.argument("minX", IntegerArgumentType.integer())
+                                        .then(Commands.argument("minZ", IntegerArgumentType.integer())
+                                                .then(Commands.argument("maxX", IntegerArgumentType.integer())
+                                                        .then(Commands.argument("maxZ", IntegerArgumentType.integer())
+                                                                .executes(ctx -> resizeArea(
+                                                                        ctx.getSource(), manager, bridgeSupplier.get(),
+                                                                        IntegerArgumentType.getInteger(ctx, "minX"),
+                                                                        IntegerArgumentType.getInteger(ctx, "minZ"),
+                                                                        IntegerArgumentType.getInteger(ctx, "maxX"),
+                                                                        IntegerArgumentType.getInteger(ctx, "maxZ"),
+                                                                        null))
+                                                                .then(Commands.argument("y", DoubleArgumentType.doubleArg())
+                                                                        .executes(ctx -> resizeArea(
+                                                                                ctx.getSource(), manager, bridgeSupplier.get(),
+                                                                                IntegerArgumentType.getInteger(ctx, "minX"),
+                                                                                IntegerArgumentType.getInteger(ctx, "minZ"),
+                                                                                IntegerArgumentType.getInteger(ctx, "maxX"),
+                                                                                IntegerArgumentType.getInteger(ctx, "maxZ"),
+                                                                                DoubleArgumentType.getDouble(ctx, "y")))))))))
+                        .then(Commands.literal("delete")
+                                .executes(ctx -> deleteAreas(ctx.getSource(), manager, bridgeSupplier.get(), null))
+                                .then(Commands.argument("id", IntegerArgumentType.integer(1))
+                                        .executes(ctx -> deleteAreas(ctx.getSource(), manager, bridgeSupplier.get(),
+                                                IntegerArgumentType.getInteger(ctx, "id"))))))
+                // /csbot nav conn ... (CRUD)
+                .then(Commands.literal("conn")
+                        .then(Commands.literal("list")
+                                .executes(ctx -> listConnections(ctx.getSource(), manager, bridgeSupplier.get(), null))
+                                .then(Commands.argument("areaId", IntegerArgumentType.integer(1))
+                                        .executes(ctx -> listConnections(ctx.getSource(), manager, bridgeSupplier.get(),
+                                                IntegerArgumentType.getInteger(ctx, "areaId")))))
+                        .then(Commands.literal("add")
+                                .then(Commands.argument("type", StringArgumentType.word())
+                                        .executes(ctx -> addConnFromSelection(ctx.getSource(), manager, bridgeSupplier.get(),
+                                                StringArgumentType.getString(ctx, "type"), false))
+                                        .then(Commands.literal("oneway")
+                                                .executes(ctx -> addConnFromSelection(ctx.getSource(), manager, bridgeSupplier.get(),
+                                                        StringArgumentType.getString(ctx, "type"), false)))
+                                        .then(Commands.literal("twoway")
+                                                .executes(ctx -> addConnFromSelection(ctx.getSource(), manager, bridgeSupplier.get(),
+                                                        StringArgumentType.getString(ctx, "type"), true))))
+                                .then(Commands.argument("fromId", IntegerArgumentType.integer(1))
+                                        .then(Commands.argument("toId", IntegerArgumentType.integer(1))
+                                                .then(Commands.argument("type", StringArgumentType.word())
+                                                        .executes(ctx -> addConnExplicit(ctx.getSource(), manager, bridgeSupplier.get(),
+                                                                IntegerArgumentType.getInteger(ctx, "fromId"),
+                                                                IntegerArgumentType.getInteger(ctx, "toId"),
+                                                                StringArgumentType.getString(ctx, "type"), false))
+                                                        .then(Commands.literal("oneway")
+                                                                .executes(ctx -> addConnExplicit(ctx.getSource(), manager, bridgeSupplier.get(),
+                                                                        IntegerArgumentType.getInteger(ctx, "fromId"),
+                                                                        IntegerArgumentType.getInteger(ctx, "toId"),
+                                                                        StringArgumentType.getString(ctx, "type"), false)))
+                                                        .then(Commands.literal("twoway")
+                                                                .executes(ctx -> addConnExplicit(ctx.getSource(), manager, bridgeSupplier.get(),
+                                                                        IntegerArgumentType.getInteger(ctx, "fromId"),
+                                                                        IntegerArgumentType.getInteger(ctx, "toId"),
+                                                                        StringArgumentType.getString(ctx, "type"), true)))))))
+                        .then(Commands.literal("set")
+                                .then(Commands.argument("fromId", IntegerArgumentType.integer(1))
+                                        .then(Commands.argument("toId", IntegerArgumentType.integer(1))
+                                                .then(Commands.argument("type", StringArgumentType.word())
+                                                        .executes(ctx -> updateConnTypeExplicit(ctx.getSource(), manager, bridgeSupplier.get(),
+                                                                IntegerArgumentType.getInteger(ctx, "fromId"),
+                                                                IntegerArgumentType.getInteger(ctx, "toId"),
+                                                                StringArgumentType.getString(ctx, "type")))))))
+                        .then(Commands.literal("type")
+                                .then(Commands.argument("type", StringArgumentType.word())
+                                        .executes(ctx -> updateConnTypeSelection(ctx.getSource(), manager, bridgeSupplier.get(),
+                                                StringArgumentType.getString(ctx, "type")))))
+                        .then(Commands.literal("portal")
+                                .then(Commands.argument("fromId", IntegerArgumentType.integer(1))
+                                        .then(Commands.argument("toId", IntegerArgumentType.integer(1))
+                                                .executes(ctx -> updateConnPortal(ctx.getSource(), manager, bridgeSupplier.get(),
+                                                        IntegerArgumentType.getInteger(ctx, "fromId"),
+                                                        IntegerArgumentType.getInteger(ctx, "toId"))))))
+                        .then(Commands.literal("remove")
+                                .executes(ctx -> removeConnSelection(ctx.getSource(), manager, bridgeSupplier.get(), false))
+                                .then(Commands.literal("oneway")
+                                        .executes(ctx -> removeConnSelection(ctx.getSource(), manager, bridgeSupplier.get(), false)))
+                                .then(Commands.literal("twoway")
+                                        .executes(ctx -> removeConnSelection(ctx.getSource(), manager, bridgeSupplier.get(), true)))
+                                .then(Commands.argument("fromId", IntegerArgumentType.integer(1))
+                                        .then(Commands.argument("toId", IntegerArgumentType.integer(1))
+                                                .executes(ctx -> removeConnExplicit(ctx.getSource(), manager, bridgeSupplier.get(),
+                                                        IntegerArgumentType.getInteger(ctx, "fromId"),
+                                                        IntegerArgumentType.getInteger(ctx, "toId"), false))
+                                                .then(Commands.literal("oneway")
+                                                        .executes(ctx -> removeConnExplicit(ctx.getSource(), manager, bridgeSupplier.get(),
+                                                                IntegerArgumentType.getInteger(ctx, "fromId"),
+                                                                IntegerArgumentType.getInteger(ctx, "toId"), false)))
+                                                .then(Commands.literal("twoway")
+                                                        .executes(ctx -> removeConnExplicit(ctx.getSource(), manager, bridgeSupplier.get(),
+                                                                IntegerArgumentType.getInteger(ctx, "fromId"),
+                                                                IntegerArgumentType.getInteger(ctx, "toId"), true)))))));
+    }
+
+    // =========================================================================
+    // Bot lifecycle commands
+    // =========================================================================
 
     private static int addBots(
             final CommandSourceStack source,
@@ -223,14 +417,69 @@ public final class BotCommand {
         return 1;
     }
 
+    // =========================================================================
+    // Nav show / tool / bake / save
+    // =========================================================================
+
+    private static int toggleNavShow(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final Boolean explicit
+    ) {
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        final NavEditorSession session = manager.navEditors().session(player.getUUID());
+        final boolean next = explicit != null ? explicit : !session.showEnabled();
+        manager.navEditors().setShow(player, next);
+        source.sendSuccess(() -> Component.literal(
+                "[CSBot] 交互式 Nav 显示已" + (next ? "开启" : "关闭")
+                        + "（仅对你可见，当前递归深度 maxdepth=" + session.showMaxDepth() + "）。"), false);
+        return 1;
+    }
+
+    private static int setNavShowMaxDepth(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final int depth
+    ) {
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        final NavEditorSession session = manager.navEditors().session(player.getUUID());
+        session.setShowMaxDepth(depth);
+        session.bumpRevision();
+        source.sendSuccess(() -> Component.literal(
+                "[CSBot] 已设置 Nav 显示递归深度 maxdepth=" + session.showMaxDepth()
+                        + (session.showEnabled() ? "（已实时刷新）" : "（执行 /csbot nav show on 开启显示）")), false);
+        return 1;
+    }
+
+    private static int giveNavTool(final CommandSourceStack source, final BotManager manager) {
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        player.getInventory().add(manager.navEditors().createNavTool());
+        source.sendSuccess(() -> Component.literal(
+                "[CSBot] 已发放 Nav 辅助选择工具（右键选区 / Shift+右键切换多选 / 左键清空）。"), false);
+        return 1;
+    }
+
     private static int bakeNav(
             final CommandSourceStack source,
             final BotManager manager,
             final BotHostBridge bridge,
-            final String arena
+            final String explicitArena
     ) {
         if (bridge == null) {
             source.sendFailure(Component.literal("[CSBot] CubedStrike 主插件桥接未就绪。"));
+            return 0;
+        }
+        final String arena = resolveArenaName(source, manager, bridge, explicitArena);
+        if (arena == null) {
             return 0;
         }
         final Optional<ArenaBotSnapshot> snapOpt = bridge.arenaSnapshot(arena);
@@ -244,69 +493,36 @@ public final class BotCommand {
                     "[CSBot] 竞技场世界未加载: " + snapOpt.get().worldKey()));
             return 0;
         }
+        source.sendSuccess(() -> Component.literal(
+                "[CSBot] 开始烘焙竞技场 '" + arena + "' 导航网格（如存在旧文件将自动备份）..."), false);
         final long startMs = System.currentTimeMillis();
-        source.sendSuccess(() -> Component.literal(
-                "[CSBot] 已完成地形采样，正在后台线程烘焙导航网格: " + arena + " ..."), false);
-        manager.navMeshes().bakeAsync(levelOpt.get(), snapOpt.get()).whenComplete((mesh, error) ->
-                source.getServer().execute(() -> {
-                    if (error != null) {
-                        final Throwable cause = error.getCause() != null ? error.getCause() : error;
-                        source.sendFailure(Component.literal(
-                                "[CSBot] 导航网格烘焙失败: " + cause.getMessage()));
-                    } else {
-                        final long elapsed = System.currentTimeMillis() - startMs;
-                        source.sendSuccess(() -> Component.literal(
-                                "[CSBot] 导航网格烘焙完成: " + arena + " (" + mesh.areaCount()
-                                        + " 个区域, 耗时 " + elapsed + " ms)"), false);
-                    }
-                }));
-        return 1;
-    }
-
-    private static int toggleNavShow(final CommandSourceStack source, final BotManager manager) {
-        if (!(source.getEntity() instanceof ServerPlayer player)) {
-            source.sendFailure(Component.literal("[CSBot] 该命令只能由玩家执行。"));
+        try {
+            final NavMeshManager.BakeResult result = manager.navMeshes().bake(levelOpt.get(), snapOpt.get());
+            final long elapsed = System.currentTimeMillis() - startMs;
+            manager.navEditors().notifyMeshChanged(arena);
+            final String backupNote = result.backupFile()
+                    .map(p -> "，已自动备份旧文件: " + p.getFileName())
+                    .orElse("");
+            source.sendSuccess(() -> Component.literal(
+                    "[CSBot] 导航网格烘焙完成: " + arena + " (" + result.mesh().areaCount()
+                            + " 个区域, 耗时 " + elapsed + " ms" + backupNote + ")"), false);
+            return 1;
+        } catch (final IOException error) {
+            source.sendFailure(Component.literal("[CSBot] 导航网格烘焙/保存失败: " + error.getMessage()));
             return 0;
         }
-        final boolean on = manager.toggleNavDebug(player.getUUID());
-        source.sendSuccess(() -> Component.literal(
-                "[CSBot] 导航网格粒子可视化已" + (on ? "开启" : "关闭") + "。"), false);
-        return 1;
-    }
-
-    private static int setNavPlace(
-            final CommandSourceStack source,
-            final BotManager manager,
-            final String arena,
-            final String placeName
-    ) {
-        if (!(source.getEntity() instanceof ServerPlayer player)) {
-            source.sendFailure(Component.literal("[CSBot] 该命令只能由玩家执行。"));
-            return 0;
-        }
-        final Optional<NavMesh> meshOpt = manager.navMeshes().get(arena);
-        if (meshOpt.isEmpty()) {
-            source.sendFailure(Component.literal("[CSBot] 竞技场尚未烘焙导航网格: " + arena));
-            return 0;
-        }
-        final NavArea area = meshOpt.get().findNearestArea(
-                player.getX(), player.getY(), player.getZ());
-        if (area == null) {
-            source.sendFailure(Component.literal("[CSBot] 附近无可用 NavArea。"));
-            return 0;
-        }
-        area.setPlaceName(placeName);
-        source.sendSuccess(() -> Component.literal(
-                "[CSBot] 已将区域 #" + area.id() + " 地名设为 '" + placeName + "'（执行 /csbot nav save 保存）。"),
-                false);
-        return 1;
     }
 
     private static int saveNav(
             final CommandSourceStack source,
             final BotManager manager,
-            final String arena
+            final BotHostBridge bridge,
+            final String explicitArena
     ) {
+        final String arena = resolveArenaName(source, manager, bridge, explicitArena);
+        if (arena == null) {
+            return 0;
+        }
         try {
             manager.navMeshes().save(arena);
             source.sendSuccess(() -> Component.literal("[CSBot] 已保存导航网格: " + arena), false);
@@ -314,6 +530,704 @@ public final class BotCommand {
         } catch (final IOException error) {
             source.sendFailure(Component.literal("[CSBot] 保存失败: " + error.getMessage()));
             return 0;
+        }
+    }
+
+    private static int optimizeNav(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final BotHostBridge bridge
+    ) {
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        final NavMesh mesh = resolvePlayerMesh(source, player, manager, bridge, false);
+        if (mesh == null) {
+            return 0;
+        }
+        final int before = mesh.areaCount();
+        final int merges = mesh.optimize(org.cubedstrike.bot.nav.NavMeshBaker.MAX_OPTIMIZED_SIDE);
+        manager.navEditors().session(player.getUUID()).pruneMissingAreas(id -> mesh.area(id) != null);
+        manager.navEditors().notifyMeshChanged(mesh.arenaName());
+        source.sendSuccess(() -> Component.literal(
+                "[CSBot] 优化完成: 合并 " + merges + " 次，区域数 " + before + " -> " + mesh.areaCount()
+                        + "（执行 /csbot nav save 保存）。"), false);
+        return merges;
+    }
+
+    // =========================================================================
+    // Selection commands
+    // =========================================================================
+
+    private static int setSelectMode(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final boolean multi
+    ) {
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        final NavEditorSession session = manager.navEditors().session(player.getUUID());
+        session.setMultiSelectMode(multi);
+        session.bumpRevision();
+        source.sendSuccess(() -> Component.literal(
+                "[CSBot] 选择模式已设为: " + (multi ? "多选" : "单选")), false);
+        return 1;
+    }
+
+    private static int clearSelection(final CommandSourceStack source, final BotManager manager) {
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        final NavEditorSession session = manager.navEditors().session(player.getUUID());
+        session.clearSelection();
+        session.bumpRevision();
+        source.sendSuccess(() -> Component.literal("[CSBot] 已清空选区。"), false);
+        return 1;
+    }
+
+    private static int modifySelection(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final BotHostBridge bridge,
+            final boolean add,
+            final Integer explicitId
+    ) {
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        final NavMesh mesh = resolvePlayerMesh(source, player, manager, bridge, false);
+        if (mesh == null) {
+            return 0;
+        }
+        final int targetId;
+        if (explicitId != null) {
+            if (mesh.area(explicitId) == null) {
+                source.sendFailure(Component.literal("[CSBot] Area 不存在: #" + explicitId));
+                return 0;
+            }
+            targetId = explicitId;
+        } else {
+            final NavArea nearest = mesh.findNearestArea(player.getX(), player.getY(), player.getZ());
+            if (nearest == null) {
+                source.sendFailure(Component.literal("[CSBot] 附近无可用 Area。"));
+                return 0;
+            }
+            targetId = nearest.id();
+        }
+        final NavEditorSession session = manager.navEditors().session(player.getUUID());
+        if (add) {
+            if (!session.multiSelectMode()) {
+                session.clearSelection();
+            }
+            session.addSelected(targetId);
+        } else {
+            session.removeSelected(targetId);
+        }
+        session.bumpRevision();
+        source.sendSuccess(() -> Component.literal(
+                "[CSBot] 已" + (add ? "选中" : "移出") + " Area #" + targetId
+                        + "，当前选区: " + session.selectedAreaIds()), false);
+        return 1;
+    }
+
+    // =========================================================================
+    // Area CRUD
+    // =========================================================================
+
+    private static int setAreaCorner(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final boolean isPos1
+    ) {
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        final BlockPos pos = player.blockPosition();
+        final NavEditorSession session = manager.navEditors().session(player.getUUID());
+        if (isPos1) {
+            session.setPos1(pos);
+        } else {
+            session.setPos2(pos);
+        }
+        source.sendSuccess(() -> Component.literal(
+                "[CSBot] 已设置 " + (isPos1 ? "pos1" : "pos2") + " = ("
+                        + pos.getX() + ", " + pos.getY() + ", " + pos.getZ() + ")"), false);
+        return 1;
+    }
+
+    private static int createAreaFromCorners(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final BotHostBridge bridge
+    ) {
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        final NavEditorSession session = manager.navEditors().session(player.getUUID());
+        if (session.pos1() == null || session.pos2() == null) {
+            source.sendFailure(Component.literal("[CSBot] 请先执行 /csbot nav area pos1 和 pos2。"));
+            return 0;
+        }
+        return createAreaExplicit(source, manager, bridge,
+                session.pos1().getX(), session.pos1().getZ(),
+                session.pos2().getX(), session.pos2().getZ(),
+                session.pos1().getY());
+    }
+
+    private static int createAreaExplicit(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final BotHostBridge bridge,
+            final int x1,
+            final int z1,
+            final int x2,
+            final int z2,
+            final double y
+    ) {
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        final NavMesh mesh = resolvePlayerMesh(source, player, manager, bridge, true);
+        if (mesh == null) {
+            return 0;
+        }
+        final NavArea created = mesh.createArea(x1, x2, z1, z2, y, "");
+        final NavEditorSession session = manager.navEditors().session(player.getUUID());
+        session.selectInteractive(created.id());
+        manager.navEditors().notifyMeshChanged(mesh.arenaName());
+        source.sendSuccess(() -> Component.literal(
+                "[CSBot] 已创建 Area #" + created.id() + " ["
+                        + created.minX() + ".." + created.maxX() + ", y=" + created.y()
+                        + ", " + created.minZ() + ".." + created.maxZ() + "]"), false);
+        return 1;
+    }
+
+    private static int areaInfo(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final BotHostBridge bridge,
+            final Integer explicitId
+    ) {
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        final NavMesh mesh = resolvePlayerMesh(source, player, manager, bridge, false);
+        if (mesh == null) {
+            return 0;
+        }
+        final List<Integer> targets = resolveTargetAreaIds(player, manager, mesh, explicitId);
+        if (targets.isEmpty()) {
+            source.sendFailure(Component.literal("[CSBot] 未找到目标 Area。"));
+            return 0;
+        }
+        final StringBuilder sb = new StringBuilder();
+        for (final int id : targets) {
+            final NavArea area = mesh.area(id);
+            if (area == null) {
+                continue;
+            }
+            if (!sb.isEmpty()) {
+                sb.append('\n');
+            }
+            sb.append("[CSBot] Area #").append(area.id())
+                    .append(" place=").append(area.placeName().isEmpty() ? "<none>" : area.placeName())
+                    .append(" bounds=[").append(area.minX()).append("..").append(area.maxX())
+                    .append(", y=").append(area.y())
+                    .append(", ").append(area.minZ()).append("..").append(area.maxZ()).append("]")
+                    .append(" flags=").append(area.flags())
+                    .append(" out=").append(area.connections().size())
+                    .append(" in=").append(mesh.inboundAreaIds(area.id()));
+        }
+        source.sendSuccess(() -> Component.literal(sb.toString()), false);
+        return targets.size();
+    }
+
+    private static int updateAreaPlace(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final BotHostBridge bridge,
+            final String placeName
+    ) {
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        final NavMesh mesh = resolvePlayerMesh(source, player, manager, bridge, false);
+        if (mesh == null) {
+            return 0;
+        }
+        final List<Integer> targets = resolveTargetAreaIds(player, manager, mesh, null);
+        if (targets.isEmpty()) {
+            source.sendFailure(Component.literal("[CSBot] 无可修改的 Area。"));
+            return 0;
+        }
+        final String effective = "clear".equalsIgnoreCase(placeName) ? "" : placeName;
+        int updated = 0;
+        for (final int id : targets) {
+            final NavArea area = mesh.area(id);
+            if (area != null) {
+                area.setPlaceName(effective);
+                updated++;
+            }
+        }
+        manager.navEditors().notifyMeshChanged(mesh.arenaName());
+        final int count = updated;
+        source.sendSuccess(() -> Component.literal(
+                "[CSBot] 已更新 " + count + " 个 Area 的地名为 '"
+                        + (effective.isEmpty() ? "<空>" : effective) + "'。"), false);
+        return count;
+    }
+
+    private static int updateAreaFlag(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final BotHostBridge bridge,
+            final boolean add,
+            final String rawFlag
+    ) {
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        final NavMesh mesh = resolvePlayerMesh(source, player, manager, bridge, false);
+        if (mesh == null) {
+            return 0;
+        }
+        final List<Integer> targets = resolveTargetAreaIds(player, manager, mesh, null);
+        if (targets.isEmpty()) {
+            source.sendFailure(Component.literal("[CSBot] 无可修改的 Area。"));
+            return 0;
+        }
+        final String flag = rawFlag.trim().toUpperCase(Locale.ROOT);
+        int updated = 0;
+        for (final int id : targets) {
+            final NavArea area = mesh.area(id);
+            if (area != null) {
+                if (add) {
+                    area.flags().add(flag);
+                } else {
+                    area.flags().remove(flag);
+                }
+                updated++;
+            }
+        }
+        manager.navEditors().notifyMeshChanged(mesh.arenaName());
+        final int count = updated;
+        source.sendSuccess(() -> Component.literal(
+                "[CSBot] 已对 " + count + " 个 Area " + (add ? "添加" : "移除") + "标签 " + flag + "。"), false);
+        return count;
+    }
+
+    private static int resizeArea(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final BotHostBridge bridge,
+            final int x1,
+            final int z1,
+            final int x2,
+            final int z2,
+            final Double y
+    ) {
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        final NavMesh mesh = resolvePlayerMesh(source, player, manager, bridge, false);
+        if (mesh == null) {
+            return 0;
+        }
+        final List<Integer> targets = resolveTargetAreaIds(player, manager, mesh, null);
+        if (targets.size() != 1) {
+            source.sendFailure(Component.literal("[CSBot] resize 只能作用于单个 Area，请先单选一个区域。"));
+            return 0;
+        }
+        final NavArea area = mesh.area(targets.getFirst());
+        if (area == null) {
+            return 0;
+        }
+        area.resize(x1, x2, z1, z2, y != null ? y : area.y());
+        manager.navEditors().notifyMeshChanged(mesh.arenaName());
+        source.sendSuccess(() -> Component.literal(
+                "[CSBot] 已调整 Area #" + area.id() + " 范围至 ["
+                        + area.minX() + ".." + area.maxX() + ", y=" + area.y()
+                        + ", " + area.minZ() + ".." + area.maxZ() + "]"), false);
+        return 1;
+    }
+
+    private static int deleteAreas(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final BotHostBridge bridge,
+            final Integer explicitId
+    ) {
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        final NavMesh mesh = resolvePlayerMesh(source, player, manager, bridge, false);
+        if (mesh == null) {
+            return 0;
+        }
+        final List<Integer> targets = resolveTargetAreaIds(player, manager, mesh, explicitId);
+        if (targets.isEmpty()) {
+            source.sendFailure(Component.literal("[CSBot] 无可删除的 Area。"));
+            return 0;
+        }
+        int deleted = 0;
+        for (final int id : targets) {
+            if (mesh.deleteArea(id)) {
+                deleted++;
+            }
+        }
+        manager.navEditors().session(player.getUUID()).pruneMissingAreas(id -> mesh.area(id) != null);
+        manager.navEditors().notifyMeshChanged(mesh.arenaName());
+        final int count = deleted;
+        source.sendSuccess(() -> Component.literal(
+                "[CSBot] 已删除 " + count + " 个 Area（已级联清理入边）。"), false);
+        return count;
+    }
+
+    // =========================================================================
+    // Connection CRUD
+    // =========================================================================
+
+    private static int listConnections(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final BotHostBridge bridge,
+            final Integer explicitId
+    ) {
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        final NavMesh mesh = resolvePlayerMesh(source, player, manager, bridge, false);
+        if (mesh == null) {
+            return 0;
+        }
+        final List<Integer> targets = resolveTargetAreaIds(player, manager, mesh, explicitId);
+        if (targets.isEmpty()) {
+            source.sendFailure(Component.literal("[CSBot] 未找到目标 Area。"));
+            return 0;
+        }
+        final NavArea area = mesh.area(targets.getFirst());
+        if (area == null) {
+            return 0;
+        }
+        final StringBuilder sb = new StringBuilder("[CSBot] Area #").append(area.id())
+                .append(" 出边 (").append(area.connections().size()).append("):");
+        for (final NavConnection c : area.connections()) {
+            sb.append("\n  -> #").append(c.targetAreaId())
+                    .append(" [").append(c.type().name()).append("] portal=(")
+                    .append(String.format(Locale.ROOT, "%.1f, %.1f, %.1f",
+                            c.portalX(), c.portalY(), c.portalZ()))
+                    .append(")");
+        }
+        sb.append("\n入边来源: ").append(mesh.inboundAreaIds(area.id()));
+        source.sendSuccess(() -> Component.literal(sb.toString()), false);
+        return area.connections().size();
+    }
+
+    private static int addConnFromSelection(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final BotHostBridge bridge,
+            final String rawType,
+            final boolean twoWay
+    ) {
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        final NavLinkType type = parseLinkType(source, rawType);
+        if (type == null) {
+            return 0;
+        }
+        final NavMesh mesh = resolvePlayerMesh(source, player, manager, bridge, false);
+        if (mesh == null) {
+            return 0;
+        }
+        final List<Integer> sel = manager.navEditors().session(player.getUUID()).selectedAreaList();
+        if (sel.size() < 2) {
+            source.sendFailure(Component.literal("[CSBot] 请在多选模式下按顺序至少选中 2 个 Area。"));
+            return 0;
+        }
+        int created = 0;
+        for (int i = 0; i < sel.size() - 1; i++) {
+            if (mesh.addOrUpdateConnection(sel.get(i), sel.get(i + 1), type, twoWay)) {
+                created++;
+            }
+        }
+        manager.navEditors().notifyMeshChanged(mesh.arenaName());
+        final int count = created;
+        source.sendSuccess(() -> Component.literal(
+                "[CSBot] 已按选区顺序添加 " + count + " 组" + (twoWay ? "双向" : "单向")
+                        + "连接 [" + type.name() + "]。"), false);
+        return count;
+    }
+
+    private static int addConnExplicit(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final BotHostBridge bridge,
+            final int fromId,
+            final int toId,
+            final String rawType,
+            final boolean twoWay
+    ) {
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        final NavLinkType type = parseLinkType(source, rawType);
+        if (type == null) {
+            return 0;
+        }
+        final NavMesh mesh = resolvePlayerMesh(source, player, manager, bridge, false);
+        if (mesh == null) {
+            return 0;
+        }
+        if (!mesh.addOrUpdateConnection(fromId, toId, type, twoWay)) {
+            source.sendFailure(Component.literal("[CSBot] 连接失败，请检查 Area ID 是否有效。"));
+            return 0;
+        }
+        manager.navEditors().notifyMeshChanged(mesh.arenaName());
+        source.sendSuccess(() -> Component.literal(
+                "[CSBot] 已添加连接 #" + fromId + (twoWay ? " <-> #" : " -> #") + toId
+                        + " [" + type.name() + "]。"), false);
+        return 1;
+    }
+
+    private static int updateConnTypeExplicit(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final BotHostBridge bridge,
+            final int fromId,
+            final int toId,
+            final String rawType
+    ) {
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        final NavLinkType type = parseLinkType(source, rawType);
+        if (type == null) {
+            return 0;
+        }
+        final NavMesh mesh = resolvePlayerMesh(source, player, manager, bridge, false);
+        if (mesh == null) {
+            return 0;
+        }
+        if (!mesh.updateConnectionType(fromId, toId, type)) {
+            source.sendFailure(Component.literal("[CSBot] 未找到连接 #" + fromId + " -> #" + toId));
+            return 0;
+        }
+        manager.navEditors().notifyMeshChanged(mesh.arenaName());
+        source.sendSuccess(() -> Component.literal(
+                "[CSBot] 已更新连接 #" + fromId + " -> #" + toId + " 类型为 " + type.name()), false);
+        return 1;
+    }
+
+    private static int updateConnTypeSelection(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final BotHostBridge bridge,
+            final String rawType
+    ) {
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        final List<Integer> sel = manager.navEditors().session(player.getUUID()).selectedAreaList();
+        if (sel.size() < 2) {
+            source.sendFailure(Component.literal("[CSBot] 请至少选中 2 个 Area。"));
+            return 0;
+        }
+        return updateConnTypeExplicit(source, manager, bridge, sel.get(0), sel.get(1), rawType);
+    }
+
+    private static int updateConnPortal(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final BotHostBridge bridge,
+            final int fromId,
+            final int toId
+    ) {
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        final NavMesh mesh = resolvePlayerMesh(source, player, manager, bridge, false);
+        if (mesh == null) {
+            return 0;
+        }
+        if (!mesh.updateConnectionPortal(fromId, toId, player.getX(), player.getY(), player.getZ())) {
+            source.sendFailure(Component.literal("[CSBot] 未找到连接 #" + fromId + " -> #" + toId));
+            return 0;
+        }
+        manager.navEditors().notifyMeshChanged(mesh.arenaName());
+        source.sendSuccess(() -> Component.literal(
+                "[CSBot] 已将连接 #" + fromId + " -> #" + toId + " 的 portal 更新为当前脚下坐标。"), false);
+        return 1;
+    }
+
+    private static int removeConnSelection(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final BotHostBridge bridge,
+            final boolean twoWay
+    ) {
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        final NavMesh mesh = resolvePlayerMesh(source, player, manager, bridge, false);
+        if (mesh == null) {
+            return 0;
+        }
+        final List<Integer> sel = manager.navEditors().session(player.getUUID()).selectedAreaList();
+        if (sel.size() < 2) {
+            source.sendFailure(Component.literal("[CSBot] 请至少选中 2 个 Area。"));
+            return 0;
+        }
+        int removed = 0;
+        for (int i = 0; i < sel.size() - 1; i++) {
+            if (mesh.removeConnection(sel.get(i), sel.get(i + 1), twoWay)) {
+                removed++;
+            }
+        }
+        manager.navEditors().notifyMeshChanged(mesh.arenaName());
+        final int count = removed;
+        source.sendSuccess(() -> Component.literal("[CSBot] 已移除 " + count + " 组连接。"), false);
+        return count;
+    }
+
+    private static int removeConnExplicit(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final BotHostBridge bridge,
+            final int fromId,
+            final int toId,
+            final boolean twoWay
+    ) {
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        final NavMesh mesh = resolvePlayerMesh(source, player, manager, bridge, false);
+        if (mesh == null) {
+            return 0;
+        }
+        if (!mesh.removeConnection(fromId, toId, twoWay)) {
+            source.sendFailure(Component.literal("[CSBot] 未找到指定连接。"));
+            return 0;
+        }
+        manager.navEditors().notifyMeshChanged(mesh.arenaName());
+        source.sendSuccess(() -> Component.literal(
+                "[CSBot] 已移除连接 #" + fromId + (twoWay ? " <-> #" : " -> #") + toId), false);
+        return 1;
+    }
+
+    // =========================================================================
+    // Helpers
+    // =========================================================================
+
+    private static ServerPlayer requirePlayer(final CommandSourceStack source) {
+        if (source.getEntity() instanceof ServerPlayer player) {
+            return player;
+        }
+        source.sendFailure(Component.literal("[CSBot] 该命令只能由玩家执行。"));
+        return null;
+    }
+
+    private static String resolveArenaName(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final BotHostBridge bridge,
+            final String explicitArena
+    ) {
+        if (explicitArena != null && !explicitArena.isBlank()) {
+            return explicitArena;
+        }
+        if (source.getEntity() instanceof ServerPlayer player) {
+            final Optional<String> found = manager.navEditors().resolveArenaAtPlayer(player, bridge);
+            if (found.isPresent()) {
+                return found.get();
+            }
+        }
+        source.sendFailure(Component.literal("[CSBot] 无法识别当前竞技场，请在竞技场维度内执行或指定竞技场名。"));
+        return null;
+    }
+
+    private static NavMesh resolvePlayerMesh(
+            final CommandSourceStack source,
+            final ServerPlayer player,
+            final BotManager manager,
+            final BotHostBridge bridge,
+            final boolean createIfMissing
+    ) {
+        if (bridge == null) {
+            source.sendFailure(Component.literal("[CSBot] CubedStrike 主插件桥接未就绪。"));
+            return null;
+        }
+        final Optional<String> arenaOpt = manager.navEditors().resolveArenaAtPlayer(player, bridge);
+        if (arenaOpt.isEmpty()) {
+            source.sendFailure(Component.literal("[CSBot] 当前维度不是竞技场。"));
+            return null;
+        }
+        if (createIfMissing) {
+            return manager.navMeshes().getOrCreateEmpty(arenaOpt.get());
+        }
+        final Optional<NavMesh> meshOpt = manager.navMeshes().get(arenaOpt.get());
+        if (meshOpt.isEmpty()) {
+            source.sendFailure(Component.literal(
+                    "[CSBot] 竞技场 '" + arenaOpt.get() + "' 尚未加载导航网格，请先执行 /csbot nav bake。"));
+            return null;
+        }
+        return meshOpt.get();
+    }
+
+    private static List<Integer> resolveTargetAreaIds(
+            final ServerPlayer player,
+            final BotManager manager,
+            final NavMesh mesh,
+            final Integer explicitId
+    ) {
+        if (explicitId != null) {
+            return mesh.area(explicitId) != null ? List.of(explicitId) : List.of();
+        }
+        final List<Integer> selected = manager.navEditors().session(player.getUUID()).selectedAreaList();
+        if (!selected.isEmpty()) {
+            final List<Integer> valid = new ArrayList<>();
+            for (final int id : selected) {
+                if (mesh.area(id) != null) {
+                    valid.add(id);
+                }
+            }
+            if (!valid.isEmpty()) {
+                return valid;
+            }
+        }
+        final NavArea nearest = mesh.findNearestArea(player.getX(), player.getY(), player.getZ());
+        return nearest == null ? List.of() : List.of(nearest.id());
+    }
+
+    private static NavLinkType parseLinkType(final CommandSourceStack source, final String raw) {
+        try {
+            return NavLinkType.valueOf(raw.trim().toUpperCase(Locale.ROOT));
+        } catch (final IllegalArgumentException ignored) {
+            source.sendFailure(Component.literal(
+                    "[CSBot] 无效连接类型，可选: WALK / JUMP / DROP / CROUCH / LADDER"));
+            return null;
         }
     }
 }

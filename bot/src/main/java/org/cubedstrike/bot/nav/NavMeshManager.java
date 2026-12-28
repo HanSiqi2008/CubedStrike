@@ -2,10 +2,14 @@
 package org.cubedstrike.bot.nav;
 
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.block.DoorBlock;
+import net.minecraft.world.level.block.FenceGateBlock;
+import net.minecraft.world.level.block.StairBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.Half;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import org.cubedstrike.api.bot.ArenaBotSnapshot;
 import org.cubedstrike.api.bot.BotPosition;
@@ -16,28 +20,25 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 /**
- * Manages loading, baking, saving, and debug visualization of per-arena {@link NavMesh} files.
+ * Manages loading, synchronous baking (with automatic backup), pure-geometry door/stair
+ * walkability sampling, and saving of per-arena {@link NavMesh} files.
  */
 public final class NavMeshManager {
     private static final Logger LOGGER = LoggerFactory.getLogger(NavMeshManager.class);
+    private static final double MIN_PLAYER_CLEARANCE = 0.62d;
+
+    public record BakeResult(NavMesh mesh, Optional<Path> backupFile) {
+    }
 
     private final Path navDirectory;
     private final Map<String, NavMesh> loaded = new ConcurrentHashMap<>();
-    private final ExecutorService bakeExecutor = Executors.newSingleThreadExecutor(r -> {
-        final Thread t = new Thread(r, "CubedStrike-NavBaker");
-        t.setDaemon(true);
-        return t;
-    });
 
     public NavMeshManager(final Path navDirectory) {
         this.navDirectory = navDirectory;
@@ -45,6 +46,10 @@ public final class NavMeshManager {
 
     public Path fileFor(final String arenaName) {
         return this.navDirectory.resolve(arenaName + ".nav.json");
+    }
+
+    public Path backupDirectory() {
+        return this.navDirectory.resolve("backups");
     }
 
     public Optional<NavMesh> get(final String arenaName) {
@@ -68,55 +73,66 @@ public final class NavMeshManager {
         return Optional.empty();
     }
 
-    /**
-     * Two-stage asynchronous bake: samples reachable blocks on the calling server thread,
-     * then merges rectangular areas, builds connections, tags spawns/sites, and saves JSON
-     * on the dedicated {@code CubedStrike-NavBaker} background thread.
-     */
-    public CompletableFuture<NavMesh> bakeAsync(
-            final ServerLevel level,
-            final ArenaBotSnapshot snapshot
-    ) {
-        final List<NavMeshBaker.SeedPoint> seeds = collectSeeds(snapshot);
-        final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
-        final Map<Long, NavMeshBaker.CellType> sampled = NavMeshBaker.sampleCells(
-                seeds,
-                (x, y, z) -> sampleWalkability(level, cursor, x, y, z),
-                NavMeshBaker.DEFAULT_MAX_CELLS
-        );
-        return CompletableFuture.supplyAsync(() -> {
-            final NavMesh mesh = NavMeshBaker.buildFromCells(snapshot.arenaName(), sampled);
-            applyTacticalTags(mesh, snapshot);
-            this.loaded.put(snapshot.arenaName(), mesh);
-            try {
-                NavMeshCodec.save(mesh, this.fileFor(snapshot.arenaName()));
-            } catch (final IOException error) {
-                throw new CompletionException(error);
-            }
-            return mesh;
-        }, this.bakeExecutor);
+    public NavMesh getOrCreateEmpty(final String arenaName) {
+        return this.get(arenaName).orElseGet(() -> {
+            final NavMesh empty = new NavMesh(arenaName, List.of());
+            this.loaded.put(arenaName, empty);
+            return empty;
+        });
     }
 
-    public NavMesh bake(
+    public BakeResult bake(
             final ServerLevel level,
             final ArenaBotSnapshot snapshot
     ) throws IOException {
+        final Optional<Path> backup = this.backupIfExists(snapshot.arenaName());
         final List<NavMeshBaker.SeedPoint> seeds = collectSeeds(snapshot);
         final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        final NavMeshBaker.WalkabilitySampler sampler = new NavMeshBaker.WalkabilitySampler() {
+            @Override
+            public NavMeshBaker.SampledCell sample(final int x, final int y, final int z) {
+                return sampleWalkability(level, cursor, x, y, z);
+            }
+
+            @Override
+            public boolean isPassable(final int x, final int y, final int z) {
+                return isBlockPassable(level, cursor, x, y, z);
+            }
+
+            @Override
+            public boolean canCrossEdge(final int cx, final int y, final int cz, final int nx, final int nz) {
+                return canCrossBlockEdge(level, cursor, cx, y, cz, nx, nz);
+            }
+        };
         final NavMesh mesh = NavMeshBaker.bake(
                 snapshot.arenaName(),
                 seeds,
-                (x, y, z) -> sampleWalkability(level, cursor, x, y, z),
+                sampler,
                 NavMeshBaker.DEFAULT_MAX_CELLS
         );
         applyTacticalTags(mesh, snapshot);
         this.loaded.put(snapshot.arenaName(), mesh);
         NavMeshCodec.save(mesh, this.fileFor(snapshot.arenaName()));
-        return mesh;
+        return new BakeResult(mesh, backup);
     }
 
-    public void shutdown() {
-        this.bakeExecutor.shutdownNow();
+    public Optional<Path> backupIfExists(final String arenaName) throws IOException {
+        final Optional<Path> backup = NavMeshCodec.backupIfExists(
+                this.fileFor(arenaName), this.backupDirectory(), arenaName);
+        backup.ifPresent(file -> LOGGER.info(
+                "Backed up existing NavMesh '{}' -> {}", this.fileFor(arenaName), file));
+        return backup;
+    }
+
+    public void save(final String arenaName) throws IOException {
+        final NavMesh mesh = this.loaded.get(arenaName);
+        if (mesh != null) {
+            NavMeshCodec.save(mesh, this.fileFor(arenaName));
+        }
+    }
+
+    public void reloadAll() {
+        this.loaded.clear();
     }
 
     private static List<NavMeshBaker.SeedPoint> collectSeeds(final ArenaBotSnapshot snapshot) {
@@ -167,42 +183,147 @@ public final class NavMeshManager {
         }
     }
 
-    public void save(final String arenaName) throws IOException {
-        final NavMesh mesh = this.loaded.get(arenaName);
-        if (mesh != null) {
-            NavMeshCodec.save(mesh, this.fileFor(arenaName));
+    /**
+     * Pure-geometry passability check: returns true if the block is empty, is a hand-openable
+     * door/gate, OR leaves at least {@value #MIN_PLAYER_CLEARANCE} horizontal clearance in X and Z.
+     * Never inspects {@code DoorBlock.OPEN} so sideways/backwards doors work accurately.
+     */
+    public static boolean isBlockPassable(
+            final ServerLevel level,
+            final BlockPos.MutableBlockPos pos,
+            final int x,
+            final int y,
+            final int z
+    ) {
+        if (y <= level.getMinBuildHeight() || y >= level.getMaxBuildHeight()) {
+            return false;
         }
+        pos.set(x, y, z);
+        final BlockState state = level.getBlockState(pos);
+        if (!state.getFluidState().isEmpty()) {
+            return false;
+        }
+        if (isHandOpenableDoor(state)) {
+            return true;
+        }
+        final VoxelShape shape = state.getCollisionShape(level, pos);
+        return shape.isEmpty() || hasHorizontalClearance(shape);
     }
 
-    public void reloadAll() {
-        this.loaded.clear();
-    }
-
-    public void renderDebugParticles(final ServerPlayer viewer, final NavMesh mesh) {
-        if (viewer == null || mesh == null) {
-            return;
-        }
-        final ServerLevel level = viewer.serverLevel();
-        final double vx = viewer.getX();
-        final double vy = viewer.getY();
-        final double vz = viewer.getZ();
-        for (final NavArea area : mesh.areas()) {
-            if (area.distanceSquaredTo(vx, vy, vz) > 256.0d) {
-                continue;
+    /**
+     * Checks whether a player can physically cross the shared boundary edge between
+     * {@code (cx, y, cz)} and {@code (nx, y, nz)} based solely on collision geometry.
+     */
+    public static boolean canCrossBlockEdge(
+            final ServerLevel level,
+            final BlockPos.MutableBlockPos pos,
+            final int cx,
+            final int y,
+            final int cz,
+            final int nx,
+            final int nz
+    ) {
+        final int dx = nx - cx;
+        final int dz = nz - cz;
+        pos.set(cx, y, cz);
+        final BlockState srcState = level.getBlockState(pos);
+        if (!isHandOpenableDoor(srcState)) {
+            final VoxelShape srcShape = srcState.getCollisionShape(level, pos);
+            if (!srcShape.isEmpty() && isEdgeBlocked(srcShape, dx, dz)) {
+                return false;
             }
-            final double y = area.y() + 0.15d;
-            level.sendParticles(viewer, ParticleTypes.END_ROD, true,
-                    area.minX() + 0.1d, y, area.minZ() + 0.1d, 1, 0, 0, 0, 0);
-            level.sendParticles(viewer, ParticleTypes.END_ROD, true,
-                    area.maxX() + 0.9d, y, area.minZ() + 0.1d, 1, 0, 0, 0, 0);
-            level.sendParticles(viewer, ParticleTypes.END_ROD, true,
-                    area.minX() + 0.1d, y, area.maxZ() + 0.9d, 1, 0, 0, 0, 0);
-            level.sendParticles(viewer, ParticleTypes.END_ROD, true,
-                    area.maxX() + 0.9d, y, area.maxZ() + 0.9d, 1, 0, 0, 0, 0);
         }
+        pos.set(nx, y, nz);
+        final BlockState dstState = level.getBlockState(pos);
+        if (!isHandOpenableDoor(dstState)) {
+            final VoxelShape dstShape = dstState.getCollisionShape(level, pos);
+            if (!dstShape.isEmpty() && isEdgeBlocked(dstShape, -dx, -dz)) {
+                return false;
+            }
+        }
+        return true;
     }
 
-    private static NavMeshBaker.CellType sampleWalkability(
+    public static boolean isHandOpenableDoor(final BlockState state) {
+        if (state.getBlock() instanceof DoorBlock door) {
+            return door.type().canOpenByHand();
+        }
+        return state.getBlock() instanceof FenceGateBlock;
+    }
+
+    /**
+     * Returns true if {@code shape} leaves a contiguous open gap >= 0.62 blocks wide in both
+     * horizontal axes (e.g. open door panel 0.1875 thick leaves 0.8125 open space).
+     */
+    public static boolean hasHorizontalClearance(final VoxelShape shape) {
+        final List<AABB> boxes = shape.toAabbs();
+        if (boxes.isEmpty()) {
+            return true;
+        }
+        return maxGapX(boxes) >= MIN_PLAYER_CLEARANCE && maxGapZ(boxes) >= MIN_PLAYER_CLEARANCE;
+    }
+
+    /**
+     * Returns true if {@code shape} blocks the exit edge in direction {@code (dx, dz)}
+     * (leaving < 0.62 horizontal passage width along that face).
+     */
+    public static boolean isEdgeBlocked(final VoxelShape shape, final int dx, final int dz) {
+        final List<AABB> boxes = shape.toAabbs();
+        if (boxes.isEmpty()) {
+            return false;
+        }
+        final List<AABB> onFace = new ArrayList<>();
+        for (final AABB box : boxes) {
+            if (dx > 0 && box.maxX > 0.78d) {
+                onFace.add(box);
+            } else if (dx < 0 && box.minX < 0.22d) {
+                onFace.add(box);
+            } else if (dz > 0 && box.maxZ > 0.78d) {
+                onFace.add(box);
+            } else if (dz < 0 && box.minZ < 0.22d) {
+                onFace.add(box);
+            }
+        }
+        if (onFace.isEmpty()) {
+            return false;
+        }
+        return dx != 0
+                ? maxGapZ(onFace) < MIN_PLAYER_CLEARANCE
+                : maxGapX(onFace) < MIN_PLAYER_CLEARANCE;
+    }
+
+    private static double maxGapX(final List<AABB> boxes) {
+        final List<double[]> intervals = new ArrayList<>(boxes.size());
+        for (final AABB b : boxes) {
+            intervals.add(new double[]{Math.max(0.0d, b.minX), Math.min(1.0d, b.maxX)});
+        }
+        return maxFreeInterval(intervals);
+    }
+
+    private static double maxGapZ(final List<AABB> boxes) {
+        final List<double[]> intervals = new ArrayList<>(boxes.size());
+        for (final AABB b : boxes) {
+            intervals.add(new double[]{Math.max(0.0d, b.minZ), Math.min(1.0d, b.maxZ)});
+        }
+        return maxFreeInterval(intervals);
+    }
+
+    private static double maxFreeInterval(final List<double[]> intervals) {
+        intervals.sort(Comparator.comparingDouble(a -> a[0]));
+        double cursor = 0.0d;
+        double bestGap = 0.0d;
+        for (final double[] iv : intervals) {
+            if (iv[0] > cursor) {
+                bestGap = Math.max(bestGap, iv[0] - cursor);
+            }
+            if (iv[1] > cursor) {
+                cursor = iv[1];
+            }
+        }
+        return Math.max(bestGap, 1.0d - cursor);
+    }
+
+    private static NavMeshBaker.SampledCell sampleWalkability(
             final ServerLevel level,
             final BlockPos.MutableBlockPos pos,
             final int x,
@@ -210,28 +331,59 @@ public final class NavMeshManager {
             final int z
     ) {
         if (y <= level.getMinBuildHeight() + 1 || y >= level.getMaxBuildHeight() - 2) {
-            return NavMeshBaker.CellType.BLOCKED;
+            return NavMeshBaker.SampledCell.BLOCKED;
         }
         pos.set(x, y - 1, z);
         final BlockState floor = level.getBlockState(pos);
         final VoxelShape floorShape = floor.getCollisionShape(level, pos);
         if (floorShape.isEmpty() || !floor.getFluidState().isEmpty()) {
-            return NavMeshBaker.CellType.BLOCKED;
+            return NavMeshBaker.SampledCell.BLOCKED;
         }
+        final double floorMaxY = floorShape.max(Direction.Axis.Y);
+        // Reject fences/walls whose collision box extends above 1 block (e.g. 1.5 blocks tall).
+        if (floorMaxY > 1.05d) {
+            return NavMeshBaker.SampledCell.BLOCKED;
+        }
+        final boolean isStair = floor.getBlock() instanceof StairBlock
+                && floor.hasProperty(StairBlock.HALF)
+                && floor.getValue(StairBlock.HALF) == Half.BOTTOM;
+        final double surfaceY = (y - 1) + floorMaxY;
 
         pos.set(x, y, z);
         final BlockState feet = level.getBlockState(pos);
-        if (!feet.getCollisionShape(level, pos).isEmpty() || !feet.getFluidState().isEmpty()) {
-            return NavMeshBaker.CellType.BLOCKED;
+        if (!feet.getFluidState().isEmpty()) {
+            return NavMeshBaker.SampledCell.BLOCKED;
+        }
+        final boolean isDoor = isHandOpenableDoor(feet);
+        if (!isDoor) {
+            final VoxelShape feetShape = feet.getCollisionShape(level, pos);
+            if (!feetShape.isEmpty() && !hasHorizontalClearance(feetShape)) {
+                return NavMeshBaker.SampledCell.BLOCKED;
+            }
         }
 
-        pos.set(x, y + 1, z);
-        final BlockState head = level.getBlockState(pos);
-        if (!head.getCollisionShape(level, pos).isEmpty()) {
-            // Check if crouch clearance (~0.5 block intrusion from top) is possible.
-            final double minY = head.getCollisionShape(level, pos).min(net.minecraft.core.Direction.Axis.Y);
-            return minY >= 0.5d ? NavMeshBaker.CellType.CROUCH : NavMeshBaker.CellType.BLOCKED;
+        // Player standing height is 1.8 blocks (crouch 1.5 blocks) above surfaceY.
+        // For stairs, the lower step is at surfaceY - 0.5, so tight stairwells remain passable.
+        final double clearanceBase = isStair ? (surfaceY - 0.5d) : surfaceY;
+        final double headTopY = clearanceBase + 1.8d;
+        final int headBlockY = (int) Math.floor(headTopY);
+        if (headBlockY >= y + 1) {
+            pos.set(x, y + 1, z);
+            final BlockState head = level.getBlockState(pos);
+            if (!isHandOpenableDoor(head)) {
+                final VoxelShape headShape = head.getCollisionShape(level, pos);
+                if (!headShape.isEmpty() && !hasHorizontalClearance(headShape)) {
+                    final double ceilingBottomY = (y + 1) + headShape.min(Direction.Axis.Y);
+                    final double clearance = ceilingBottomY - clearanceBase;
+                    if (clearance >= 1.8d) {
+                        return NavMeshBaker.SampledCell.walkable(surfaceY, isStair, isDoor);
+                    }
+                    return clearance >= 1.5d
+                            ? NavMeshBaker.SampledCell.crouch(surfaceY, isStair, isDoor)
+                            : NavMeshBaker.SampledCell.BLOCKED;
+                }
+            }
         }
-        return NavMeshBaker.CellType.WALKABLE;
+        return NavMeshBaker.SampledCell.walkable(surfaceY, isStair, isDoor);
     }
 }
