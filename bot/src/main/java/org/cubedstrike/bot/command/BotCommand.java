@@ -64,21 +64,46 @@ public final class BotCommand {
                                                 StringArgumentType.getString(ctx, "arena"),
                                                 StringArgumentType.getString(ctx, "team"),
                                                 BotDifficulty.NORMAL, 1))
-                                        .then(Commands.argument("difficulty", StringArgumentType.word())
-                                                .executes(ctx -> addBots(ctx.getSource(), manager, bridgeSupplier.get(),
-                                                        StringArgumentType.getString(ctx, "arena"),
-                                                        StringArgumentType.getString(ctx, "team"),
-                                                        BotDifficulty.parseOrDefault(
-                                                                StringArgumentType.getString(ctx, "difficulty"),
-                                                                BotDifficulty.NORMAL), 1))
+                                        .then(Commands.argument("difficultyOrCount", StringArgumentType.word())
+                                                .executes(ctx -> {
+                                                    final String arg3 = StringArgumentType.getString(ctx, "difficultyOrCount");
+                                                    final String arena = StringArgumentType.getString(ctx, "arena");
+                                                    final String team = StringArgumentType.getString(ctx, "team");
+                                                    try {
+                                                        final int count = Integer.parseInt(arg3);
+                                                        if (count >= 1 && count <= 10) {
+                                                            return addBots(ctx.getSource(), manager, bridgeSupplier.get(),
+                                                                    arena, team, BotDifficulty.NORMAL, count);
+                                                        }
+                                                        ctx.getSource().sendFailure(Component.literal(
+                                                                "[CSBot] 数量必须在 1..10 之间。"));
+                                                        return 0;
+                                                    } catch (final NumberFormatException ignored) {
+                                                        final BotDifficulty diff = BotDifficulty.parseOrDefault(arg3, null);
+                                                        if (diff == null) {
+                                                            ctx.getSource().sendFailure(Component.literal(
+                                                                    "[CSBot] 无效难度 '" + arg3 + "'，可选: simple / normal / hard / professional（或直接填数量 1..10）。"));
+                                                            return 0;
+                                                        }
+                                                        return addBots(ctx.getSource(), manager, bridgeSupplier.get(),
+                                                                arena, team, diff, 1);
+                                                    }
+                                                })
                                                 .then(Commands.argument("count", IntegerArgumentType.integer(1, 10))
-                                                        .executes(ctx -> addBots(ctx.getSource(), manager, bridgeSupplier.get(),
-                                                                StringArgumentType.getString(ctx, "arena"),
-                                                                StringArgumentType.getString(ctx, "team"),
-                                                                BotDifficulty.parseOrDefault(
-                                                                        StringArgumentType.getString(ctx, "difficulty"),
-                                                                        BotDifficulty.NORMAL),
-                                                                IntegerArgumentType.getInteger(ctx, "count"))))))))
+                                                        .executes(ctx -> {
+                                                            final String diffRaw = StringArgumentType.getString(ctx, "difficultyOrCount");
+                                                            final BotDifficulty diff = BotDifficulty.parseOrDefault(diffRaw, null);
+                                                            if (diff == null) {
+                                                                ctx.getSource().sendFailure(Component.literal(
+                                                                        "[CSBot] 无效难度 '" + diffRaw + "'，可选: simple / normal / hard / professional。"));
+                                                                return 0;
+                                                            }
+                                                            return addBots(ctx.getSource(), manager, bridgeSupplier.get(),
+                                                                    StringArgumentType.getString(ctx, "arena"),
+                                                                    StringArgumentType.getString(ctx, "team"),
+                                                                    diff,
+                                                                    IntegerArgumentType.getInteger(ctx, "count"));
+                                                        }))))) )
                 .then(Commands.literal("kick")
                         .then(Commands.argument("arena", StringArgumentType.word())
                                 .executes(ctx -> kickArena(ctx.getSource(), manager, bridgeSupplier.get(),

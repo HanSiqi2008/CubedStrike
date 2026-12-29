@@ -12,10 +12,17 @@ import java.util.Optional;
  * into nearby doorframes or low ceilings.</p>
  */
 public final class BallisticSolver {
-    public static final double DEFAULT_INITIAL_SPEED = 1.1d;
+    /**
+     * Effective launch speed of LRTactical throwables (m67 / flash / smoke / molotov).
+     * JSON configures {@code initial_speed = 1.1}, but LRTactical's {@code createEntity} passes
+     * the grenade entity itself as the {@code shooter} argument to {@code shootFromRotation(e, ...)},
+     * which adds {@code e.getKnownMovement()} (= its freshly set velocity) back onto itself,
+     * doubling the actual launch speed to {@code 2.20} blocks/tick.
+     */
+    public static final double DEFAULT_INITIAL_SPEED = 2.2d;
     public static final double DEFAULT_GRAVITY = 0.07d;
     public static final double DEFAULT_DRAG = 0.99d;
-    private static final int MAX_SIM_TICKS = 55;
+    private static final int MAX_SIM_TICKS = 75;
     private static final double MIN_SAFE_HIT_DIST_SQ = 3.5d * 3.5d;
     private static final double MAX_ACCEPTABLE_MISS_DIST_SQ = 3.5d * 3.5d;
 
@@ -32,7 +39,18 @@ public final class BallisticSolver {
         HitInfo raycast(double x1, double y1, double z1, double x2, double y2, double z2);
     }
 
-    public record Solution(float yaw, float pitch, double missDistanceSq) {
+    public record Solution(
+            float yaw,
+            float pitch,
+            double missDistanceSq,
+            double landingX,
+            double landingY,
+            double landingZ,
+            java.util.List<double[]> trajectory
+    ) {
+        public Solution(final float yaw, final float pitch, final double missDistanceSq) {
+            this(yaw, pitch, missDistanceSq, 0.0d, 0.0d, 0.0d, java.util.List.of());
+        }
     }
 
     private BallisticSolver() {
@@ -75,6 +93,10 @@ public final class BallisticSolver {
 
         float bestPitch = Float.NaN;
         double bestScore = Double.MAX_VALUE;
+        double bestLandX = targetX;
+        double bestLandY = targetY;
+        double bestLandZ = targetZ;
+        java.util.List<double[]> bestTrail = java.util.List.of();
         final double maxAcceptableMissSq = 2.6d * 2.6d;
 
         for (float pitch = 15.0f; pitch >= minLobPitch; pitch -= step) {
@@ -93,6 +115,8 @@ public final class BallisticSolver {
             boolean unsafeEarlyHit = false;
             boolean landedOrHit = false;
             int bounces = 0;
+            final java.util.List<double[]> trail = new java.util.ArrayList<>(24);
+            trail.add(new double[]{x, y, z});
 
             for (int tick = 0; tick < maxTicks; tick++) {
                 final double nx = x + vx;
@@ -110,6 +134,7 @@ public final class BallisticSolver {
                     x = hit.x() + hit.nx() * 0.02d;
                     y = hit.y() + hit.ny() * 0.02d;
                     z = hit.z() + hit.nz() * 0.02d;
+                    trail.add(new double[]{x, y, z});
                     landedOrHit = true;
                     if (brokeOnGround && hit.ny() > 0.5d) {
                         break;
@@ -142,6 +167,9 @@ public final class BallisticSolver {
                     x = nx;
                     y = ny;
                     z = nz;
+                    if ((tick & 1) == 1) {
+                        trail.add(new double[]{x, y, z});
+                    }
                 }
 
                 vx *= drag;
@@ -166,13 +194,18 @@ public final class BallisticSolver {
             if (score < bestScore) {
                 bestScore = score;
                 bestPitch = pitch;
+                bestLandX = x;
+                bestLandY = y;
+                bestLandZ = z;
+                trail.add(new double[]{x, y, z});
+                bestTrail = trail;
             }
         }
 
         if (Float.isNaN(bestPitch)) {
             return Optional.empty();
         }
-        return Optional.of(new Solution(yaw, bestPitch, bestScore));
+        return Optional.of(new Solution(yaw, bestPitch, bestScore, bestLandX, bestLandY, bestLandZ, bestTrail));
     }
 
     public static Optional<Solution> solveThrow(
@@ -188,7 +221,7 @@ public final class BallisticSolver {
                 eyeX, eyeY, eyeZ,
                 targetX, targetY, targetZ,
                 DEFAULT_INITIAL_SPEED, DEFAULT_GRAVITY, DEFAULT_DRAG,
-                -60.0f, 2.5f,
+                -80.0f, 2.0f,
                 collision
         );
     }

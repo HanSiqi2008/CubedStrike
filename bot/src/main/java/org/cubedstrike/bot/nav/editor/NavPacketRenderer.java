@@ -192,6 +192,22 @@ public final class NavPacketRenderer {
             if (brain.stuckEscapeTarget() != null) {
                 head.append("\n[ESCAPING]");
             }
+            final BotBrain.ThrowDebugSnapshot throwSnap = brain.throwDebugSnapshot();
+            if (throwSnap != null) {
+                if (throwSnap.released()) {
+                    head.append("\n[THROWN] ").append(throwSnap.throwableId())
+                            .append(" (").append(throwSnap.intent()).append(")");
+                } else {
+                    final int pct = Math.min(100, (int) Math.round(
+                            (throwSnap.usingTicks() * 100.0d) / Math.max(1, throwSnap.prepareTicks())));
+                    head.append(String.format(java.util.Locale.ROOT,
+                            "\n[THROW] %s (%s)\nProg: %d/%dt (%d%%) %s p=%.1f",
+                            throwSnap.throwableId(), throwSnap.intent(),
+                            throwSnap.usingTicks(), throwSnap.prepareTicks(), pct,
+                            throwSnap.aligned() ? "AIM-OK" : "AIMING",
+                            throwSnap.solvedPitch()));
+                }
+            }
             upsertStyledTextDisplay(
                     viewer, level,
                     bot.getX(), bot.getY() + 2.45d, bot.getZ(),
@@ -256,6 +272,65 @@ public final class NavPacketRenderer {
                         markerPos.x(), markerPos.y() + 0.85d, markerPos.z(),
                         goalText, teamColor, 0.50f, true, textPool, cursors
                 );
+            }
+
+            // 4. Throwable debug view: predicted parabolic trajectory (lime), predicted landing
+            //    point (lime cube + label), and original target intent marker (magenta).
+            if (throwSnap != null) {
+                final List<double[]> trail = throwSnap.trajectory();
+                for (int i = 0; i + 1 < trail.size() && i < 36; i++) {
+                    final double[] a = trail.get(i);
+                    final double[] b = trail.get(i + 1);
+                    upsertSegment(viewer, level,
+                            a[0], a[1], a[2],
+                            b[0], b[1], b[2],
+                            0.055f, "minecraft:lime_concrete", 0x55FF55, segPool, cursors);
+                }
+                final List<double[]> actualTrail = throwSnap.actualTrajectory();
+                for (int i = 0; i + 1 < actualTrail.size() && i < 40; i++) {
+                    final double[] a = actualTrail.get(i);
+                    final double[] b = actualTrail.get(i + 1);
+                    upsertSegment(viewer, level,
+                            a[0], a[1], a[2],
+                            b[0], b[1], b[2],
+                            0.045f, "minecraft:orange_concrete", 0xFF8800, segPool, cursors);
+                }
+                final BotPosition land = throwSnap.predictedLanding();
+                final BotPosition target = throwSnap.targetPos();
+                if (land != null) {
+                    upsertCube(viewer, level,
+                            land.x(), land.y() + 0.12d, land.z(),
+                            0.24f, "minecraft:lime_concrete", 0x55FF55, cubePool, cursors);
+                    final double miss = target == null ? 0.0d : Math.sqrt(
+                            Math.pow(land.x() - target.x(), 2)
+                                    + Math.pow(land.y() - target.y(), 2)
+                                    + Math.pow(land.z() - target.z(), 2));
+                    final String statusTag = throwSnap.released()
+                            ? "已松手"
+                            : String.format(java.util.Locale.ROOT, "拉环 %d/%dt",
+                            throwSnap.usingTicks(), throwSnap.prepareTicks());
+                    final String landText = String.format(java.util.Locale.ROOT,
+                            "✦ 预测落点 [%s]\n%s | %s\n%s (偏=%.1fm)",
+                            botName, throwSnap.throwableId(), throwSnap.intent(), statusTag, miss);
+                    upsertStyledTextDisplay(
+                            viewer, level,
+                            land.x(), land.y() + 0.90d, land.z(),
+                            landText, ChatFormatting.GREEN, 0.48f, true, textPool, cursors
+                    );
+                }
+                if (target != null) {
+                    upsertCube(viewer, level,
+                            target.x(), target.y() + 0.12d, target.z(),
+                            0.22f, "minecraft:magenta_concrete", 0xFF55FF, cubePool, cursors);
+                    final String targetText = String.format(java.util.Locale.ROOT,
+                            "◎ 投掷目标 [%s]\n%s (%.1f, %.1f, %.1f)",
+                            botName, throwSnap.intent(), target.x(), target.y(), target.z());
+                    upsertStyledTextDisplay(
+                            viewer, level,
+                            target.x(), target.y() + 0.55d, target.z(),
+                            targetText, ChatFormatting.LIGHT_PURPLE, 0.44f, true, textPool, cursors
+                    );
+                }
             }
         }
 

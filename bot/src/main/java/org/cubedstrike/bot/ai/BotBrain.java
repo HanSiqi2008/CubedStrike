@@ -6,6 +6,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.state.BlockState;
@@ -56,6 +57,23 @@ public final class BotBrain {
             new java.util.concurrent.ConcurrentHashMap<>();
     private static final java.util.concurrent.ConcurrentHashMap<String, UUID> ACTIVE_DEFUSERS =
             new java.util.concurrent.ConcurrentHashMap<>();
+
+    public record ThrowDebugSnapshot(
+            String throwableId,
+            String intent,
+            BotPosition targetPos,
+            BotPosition predictedLanding,
+            List<double[]> trajectory,
+            List<double[]> actualTrajectory,
+            int holdTicks,
+            int usingTicks,
+            int prepareTicks,
+            float solvedYaw,
+            float solvedPitch,
+            boolean aligned,
+            boolean released
+    ) {
+    }
 
     private record TeamIntel(BotPosition pos, long timestampMs, UUID reporterId, boolean teammateDied) {
     }
@@ -119,6 +137,15 @@ public final class BotBrain {
     private BotPosition reloadCoverPos;
     private int activeThrowSlot = -1;
     private BotPosition throwTargetPos;
+    private String throwIntent = "";
+    private String throwItemName = "";
+    private BotPosition throwPredictedLanding;
+    private List<double[]> throwTrajectory = List.of();
+    private ThrowDebugSnapshot lastReleasedThrowDebug;
+    private int lastReleasedThrowExpireTick;
+    private UUID trackedThrownEntityId;
+    private final List<double[]> actualThrowTrail = new java.util.ArrayList<>();
+    private int trackedThrownTicks;
     private float solvedThrowYaw;
     private float solvedThrowPitch;
     private int throwHoldTicks;
@@ -194,6 +221,30 @@ public final class BotBrain {
         return this.reservedSpotKey;
     }
 
+    public ThrowDebugSnapshot throwDebugSnapshot() {
+        if (this.activeThrowSlot >= 0 && this.throwTargetPos != null) {
+            return new ThrowDebugSnapshot(
+                    this.throwItemName,
+                    this.throwIntent,
+                    this.throwTargetPos,
+                    this.throwPredictedLanding,
+                    this.throwTrajectory,
+                    List.of(),
+                    this.throwHoldTicks,
+                    this.bot.getTicksUsingItem(),
+                    17,
+                    this.solvedThrowYaw,
+                    this.solvedThrowPitch,
+                    this.aim.isAligned(this.solvedThrowYaw, this.solvedThrowPitch, 0.5f),
+                    false
+            );
+        }
+        if (this.lastReleasedThrowDebug != null && this.tickCounter <= this.lastReleasedThrowExpireTick) {
+            return this.lastReleasedThrowDebug;
+        }
+        return null;
+    }
+
     public String debugSummary() {
         final ItemStack held = this.bot.getMainHandItem();
         final int ammo = this.weapons.currentMagazineAmmo(held);
@@ -215,6 +266,7 @@ public final class BotBrain {
             final NavMesh navMesh
     ) {
         this.tickCounter++;
+        this.tickTrackedThrowProjectile();
         final BotInputState input = this.bot.input();
 
         if (arena == null) {
@@ -307,6 +359,8 @@ public final class BotBrain {
                 this.nextPreAimScanTick = 0;
                 this.reloadCoverPos = null;
                 this.cancelActiveThrow();
+                this.lastReleasedThrowDebug = null;
+                this.lastReleasedThrowExpireTick = 0;
                 this.throwCooldownTicks = 40;
                 this.thrownSpotAreaIds.clear();
                 this.emptyReloadAttempts = 0;
@@ -3021,7 +3075,7 @@ public final class BotBrain {
                     this.lastKnownEnemyPos.x(), this.lastKnownEnemyPos.z());
             if (d2 >= 49.0d && d2 <= 1024.0d) {
                 final int slot = this.findThrowableSlot("m67", "molotov", "flash");
-                if (slot >= 0 && this.tryBeginSolvedThrow(slot, this.lastKnownEnemyPos)) {
+                if (slot >= 0 && this.tryBeginSolvedThrow(slot, this.lastKnownEnemyPos, "ENEMY_COVER")) {
                     return true;
                 }
             }
@@ -3032,7 +3086,7 @@ public final class BotBrain {
             final double d2 = horizontalDistSq(this.bot.getX(), this.bot.getZ(), c4Pos.x(), c4Pos.z());
             if (d2 >= 49.0d && d2 <= 900.0d) {
                 final int slot = this.findThrowableSlot("smoke", "flash");
-                if (slot >= 0 && this.tryBeginSolvedThrow(slot, c4Pos)) {
+                if (slot >= 0 && this.tryBeginSolvedThrow(slot, c4Pos, "C4_UTILITY")) {
                     return true;
                 }
             }
@@ -3060,7 +3114,7 @@ public final class BotBrain {
                         this.bot.getX(), this.bot.getZ(), intel.pos().x(), intel.pos().z());
                 if (d2 >= 64.0d && d2 <= 576.0d) {
                     final int slot = this.findThrowableSlot("m67", "molotov", "flash", "smoke");
-                    if (slot >= 0 && this.tryBeginSolvedThrow(slot, intel.pos())) {
+                    if (slot >= 0 && this.tryBeginSolvedThrow(slot, intel.pos(), "TEAM_INTEL")) {
                         return true;
                     }
                 }
@@ -3102,7 +3156,7 @@ public final class BotBrain {
             }
             final BotPosition target = new BotPosition(
                     cluster.centerX(), cluster.centerY(), cluster.centerZ());
-            if (this.tryBeginSolvedThrow(slot, target)) {
+            if (this.tryBeginSolvedThrow(slot, target, "SPOT:" + spotFlag)) {
                 for (final org.cubedstrike.bot.nav.NavArea a : cluster.areas()) {
                     this.thrownSpotAreaIds.add(a.id());
                 }
@@ -3112,52 +3166,63 @@ public final class BotBrain {
         return false;
     }
 
-    private boolean tryBeginSolvedThrow(final int slot, final BotPosition target) {
-        final float[] solved = this.solveBallisticAngles(slot, target);
-        if (solved == null) {
+    private boolean tryBeginSolvedThrow(final int slot, final BotPosition target, final String intent) {
+        final BallisticSolver.Solution sol = this.solveBallisticSolution(slot, target);
+        if (sol == null) {
             return false;
         }
+        final float throwJitterDeg = this.throwJitterForDifficulty();
+        final String rawId = throwableIdOf(this.bot.getInventory().getItem(slot));
         this.activeThrowSlot = slot;
         this.throwTargetPos = target;
-        this.solvedThrowYaw = solved[0];
-        this.solvedThrowPitch = solved[1];
+        this.throwIntent = intent == null ? "UTILITY" : intent;
+        this.throwItemName = rawId == null ? "throwable" : rawId.replace("lrtactical:", "");
+        this.throwPredictedLanding = new BotPosition(sol.landingX(), sol.landingY(), sol.landingZ());
+        this.throwTrajectory = sol.trajectory();
+        this.solvedThrowYaw = sol.yaw() + (float) (this.random.nextGaussian() * throwJitterDeg);
+        this.solvedThrowPitch = Mth.clamp(
+                sol.pitch() + (float) (this.random.nextGaussian() * throwJitterDeg),
+                -82.0f, 30.0f);
         this.throwHoldTicks = 0;
         this.weapons.setAiming(this.bot, false);
         this.bot.selectHotbarSlot(slot);
         return true;
     }
 
-    private float[] solveBallisticAngles(final int slot, final BotPosition target) {
+    private float throwJitterForDifficulty() {
+        return switch (this.difficulty) {
+            case SIMPLE -> 3.5f;
+            case NORMAL -> 1.5f;
+            case HARD -> 0.6f;
+            case PROFESSIONAL -> 0.15f;
+        };
+    }
+
+    private BallisticSolver.Solution solveBallisticSolution(final int slot, final BotPosition target) {
         final ServerLevel level = this.bot.serverLevel();
         final Vec3 eye = this.bot.getEyePosition();
         final float minLobPitch;
         final float pitchStep;
-        final float throwJitterDeg;
         switch (this.difficulty) {
             case SIMPLE -> {
-                minLobPitch = -24.0f;
-                pitchStep = 6.0f;
-                throwJitterDeg = 5.0f;
+                minLobPitch = -40.0f;
+                pitchStep = 5.0f;
             }
             case NORMAL -> {
-                minLobPitch = -40.0f;
-                pitchStep = 4.5f;
-                throwJitterDeg = 2.5f;
+                minLobPitch = -60.0f;
+                pitchStep = 3.5f;
             }
             case HARD -> {
-                minLobPitch = -58.0f;
-                pitchStep = 3.0f;
-                throwJitterDeg = 1.0f;
+                minLobPitch = -75.0f;
+                pitchStep = 2.5f;
             }
             case PROFESSIONAL -> {
-                minLobPitch = -64.0f;
-                pitchStep = 2.0f;
-                throwJitterDeg = 0.25f;
+                minLobPitch = -80.0f;
+                pitchStep = 1.5f;
             }
             default -> {
-                minLobPitch = -40.0f;
-                pitchStep = 4.5f;
-                throwJitterDeg = 2.5f;
+                minLobPitch = -60.0f;
+                pitchStep = 3.5f;
             }
         }
         final String throwId = throwableIdOf(this.bot.getInventory().getItem(slot));
@@ -3167,7 +3232,7 @@ public final class BotBrain {
         final double bounceFactor = isMolotov ? 0.55d : 0.70d;
         final int fuseTicks = isFlash ? 58 : (isHe ? 72 : 85);
 
-        final java.util.Optional<BallisticSolver.Solution> solOpt = BallisticSolver.solveBounceThrow(
+        return BallisticSolver.solveBounceThrow(
                 eye.x, eye.y, eye.z,
                 target.x(), target.y() + 0.25d, target.z(),
                 BallisticSolver.DEFAULT_INITIAL_SPEED,
@@ -3194,16 +3259,7 @@ public final class BotBrain {
                             loc.x, loc.y, loc.z,
                             dir.getStepX(), dir.getStepY(), dir.getStepZ());
                 }
-        );
-        if (solOpt.isEmpty()) {
-            return null;
-        }
-        final BallisticSolver.Solution sol = solOpt.get();
-        final float yaw = sol.yaw() + (float) (this.random.nextGaussian() * throwJitterDeg);
-        final float pitch = Mth.clamp(
-                sol.pitch() + (float) (this.random.nextGaussian() * throwJitterDeg),
-                -70.0f, 30.0f);
-        return new float[]{yaw, pitch};
+        ).orElse(null);
     }
 
     private int findThrowableSlot(final String... preferredKeywords) {
@@ -3270,24 +3326,30 @@ public final class BotBrain {
         // Re-solve from the settled stationary eye position at tick 12 so running slide/drift
         // during the pin-pull never shifts the landing spot.
         if (this.throwHoldTicks == 12) {
-            final float[] refined = this.solveBallisticAngles(this.activeThrowSlot, this.throwTargetPos);
+            final BallisticSolver.Solution refined = this.solveBallisticSolution(this.activeThrowSlot, this.throwTargetPos);
             if (refined == null) {
                 this.cancelActiveThrow();
                 return false;
             }
-            this.solvedThrowYaw = refined[0];
-            this.solvedThrowPitch = refined[1];
+            final float jitter = this.throwJitterForDifficulty();
+            this.throwPredictedLanding = new BotPosition(refined.landingX(), refined.landingY(), refined.landingZ());
+            this.throwTrajectory = refined.trajectory();
+            this.solvedThrowYaw = refined.yaw() + (float) (this.random.nextGaussian() * jitter);
+            this.solvedThrowPitch = Mth.clamp(
+                    refined.pitch() + (float) (this.random.nextGaussian() * jitter),
+                    -82.0f, 30.0f);
         }
         // LRTactical throwables require getTicksUsingItem() >= prepare_time (16 ticks)
         // in ThrowableItem#releaseUsing before spawning the projectile entity.
         final boolean pinPulled = this.bot.getTicksUsingItem() >= 17;
         final boolean stationary = this.bot.onGround();
-        if (pinPulled && stationary && this.aim.isAligned(this.solvedThrowYaw, this.solvedThrowPitch, 2.5f)) {
+        if (pinPulled && stationary && this.aim.isAligned(this.solvedThrowYaw, this.solvedThrowPitch, 0.5f)) {
             // Zero any residual horizontal velocity so Projectile#shootFromRotation does not add drift.
             this.bot.setDeltaMovement(0.0d, 0.0d, 0.0d);
             this.bot.setYRot(Mth.wrapDegrees(input.yaw));
             this.bot.setXRot(Mth.clamp(input.pitch, -89.0f, 89.0f));
             this.bot.releaseMainHandItem();
+            this.beginTrackReleasedProjectile();
             this.finishThrow();
             return false;
         }
@@ -3296,6 +3358,7 @@ public final class BotBrain {
             this.bot.setYRot(Mth.wrapDegrees(input.yaw));
             this.bot.setXRot(Mth.clamp(input.pitch, -89.0f, 89.0f));
             this.bot.releaseMainHandItem();
+            this.beginTrackReleasedProjectile();
             this.finishThrow();
             return false;
         }
@@ -3306,9 +3369,72 @@ public final class BotBrain {
         return true;
     }
 
+    private void beginTrackReleasedProjectile() {
+        this.trackedThrownEntityId = null;
+        this.actualThrowTrail.clear();
+        this.trackedThrownTicks = 0;
+        final ServerLevel level = this.bot.serverLevel();
+        final List<Projectile> found = level.getEntitiesOfClass(
+                Projectile.class,
+                this.bot.getBoundingBox().inflate(3.0d),
+                p -> p.isAlive() && this.bot.equals(p.getOwner()));
+        Projectile newest = null;
+        for (final Projectile p : found) {
+            if (newest == null || p.tickCount < newest.tickCount) {
+                newest = p;
+            }
+        }
+        if (newest != null) {
+            this.trackedThrownEntityId = newest.getUUID();
+            this.actualThrowTrail.add(new double[]{newest.getX(), newest.getY(), newest.getZ()});
+        }
+    }
+
+    private void tickTrackedThrowProjectile() {
+        if (this.trackedThrownEntityId == null) {
+            return;
+        }
+        final net.minecraft.world.entity.Entity e = this.bot.serverLevel().getEntity(this.trackedThrownEntityId);
+        if (e == null || !e.isAlive() || this.trackedThrownTicks >= 60) {
+            this.trackedThrownEntityId = null;
+            return;
+        }
+        this.trackedThrownTicks++;
+        this.actualThrowTrail.add(new double[]{e.getX(), e.getY(), e.getZ()});
+        if (this.lastReleasedThrowDebug != null) {
+            final ThrowDebugSnapshot prev = this.lastReleasedThrowDebug;
+            this.lastReleasedThrowDebug = new ThrowDebugSnapshot(
+                    prev.throwableId(), prev.intent(), prev.targetPos(),
+                    prev.predictedLanding(), prev.trajectory(),
+                    List.copyOf(this.actualThrowTrail),
+                    prev.holdTicks(), prev.usingTicks(), prev.prepareTicks(),
+                    prev.solvedYaw(), prev.solvedPitch(), prev.aligned(), prev.released());
+        }
+    }
+
     private void finishThrow() {
+        if (this.throwTargetPos != null) {
+            this.lastReleasedThrowDebug = new ThrowDebugSnapshot(
+                    this.throwItemName,
+                    this.throwIntent,
+                    this.throwTargetPos,
+                    this.throwPredictedLanding,
+                    this.throwTrajectory,
+                    List.copyOf(this.actualThrowTrail),
+                    this.throwHoldTicks,
+                    17,
+                    17,
+                    this.solvedThrowYaw,
+                    this.solvedThrowPitch,
+                    true,
+                    true
+            );
+            this.lastReleasedThrowExpireTick = this.tickCounter + 60;
+        }
         this.activeThrowSlot = -1;
         this.throwTargetPos = null;
+        this.throwPredictedLanding = null;
+        this.throwTrajectory = List.of();
         this.throwHoldTicks = 0;
         this.throwCooldownTicks = 120;
         this.equipBestWeapon();

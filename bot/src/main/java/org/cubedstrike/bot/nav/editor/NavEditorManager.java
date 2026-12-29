@@ -181,7 +181,18 @@ public final class NavEditorManager {
             return;
         }
         final boolean emitParticles = (this.tickCounter % 5 == 0);
-        final boolean refreshDebug = (this.tickCounter % 4 == 0);
+        boolean anyActiveThrow = false;
+        if (bots != null) {
+            for (final org.cubedstrike.bot.BotManager.ManagedBot b : bots) {
+                if (b.brain().throwDebugSnapshot() != null) {
+                    anyActiveThrow = true;
+                    break;
+                }
+            }
+        }
+        // 1-tick refresh whenever any bot is actively preparing/releasing a throwable so
+        // throw progress and predicted parabola update smoothly in real time.
+        final boolean refreshDebug = anyActiveThrow || (this.tickCounter % 4 == 0);
         for (final Map.Entry<UUID, NavEditorSession> entry : this.sessions.entrySet()) {
             final NavEditorSession session = entry.getValue();
             if (!session.showEnabled() && !session.debugEnabled()) {
