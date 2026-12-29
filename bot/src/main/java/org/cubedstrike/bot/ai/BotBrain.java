@@ -4210,12 +4210,9 @@ public final class BotBrain {
         if (rawThrowableId == null || !this.difficulty.isHighTier()) {
             return 17;
         }
-        final int lifeTime;
-        if (rawThrowableId.contains("flash")) {
-            lifeTime = 60;
-        } else if (rawThrowableId.contains("m67")) {
-            lifeTime = 75;
-        } else {
+        final boolean isFlash = rawThrowableId.contains("flash");
+        final boolean isM67 = rawThrowableId.contains("m67");
+        if (!isFlash && !isM67) {
             return 17;
         }
         final double cookProb = switch (this.difficulty) {
@@ -4227,23 +4224,45 @@ public final class BotBrain {
         if (cookProb <= 0.0d || (cookProb < 1.0d && this.random.nextDouble() >= cookProb)) {
             return 17;
         }
-        final int postArrivalMargin = switch (this.difficulty) {
-            case HARD -> 6 + this.random.nextInt(4);
-            case PROFESSIONAL -> 3 + this.random.nextInt(3);
-            case GOD -> 2;
-            default -> 10;
-        };
+        final int lifeTime = isFlash ? 60 : 75;
+        // Real LRTactical trajectories fly slightly higher/longer than discrete Euler predictions.
+        final int effectiveFlight = flightTicks + Math.max(3, flightTicks / 5);
+        final int postArrivalMargin = isM67
+                ? switch (this.difficulty) {
+                    case HARD -> 9 + this.random.nextInt(3);
+                    case PROFESSIONAL -> 6 + this.random.nextInt(3);
+                    case GOD -> 5;
+                    default -> 12;
+                }
+                : switch (this.difficulty) {
+                    case HARD -> 5 + this.random.nextInt(3);
+                    case PROFESSIONAL -> 3 + this.random.nextInt(2);
+                    case GOD -> 2;
+                    default -> 8;
+                };
         final int timingError = switch (this.difficulty) {
-            case HARD -> this.random.nextInt(7) - 3;
+            case HARD -> this.random.nextInt(5) - 2;
             case PROFESSIONAL -> this.random.nextInt(3) - 1;
             default -> 0;
         };
-        final int clampedFlight = Math.max(6, Math.min(lifeTime - 8, flightTicks));
-        final int desiredCook = lifeTime - (clampedFlight + postArrivalMargin) + timingError;
-        // Never cook so long that < 10 ticks of fuse remain on release (strict anti-self-blast).
-        final int maxSafeCook = Math.max(0, lifeTime - 10);
+        final int desiredCook = lifeTime - (effectiveFlight + postArrivalMargin) + timingError;
+        // Never cook so long that < 14 ticks of fuse remain on release (strict anti-self-blast).
+        final int maxSafeCook = Math.max(0, lifeTime - 14);
         final int cookTicks = Mth.clamp(desiredCook, 0, maxSafeCook);
         return 17 + cookTicks;
+    }
+
+    private int maxUsingTicksForFlight(final String rawThrowableId, final int flightTicks) {
+        final boolean isFlash = rawThrowableId != null && rawThrowableId.contains("flash");
+        final boolean isM67 = rawThrowableId != null && rawThrowableId.contains("m67");
+        if (!isFlash && !isM67) {
+            return 17;
+        }
+        final int lifeTime = isFlash ? 60 : 75;
+        final int effectiveFlight = flightTicks + Math.max(3, flightTicks / 5);
+        final int minMargin = isM67 ? 5 : 2;
+        final int maxCook = Mth.clamp(lifeTime - (effectiveFlight + minMargin), 0, Math.max(0, lifeTime - 14));
+        return 17 + maxCook;
     }
 
     private boolean shouldUseAdsForGun(final ItemStack held, final double dist) {
@@ -5249,6 +5268,12 @@ public final class BotBrain {
             this.solvedThrowPitch = Mth.clamp(
                     refined.pitch() + (float) (this.random.nextGaussian() * jitter),
                     -82.0f, 30.0f);
+            // Clamp cook target if the refined trajectory has a longer flight time so we never overcook.
+            if (this.throwReleaseUsingTicks > 17) {
+                this.throwReleaseUsingTicks = Math.min(
+                        this.throwReleaseUsingTicks,
+                        this.maxUsingTicksForFlight(throwId, refined.flightTicks()));
+            }
         }
         // LRTactical throwables require getTicksUsingItem() >= prepare_time (16 ticks)
         // in ThrowableItem#releaseUsing before spawning the projectile entity.
@@ -5256,13 +5281,16 @@ public final class BotBrain {
         // but release immediately if taking fire after the pin is pulled.
         final int usingTicks = this.bot.getTicksUsingItem();
         final boolean pinPulled = usingTicks >= 17;
+        final boolean isCooking = this.throwReleaseUsingTicks > 17;
         final boolean cookedReady = usingTicks >= this.throwReleaseUsingTicks;
+        final boolean overcookGuard = isCooking && pinPulled && usingTicks >= this.throwReleaseUsingTicks + 2;
         final boolean hurtWhileCooking = pinPulled
-                && this.throwReleaseUsingTicks > 17
+                && isCooking
                 && (this.bot.tickCount - this.bot.lastHurtTick()) <= 4;
         final boolean stationary = this.bot.onGround();
+        final float alignTol = isCooking ? 2.5f : 0.5f;
         if ((cookedReady || hurtWhileCooking) && stationary
-                && this.aim.isAligned(this.solvedThrowYaw, this.solvedThrowPitch, 0.5f)) {
+                && (overcookGuard || this.aim.isAligned(this.solvedThrowYaw, this.solvedThrowPitch, alignTol))) {
             // Zero any residual horizontal velocity so Projectile#shootFromRotation does not add drift.
             this.bot.setDeltaMovement(0.0d, 0.0d, 0.0d);
             this.bot.setYRot(Mth.wrapDegrees(input.yaw));
@@ -5273,6 +5301,7 @@ public final class BotBrain {
             return false;
         }
         if ((this.throwHoldTicks >= Math.max(30, this.throwReleaseUsingTicks + 8) && pinPulled)
+                || overcookGuard
                 || hurtWhileCooking) {
             this.bot.setDeltaMovement(0.0d, this.bot.onGround() ? 0.0d : this.bot.getDeltaMovement().y, 0.0d);
             this.bot.setYRot(Mth.wrapDegrees(input.yaw));
