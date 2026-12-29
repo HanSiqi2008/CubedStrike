@@ -181,6 +181,7 @@ final class BotBrainUtilityAndFireTest {
                 3,
                 cornerCollider);
         assertTrue(bank.isPresent(), "Bank-shot search should bounce off the z=12 wall into the corner");
+        assertTrue(bank.get().flightTicks() > 0, "Solution should record positive flightTicks for cooking");
         final float directYaw = AimController.computeYaw(10.0d, 10.0d);
         assertTrue(Math.abs(AimController.wrapDegrees(bank.get().yaw() - directYaw)) >= 8.0f,
                 "Bank-shot yaw should aim away from the direct line toward the reflection wall");

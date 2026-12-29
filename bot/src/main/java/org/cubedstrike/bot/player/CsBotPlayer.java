@@ -28,6 +28,8 @@ public final class CsBotPlayer extends ServerPlayer {
     private int miningTicks;
     private float miningProgress;
     private Vec3 lastMovementCheckPos = Vec3.ZERO;
+    private Vec3 progressWindowAnchor = Vec3.ZERO;
+    private int progressWindowTicks;
     private int stuckTicks;
     private int lastHurtTick = -1000;
     private java.util.UUID lastHurtAttackerId;
@@ -96,6 +98,8 @@ public final class CsBotPlayer extends ServerPlayer {
     public void resetStuckTicks() {
         this.stuckTicks = 0;
         this.lastMovementCheckPos = this.position();
+        this.progressWindowAnchor = this.position();
+        this.progressWindowTicks = 0;
     }
 
     public boolean isMiningBlock() {
@@ -301,23 +305,38 @@ public final class CsBotPlayer extends ServerPlayer {
         // Break exact-coordinate deadlocks (vanilla Entity#push ignores pairs with delta < 0.01).
         this.separateExactOverlaps();
 
-        // Track stuck state when movement is requested but 3D progress stalls
-        // (including vertical progress so climbing ladders is not misclassified as stuck).
+        // Track stuck state when movement is requested:
+        // 1. Only include vertical (Y) progress while climbing a ladder; otherwise jumping in
+        //    place against a wall/corner would reset stuckTicks every jump and trap the bot forever.
+        // 2. Also track 20-tick net displacement to catch oscillation / corner-rubbing deadlocks.
         final boolean wantsMove = Math.abs(this.zza) > 0.05f || Math.abs(this.xxa) > 0.05f
                 || (this.onClimbable() && this.jumping);
         if (wantsMove) {
             final double dx = this.getX() - this.lastMovementCheckPos.x;
-            final double dy = this.getY() - this.lastMovementCheckPos.y;
+            final double dy = this.onClimbable() ? (this.getY() - this.lastMovementCheckPos.y) : 0.0d;
             final double dz = this.getZ() - this.lastMovementCheckPos.z;
             if ((dx * dx + dy * dy + dz * dz) < 0.0025d) {
                 this.stuckTicks++;
             } else {
-                this.stuckTicks = 0;
+                this.stuckTicks = Math.max(0, this.stuckTicks - 1);
                 this.lastMovementCheckPos = this.position();
+            }
+            this.progressWindowTicks++;
+            if (this.progressWindowTicks >= 20) {
+                final double wdx = this.getX() - this.progressWindowAnchor.x;
+                final double wdy = this.onClimbable() ? (this.getY() - this.progressWindowAnchor.y) : 0.0d;
+                final double wdz = this.getZ() - this.progressWindowAnchor.z;
+                if ((wdx * wdx + wdy * wdy + wdz * wdz) < 0.30d) {
+                    this.stuckTicks = Math.max(this.stuckTicks, 18);
+                }
+                this.progressWindowAnchor = this.position();
+                this.progressWindowTicks = 0;
             }
         } else {
             this.stuckTicks = 0;
             this.lastMovementCheckPos = this.position();
+            this.progressWindowAnchor = this.position();
+            this.progressWindowTicks = 0;
         }
     }
 

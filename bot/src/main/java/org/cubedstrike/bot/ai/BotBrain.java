@@ -67,6 +67,8 @@ public final class BotBrain {
             TEAM_SPOT_THROWN_TICK = new java.util.concurrent.ConcurrentHashMap<>();
     private static final java.util.concurrent.ConcurrentHashMap<String, TradeCall> TEAM_TRADE_CALLS =
             new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<String, Long> TEAM_INTEL_THROWN_MS =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     private record TradeCall(
             UUID allyId,
@@ -167,6 +169,7 @@ public final class BotBrain {
     private int pathReplanCooldown;
     private int conservativeNavTicks;
     private int stuckEscapeTicks;
+    private int consecutiveGoalStucks;
     private float stuckEscapeStrafe = 1.0f;
     private BotPosition stuckEscapeTarget;
 
@@ -201,6 +204,7 @@ public final class BotBrain {
     private float solvedThrowYaw;
     private float solvedThrowPitch;
     private int throwHoldTicks;
+    private int throwReleaseUsingTicks = 17;
     private int throwCooldownTicks;
     private final java.util.Set<Integer> thrownSpotAreaIds = new java.util.HashSet<>();
     private final double strafeOffset;
@@ -342,7 +346,7 @@ public final class BotBrain {
                     List.of(),
                     this.throwHoldTicks,
                     this.bot.getTicksUsingItem(),
-                    17,
+                    this.throwReleaseUsingTicks,
                     this.solvedThrowYaw,
                     this.solvedThrowPitch,
                     this.aim.isAligned(this.solvedThrowYaw, this.solvedThrowPitch, 0.5f),
@@ -455,6 +459,7 @@ public final class BotBrain {
                     TEAM_CLEARED_AREAS.remove(arena.arenaName() + "|" + self.team());
                     TEAM_SPOT_THROWN_TICK.remove(arena.arenaName() + "|" + self.team());
                     TEAM_TRADE_CALLS.remove(arena.arenaName() + "|" + self.team());
+                    TEAM_INTEL_THROWN_MS.remove(arena.arenaName() + "|" + self.team());
                 }
                 this.lastHeardCue = null;
                 this.lastObservedEnemyPos.clear();
@@ -480,6 +485,7 @@ public final class BotBrain {
                 this.localAreaPenalties.clear();
                 this.ladderVisitTick.clear();
                 this.stuckEscapeTicks = 0;
+                this.consecutiveGoalStucks = 0;
                 this.stuckEscapeTarget = null;
                 this.conservativeNavTicks = 0;
                 this.preAimYaw = null;
@@ -646,6 +652,15 @@ public final class BotBrain {
             this.bot.stopUsingMainHandItem();
             this.state = State.NAVIGATE;
             this.evacuateFireHazard(arena, navMesh);
+            return;
+        }
+
+        // 3.4. Smoke-spray contest on heard defuse: when a high-tier T hears a CT defusing
+        //      inside smoke with no solid wall blocking the line of fire, spray blindly toward
+        //      the C4 through the smoke instead of letting the CT stick a ninja defuse!
+        if ("LIVE".equals(phase) && "T".equals(self.team())
+                && this.difficulty.isHighTier()
+                && this.trySmokeSprayDefuser(arena, self, activeSmokes, nowMs)) {
             return;
         }
 
@@ -891,8 +906,7 @@ public final class BotBrain {
                 this.reloadCooldownTicks--;
             }
 
-            if ((this.difficulty.useAds() && dist > 8.0d)
-                    || (this.personality == BotPersonality.SNIPER && dist > 5.0d)) {
+            if (this.shouldUseAdsForGun(heldCheck, dist)) {
                 this.weapons.setAiming(this.bot, true);
             } else {
                 this.weapons.setAiming(this.bot, false);
@@ -922,6 +936,64 @@ public final class BotBrain {
         } else if (this.fireCooldownTicks > 0) {
             this.fireCooldownTicks--;
         }
+    }
+
+    /**
+     * Allows high-tier T bots that hear a CT defusing inside smoke (no solid wall in between)
+     * to spray blindly toward the C4 through the smoke instead of watching a ninja defuse happen.
+     */
+    private boolean trySmokeSprayDefuser(
+            final ArenaBotSnapshot arena,
+            final BotPlayerSnapshot self,
+            final List<ActiveSmokeSnapshot> smokes,
+            final long nowMs
+    ) {
+        if (this.lastHeardCue == null
+                || this.lastHeardCue.kind() != SoundKind.PLANT_OR_DEFUSE
+                || (this.tickCounter - this.lastHeardCue.tick()) > 35
+                || arena.c4().state() != C4BotSnapshot.State.PLANTED
+                || arena.c4().position() == null) {
+            return false;
+        }
+        final ItemStack held = this.bot.getMainHandItem();
+        if (!this.weapons.isGun(held) || this.weapons.currentMagazineAmmo(held) <= 0
+                || this.weapons.isReloading(this.bot)) {
+            return false;
+        }
+        final BotPosition c4Pos = arena.c4().position();
+        final Vec3 eye = this.bot.getEyePosition();
+        final Vec3 aimPoint = new Vec3(c4Pos.x(), c4Pos.y() + 0.95d, c4Pos.z());
+        final double distSq = eye.distanceToSqr(aimPoint);
+        if (distSq > 16.0d * 16.0d || distSq < 2.4d * 2.4d) {
+            return false;
+        }
+        final ServerLevel level = this.bot.serverLevel();
+        if (!isOccludedBySmoke(eye, aimPoint, smokes, nowMs) || !this.hasLineOfSight(level, eye, aimPoint)) {
+            return false;
+        }
+        final double dx = aimPoint.x - eye.x;
+        final double dy = aimPoint.y - eye.y;
+        final double dz = aimPoint.z - eye.z;
+        final float targetYaw = AimController.computeYaw(dx, dz);
+        final float targetPitch = AimController.computePitch(dx, dy, dz);
+        // Add realistic blind-through-smoke spread (3.5 deg) so it feels like a real spam, not wallhacks.
+        this.aim.stepToward(targetYaw, targetPitch, this.difficulty.maxTurnSpeedDegPerSec(), 3.5f, this.random);
+        final BotInputState input = this.bot.input();
+        input.resetMovement();
+        input.yaw = this.aim.yaw();
+        input.pitch = this.aim.pitch();
+        input.sneaking = true;
+        this.state = State.ENGAGE;
+        if (this.teammateBlockingFireStrafe(arena, self, aimPoint.x, aimPoint.y, aimPoint.z) == 0.0f
+                && this.aim.isAligned(targetYaw, targetPitch, 8.0f)) {
+            if (this.fireCooldownTicks <= 0) {
+                this.weapons.shoot(this.bot, input.pitch, input.yaw);
+                this.fireCooldownTicks = Math.max(3, this.difficulty.fireCooldownTicks() + 1);
+            } else {
+                this.fireCooldownTicks--;
+            }
+        }
+        return true;
     }
 
     private boolean tryObjective(
@@ -2016,17 +2088,31 @@ public final class BotBrain {
 
         final boolean goalChanged = this.currentGoal == null
                 || this.currentGoal.distanceSquared(goal) > 4.0d;
+        if (goalChanged) {
+            this.consecutiveGoalStucks = 0;
+        }
         final boolean stuckReplan = this.bot.stuckTicks() >= 14;
 
         if (stuckReplan && !this.currentPath.isEmpty() && this.pathIndex < this.currentPath.size()) {
             final int stuckAreaId = this.currentPath.get(this.pathIndex).targetAreaId();
-            this.localAreaPenalties.merge(stuckAreaId, 85.0d, Double::sum);
-            this.stuckEscapeTicks = 8;
-            this.conservativeNavTicks = 100;
+            this.localAreaPenalties.merge(stuckAreaId, 110.0d, Double::sum);
+            this.consecutiveGoalStucks++;
+            this.stuckEscapeTicks = 14;
+            this.conservativeNavTicks = 120;
             this.stuckEscapeStrafe = this.random.nextBoolean() ? 1.0f : -1.0f;
             this.stuckEscapeTarget = this.pickSafeEscapeTarget(navMesh, stuckAreaId);
             this.bot.resetStuckTicks();
             this.currentPath = List.of();
+            // If stuck 3 times trying to reach the same tactical goal, abandon it cleanly
+            // instead of looping forever against an obstructed spot.
+            if (this.consecutiveGoalStucks >= 3) {
+                this.consecutiveGoalStucks = 0;
+                this.releaseReservedSpot();
+                this.roundAssignedGoal = null;
+                this.tradeTargetPos = null;
+                this.tradeSwingUntilTick = 0;
+                this.lastKnownEnemyPos = null;
+            }
             return;
         }
 
@@ -2234,17 +2320,27 @@ public final class BotBrain {
         }
         // Project desired world movement vector onto current body yaw so turn-speed lag
         // never overshoots into corners or wall recesses.
-        // If a molotov/fire pool completely blocks our sole corridor ahead, hold at the edge
-        // and watch the angle instead of walking blindly into the flames.
+        // If a molotov/fire pool completely blocks our sole corridor ahead, hold at a safe margin
+        // (and back up gently if the expanding fire edge creeps too close) instead of walking in.
         if (!this.activeFireHazards.isEmpty()
-                && !this.isPositionInFire(this.bot.getX(), this.bot.getY(), this.bot.getZ(), 0.0d)
-                && (this.isPositionInFire(this.bot.getX() + steerX * 0.85d, this.bot.getY(),
-                        this.bot.getZ() + steerZ * 0.85d, 0.15d)
-                || this.isPositionInFire(this.bot.getX() + steerX * 1.45d, this.bot.getY(),
-                        this.bot.getZ() + steerZ * 1.45d, 0.05d))) {
-            input.resetMovement();
-            this.aimAtOpenWatchAngle(arena, navMesh);
-            return;
+                && !this.isPositionInFire(this.bot.getX(), this.bot.getY(), this.bot.getZ(), 0.0d)) {
+            if (this.isPositionInFire(this.bot.getX(), this.bot.getY(), this.bot.getZ(), 0.75d)) {
+                final double[] away = this.computeAwayFromFireVector();
+                this.applyWorldMoveInput(away[0], away[1], input, 0.75f);
+                input.sprinting = false;
+                input.sneaking = false;
+                input.jumping = false;
+                this.aimAtOpenWatchAngle(arena, navMesh);
+                return;
+            }
+            if (this.isPositionInFire(this.bot.getX() + steerX * 0.85d, this.bot.getY(),
+                    this.bot.getZ() + steerZ * 0.85d, 0.25d)
+                    || this.isPositionInFire(this.bot.getX() + steerX * 1.45d, this.bot.getY(),
+                    this.bot.getZ() + steerZ * 1.45d, 0.15d)) {
+                input.resetMovement();
+                this.aimAtOpenWatchAngle(arena, navMesh);
+                return;
+            }
         }
         this.applyWorldMoveInput(steerX, steerZ, input, linkType == NavLinkType.JUMP ? 0.75f : 1.0f);
         if (this.bot.stuckTicks() > 8 && Math.abs(input.strafeImpulse) < 0.3f) {
@@ -2280,8 +2376,7 @@ public final class BotBrain {
         input.jumping = linkType == NavLinkType.JUMP
                 || sprintJump
                 || this.bot.isInWater()
-                || (linkType != NavLinkType.WALK && (waypointY - this.bot.getY()) > 0.65d)
-                || this.bot.stuckTicks() > 8;
+                || (linkType != NavLinkType.WALK && (waypointY - this.bot.getY()) > 0.65d);
 
         // Dedicated ladder traversal physics:
         // - Climbing up: hold jumping while on ladder (never sneak), step onto ledge at top.
@@ -3307,9 +3402,12 @@ public final class BotBrain {
             final Vec3 targetHead = new Vec3(other.x(), other.y() + (other.sneaking() ? 1.25d : 1.55d), other.z());
             final Vec3 targetChest = new Vec3(other.x(), other.y() + 1.0d, other.z());
 
-            final boolean headVisible = !isOccludedBySmoke(eyePos, targetHead, smokes, nowMs)
+            // Point-blank contact (<= 2.4m): players standing right next to each other inside
+            // smoke can still see silhouettes and engage instead of blindly ignoring each other.
+            final boolean pointBlank = distSq <= 2.4d * 2.4d;
+            final boolean headVisible = (pointBlank || !isOccludedBySmoke(eyePos, targetHead, smokes, nowMs))
                     && hasLineOfSight(level, eyePos, targetHead);
-            final boolean chestVisible = !isOccludedBySmoke(eyePos, targetChest, smokes, nowMs)
+            final boolean chestVisible = (pointBlank || !isOccludedBySmoke(eyePos, targetChest, smokes, nowMs))
                     && hasLineOfSight(level, eyePos, targetChest);
             if (headVisible || chestVisible) {
                 bestScore = score;
@@ -3559,15 +3657,15 @@ public final class BotBrain {
             return true;
         }
 
-        // 3. Offensive utility toward a FRESH last-known enemy behind cover (7..32 blocks away).
+        // 3. Offensive utility toward a FRESH last-known enemy behind cover (7..22 blocks away).
         final boolean freshEnemyPos = this.lastKnownEnemyPos != null
-                && ((nowMs - this.targetLastSeenMs) <= 5_000L
-                || (this.lastHeardCue != null && (this.tickCounter - this.lastHeardCue.tick()) <= 60));
+                && ((nowMs - this.targetLastSeenMs) <= 4_500L
+                || (this.lastHeardCue != null && (this.tickCounter - this.lastHeardCue.tick()) <= 50));
         if (freshEnemyPos) {
             final double d2 = horizontalDistSq(
                     this.bot.getX(), this.bot.getZ(),
                     this.lastKnownEnemyPos.x(), this.lastKnownEnemyPos.z());
-            if (d2 >= 49.0d && d2 <= 1024.0d) {
+            if (d2 >= 49.0d && d2 <= 484.0d) {
                 final int heSlot = this.findThrowableSlot("m67");
                 if (heSlot >= 0 && this.tryBeginSolvedThrow(heSlot, this.lastKnownEnemyPos, "ENEMY_COVER", arena, self)) {
                     return true;
@@ -3598,27 +3696,58 @@ public final class BotBrain {
             }
         }
 
-        // 5. Difficulty-scaled proactive offensive utility toward active team callouts (8..26 blocks).
+        // 5. Proactive offensive utility toward a fresh team callout:
+        //    - GOD retains cross-map (8..28m) pinpoint precision-guided strikes.
+        //    - Other difficulties use realistic close-range (8..16m) single-responder support
+        //      with natural callout estimation offset.
         if (this.difficulty.useUtility() && this.liveTicks >= 60) {
-            final TeamIntel intel = TEAM_INTEL.get(arena.arenaName() + "|" + self.team());
-            if (intel != null && (nowMs - intel.timestampMs()) <= 6_000L) {
+            final String teamKey = arena.arenaName() + "|" + self.team();
+            final TeamIntel intel = TEAM_INTEL.get(teamKey);
+            final boolean isGod = this.difficulty == BotDifficulty.GOD;
+            final Long lastIntelThrow = TEAM_INTEL_THROWN_MS.get(teamKey);
+            final boolean allowedByTeam = isGod
+                    || ((lastIntelThrow == null || lastIntelThrow != intel.timestampMs())
+                    && this.isClosestTeammateTo(arena, self, intel.pos(), 1));
+            final long maxAgeMs = isGod ? 7_000L : 4_500L;
+            if (intel != null && (nowMs - intel.timestampMs()) <= maxAgeMs && allowedByTeam) {
                 final double d2 = horizontalDistSq(
                         this.bot.getX(), this.bot.getZ(), intel.pos().x(), intel.pos().z());
-                if (d2 >= 64.0d && d2 <= 676.0d) {
+                final double maxRangeSq = isGod ? (28.0d * 28.0d) : (16.0d * 16.0d);
+                if (d2 >= 64.0d && d2 <= maxRangeSq && (isGod || this.random.nextDouble() < 0.35d)) {
+                    final BotPosition targetPos;
+                    if (isGod) {
+                        targetPos = intel.pos();
+                    } else {
+                        final double ang = this.random.nextDouble() * Math.PI * 2.0d;
+                        final double rad = 1.2d + this.random.nextDouble() * 1.5d;
+                        targetPos = new BotPosition(
+                                intel.pos().x() + Math.cos(ang) * rad,
+                                intel.pos().y(),
+                                intel.pos().z() + Math.sin(ang) * rad);
+                    }
                     final int heSlot = this.findThrowableSlot("m67");
-                    if (heSlot >= 0 && this.tryBeginSolvedThrow(heSlot, intel.pos(), "TEAM_INTEL", arena, self)) {
+                    if (heSlot >= 0 && this.tryBeginSolvedThrow(heSlot, targetPos, "TEAM_INTEL", arena, self)) {
+                        if (!isGod) {
+                            TEAM_INTEL_THROWN_MS.put(teamKey, intel.timestampMs());
+                        }
                         return true;
                     }
-                    if (!this.isAlreadyOnFire(intel.pos())) {
+                    if (!this.isAlreadyOnFire(targetPos)) {
                         final int mollySlot = this.findThrowableSlot("molotov");
                         if (mollySlot >= 0
-                                && this.tryBeginSolvedThrow(mollySlot, intel.pos(), "TEAM_INTEL", arena, self)) {
+                                && this.tryBeginSolvedThrow(mollySlot, targetPos, "TEAM_INTEL", arena, self)) {
+                            if (!isGod) {
+                                TEAM_INTEL_THROWN_MS.put(teamKey, intel.timestampMs());
+                            }
                             return true;
                         }
                     }
                     final int flashSlot = this.findThrowableSlot("flash");
                     if (flashSlot >= 0
-                            && this.tryBeginSolvedThrow(flashSlot, intel.pos(), "TEAM_INTEL", arena, self)) {
+                            && this.tryBeginSolvedThrow(flashSlot, targetPos, "TEAM_INTEL", arena, self)) {
+                        if (!isGod) {
+                            TEAM_INTEL_THROWN_MS.put(teamKey, intel.timestampMs());
+                        }
                         return true;
                     }
                 }
@@ -4005,9 +4134,76 @@ public final class BotBrain {
                 sol.pitch() + (float) (this.random.nextGaussian() * throwJitterDeg),
                 -82.0f, 30.0f);
         this.throwHoldTicks = 0;
+        this.throwReleaseUsingTicks = this.computeReleaseUsingTicks(rawId, sol.flightTicks());
         this.weapons.setAiming(this.bot, false);
         this.bot.selectHotbarSlot(slot);
         return true;
+    }
+
+    /**
+     * Computes how many ticks to hold a cookable grenade (flash / m67) before release so
+     * high-tier bots throw timed airburst pop-flashes and instant-detonate HE grenades
+     * without ever cooking past safe fuse margin.
+     */
+    private int computeReleaseUsingTicks(final String rawThrowableId, final int flightTicks) {
+        if (rawThrowableId == null || !this.difficulty.isHighTier()) {
+            return 17;
+        }
+        final int lifeTime;
+        if (rawThrowableId.contains("flash")) {
+            lifeTime = 60;
+        } else if (rawThrowableId.contains("m67")) {
+            lifeTime = 75;
+        } else {
+            return 17;
+        }
+        final double cookProb = switch (this.difficulty) {
+            case HARD -> 0.50d;
+            case PROFESSIONAL -> 0.85d;
+            case GOD -> 1.00d;
+            default -> 0.0d;
+        };
+        if (cookProb <= 0.0d || (cookProb < 1.0d && this.random.nextDouble() >= cookProb)) {
+            return 17;
+        }
+        final int postArrivalMargin = switch (this.difficulty) {
+            case HARD -> 6 + this.random.nextInt(4);
+            case PROFESSIONAL -> 3 + this.random.nextInt(3);
+            case GOD -> 2;
+            default -> 10;
+        };
+        final int timingError = switch (this.difficulty) {
+            case HARD -> this.random.nextInt(7) - 3;
+            case PROFESSIONAL -> this.random.nextInt(3) - 1;
+            default -> 0;
+        };
+        final int clampedFlight = Math.max(6, Math.min(lifeTime - 8, flightTicks));
+        final int desiredCook = lifeTime - (clampedFlight + postArrivalMargin) + timingError;
+        // Never cook so long that < 10 ticks of fuse remain on release (strict anti-self-blast).
+        final int maxSafeCook = Math.max(0, lifeTime - 10);
+        final int cookTicks = Mth.clamp(desiredCook, 0, maxSafeCook);
+        return 17 + cookTicks;
+    }
+
+    private boolean shouldUseAdsForGun(final ItemStack held, final double dist) {
+        if (!this.difficulty.useAds() && this.personality != BotPersonality.SNIPER) {
+            return false;
+        }
+        final net.minecraft.world.item.component.CustomData custom =
+                held.get(net.minecraft.core.component.DataComponents.CUSTOM_DATA);
+        if (custom != null) {
+            final String gunId = custom.copyTag().getString("GunId").toLowerCase(java.util.Locale.ROOT);
+            // MCS2 CS rifles/pistols (cs_ak, cs_m4a1s, cs_glock, cs_usp) have 0.0 hipfire spread
+            // and 4.5 ADS spread; never ADS with them. Always ADS with scoped weapons (AWP/AUG).
+            if (gunId.contains("awp") || gunId.contains("aug") || gunId.contains("scout") || gunId.contains("sg55")) {
+                return dist > 5.0d;
+            }
+            if (gunId.startsWith("mcs2:")) {
+                return false;
+            }
+        }
+        return (this.difficulty.useAds() && dist > 8.0d)
+                || (this.personality == BotPersonality.SNIPER && dist > 5.0d);
     }
 
     /**
@@ -4675,8 +4871,10 @@ public final class BotBrain {
         }
         final List<FireHazard> hazards = new java.util.ArrayList<>(clouds.size());
         for (final AreaEffectCloud cloud : clouds) {
-            // Add +1.15m margin for ongoing radius expansion (+0.01/tick) and player half-width.
-            hazards.add(new FireHazard(cloud.getX(), cloud.getY(), cloud.getZ(), cloud.getRadius() + 1.15d));
+            // SpEffectCloudEntity's bounding box & radius continuously expand (+0.01/tick up to ~6m);
+            // use the larger of getRadius() and half BB width, plus +1.45m expansion & body margin.
+            final double liveRadius = Math.max(cloud.getRadius(), cloud.getBoundingBox().getXsize() * 0.5d);
+            hazards.add(new FireHazard(cloud.getX(), cloud.getY(), cloud.getZ(), liveRadius + 1.45d));
         }
         this.activeFireHazards = hazards;
     }
@@ -4763,7 +4961,7 @@ public final class BotBrain {
                 if (area.flags().contains("AVOID") || Math.abs(area.y() - this.bot.getY()) > 2.0d) {
                     continue;
                 }
-                if (this.isPositionInFire(area.centerX(), area.y(), area.centerZ(), 1.2d)) {
+                if (this.isPositionInFire(area.centerX(), area.y(), area.centerZ(), 1.6d)) {
                     continue;
                 }
                 final double d2 = horizontalDistSq(
@@ -4993,9 +5191,17 @@ public final class BotBrain {
         }
         // LRTactical throwables require getTicksUsingItem() >= prepare_time (16 ticks)
         // in ThrowableItem#releaseUsing before spawning the projectile entity.
-        final boolean pinPulled = this.bot.getTicksUsingItem() >= 17;
+        // High-tier bots may cook flash/m67 longer for airburst pop-flashes / instant HE,
+        // but release immediately if taking fire after the pin is pulled.
+        final int usingTicks = this.bot.getTicksUsingItem();
+        final boolean pinPulled = usingTicks >= 17;
+        final boolean cookedReady = usingTicks >= this.throwReleaseUsingTicks;
+        final boolean hurtWhileCooking = pinPulled
+                && this.throwReleaseUsingTicks > 17
+                && (this.bot.tickCount - this.bot.lastHurtTick()) <= 4;
         final boolean stationary = this.bot.onGround();
-        if (pinPulled && stationary && this.aim.isAligned(this.solvedThrowYaw, this.solvedThrowPitch, 0.5f)) {
+        if ((cookedReady || hurtWhileCooking) && stationary
+                && this.aim.isAligned(this.solvedThrowYaw, this.solvedThrowPitch, 0.5f)) {
             // Zero any residual horizontal velocity so Projectile#shootFromRotation does not add drift.
             this.bot.setDeltaMovement(0.0d, 0.0d, 0.0d);
             this.bot.setYRot(Mth.wrapDegrees(input.yaw));
@@ -5005,7 +5211,8 @@ public final class BotBrain {
             this.finishThrow();
             return false;
         }
-        if (this.throwHoldTicks >= 30 && pinPulled) {
+        if ((this.throwHoldTicks >= Math.max(30, this.throwReleaseUsingTicks + 8) && pinPulled)
+                || hurtWhileCooking) {
             this.bot.setDeltaMovement(0.0d, this.bot.onGround() ? 0.0d : this.bot.getDeltaMovement().y, 0.0d);
             this.bot.setYRot(Mth.wrapDegrees(input.yaw));
             this.bot.setXRot(Mth.clamp(input.pitch, -89.0f, 89.0f));
@@ -5014,7 +5221,7 @@ public final class BotBrain {
             this.finishThrow();
             return false;
         }
-        if (this.throwHoldTicks >= 40) {
+        if (this.throwHoldTicks >= Math.max(40, this.throwReleaseUsingTicks + 20)) {
             this.cancelActiveThrow();
             return false;
         }
@@ -5088,6 +5295,7 @@ public final class BotBrain {
         this.throwPredictedLanding = null;
         this.throwTrajectory = List.of();
         this.throwHoldTicks = 0;
+        this.throwReleaseUsingTicks = 17;
         this.throwCooldownTicks = this.difficulty.throwCooldownTicks();
         this.equipBestWeapon();
         this.weapons.onEquipSlot(this.bot, this.bot.getInventory().selected);
@@ -5100,6 +5308,7 @@ public final class BotBrain {
         this.activeThrowSlot = -1;
         this.throwTargetPos = null;
         this.throwHoldTicks = 0;
+        this.throwReleaseUsingTicks = 17;
     }
 
     private void clearCombatTarget() {

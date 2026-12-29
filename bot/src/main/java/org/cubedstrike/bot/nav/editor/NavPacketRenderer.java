@@ -447,8 +447,9 @@ public final class NavPacketRenderer {
                     final int pct = Math.min(100, (int) Math.round(
                             (throwSnap.usingTicks() * 100.0d) / Math.max(1, throwSnap.prepareTicks())));
                     head.append(String.format(java.util.Locale.ROOT,
-                            "\n[THROW] %s (%s)\nProg: %d/%dt (%d%%) %s p=%.1f",
+                            "\n[THROW] %s (%s)%s\nProg: %d/%dt (%d%%) %s p=%.1f",
                             throwSnap.throwableId(), throwSnap.intent(),
+                            throwSnap.prepareTicks() > 17 ? " [COOK]" : "",
                             throwSnap.usingTicks(), throwSnap.prepareTicks(), pct,
                             throwSnap.aligned() ? "AIM-OK" : "AIMING",
                             throwSnap.solvedPitch()));

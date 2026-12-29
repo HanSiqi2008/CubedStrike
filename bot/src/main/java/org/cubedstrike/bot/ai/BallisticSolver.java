@@ -46,10 +46,23 @@ public final class BallisticSolver {
             double landingX,
             double landingY,
             double landingZ,
-            java.util.List<double[]> trajectory
+            java.util.List<double[]> trajectory,
+            int flightTicks
     ) {
         public Solution(final float yaw, final float pitch, final double missDistanceSq) {
-            this(yaw, pitch, missDistanceSq, 0.0d, 0.0d, 0.0d, java.util.List.of());
+            this(yaw, pitch, missDistanceSq, 0.0d, 0.0d, 0.0d, java.util.List.of(), 0);
+        }
+
+        public Solution(
+                final float yaw,
+                final float pitch,
+                final double missDistanceSq,
+                final double landingX,
+                final double landingY,
+                final double landingZ,
+                final java.util.List<double[]> trajectory
+        ) {
+            this(yaw, pitch, missDistanceSq, landingX, landingY, landingZ, trajectory, 0);
         }
     }
 
@@ -202,7 +215,7 @@ public final class BallisticSolver {
         }
         return Optional.of(new Solution(
                 best.yaw, best.pitch, best.score,
-                best.landX, best.landY, best.landZ, best.trail));
+                best.landX, best.landY, best.landZ, best.trail, best.flightTicks));
     }
 
     private record SimResult(
@@ -212,7 +225,8 @@ public final class BallisticSolver {
             double landX,
             double landY,
             double landZ,
-            java.util.List<double[]> trail
+            java.util.List<double[]> trail,
+            int flightTicks
     ) {
     }
 
@@ -254,10 +268,12 @@ public final class BallisticSolver {
 
         boolean landedOrHit = false;
         int bounces = 0;
+        int simTicks = 0;
         final java.util.List<double[]> trail = new java.util.ArrayList<>(24);
         trail.add(new double[]{x, y, z});
 
         for (int tick = 0; tick < maxTicks; tick++) {
+            simTicks = tick + 1;
             final double nx = x + vx;
             final double ny = y + vy;
             final double nz = z + vz;
@@ -329,7 +345,7 @@ public final class BallisticSolver {
         final double highLobPenalty = Math.max(0.0d, -pitch - 25.0d) * 0.05d;
         final double score = finalMissSq + highLobPenalty + extraPenalty;
         trail.add(new double[]{x, y, z});
-        return new SimResult(yaw, pitch, score, x, y, z, trail);
+        return new SimResult(yaw, pitch, score, x, y, z, trail, simTicks);
     }
 
     public static Optional<Solution> solveThrow(
