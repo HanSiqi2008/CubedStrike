@@ -88,7 +88,18 @@ public final class BotBrain {
     private long targetLastSeenMs;
     private int fireCooldownTicks;
     private int reloadCooldownTicks;
+    private int emptyReloadAttempts;
+    private boolean primaryDepleted;
+    private boolean secondaryDepleted;
     private int doorInteractCooldownTicks;
+    private BotPosition reloadCoverPos;
+    private int activeThrowSlot = -1;
+    private BotPosition throwTargetPos;
+    private float solvedThrowYaw;
+    private float solvedThrowPitch;
+    private int throwHoldTicks;
+    private int throwCooldownTicks;
+    private final java.util.Set<Integer> thrownSpotAreaIds = new java.util.HashSet<>();
     private final double strafeOffset;
 
     public BotBrain(
@@ -217,6 +228,13 @@ public final class BotBrain {
                 this.localAreaPenalties.clear();
                 this.ladderVisitTick.clear();
                 this.stuckEscapeTicks = 0;
+                this.reloadCoverPos = null;
+                this.cancelActiveThrow();
+                this.throwCooldownTicks = 40;
+                this.thrownSpotAreaIds.clear();
+                this.emptyReloadAttempts = 0;
+                this.primaryDepleted = false;
+                this.secondaryDepleted = false;
             }
             this.prepareTicks++;
             if (this.buyRetryCooldown > 0) {
@@ -229,6 +247,9 @@ public final class BotBrain {
                     && this.buyRetryCooldown == 0) {
                 if (this.executeRoundBuy(bridge, self)) {
                     this.lastBoughtRound = arena.roundNumber();
+                    this.primaryDepleted = false;
+                    this.secondaryDepleted = false;
+                    this.emptyReloadAttempts = 0;
                     this.equipBestWeapon();
                     this.weapons.onEquipSlot(this.bot, this.bot.getInventory().selected);
                 } else {
@@ -247,8 +268,18 @@ public final class BotBrain {
         // LIVE or CHECK phase
         this.bot.setFrozen(false);
         this.liveTicks++;
+        if (this.throwCooldownTicks > 0) {
+            this.throwCooldownTicks--;
+        }
         final long nowMs = System.currentTimeMillis();
         final boolean flashed = bridge.remainingFlashMs(this.bot.getUUID()) > 0L;
+
+        // Continue an in-progress grenade throw to completion so we never drop the pin mid-throw.
+        if (this.activeThrowSlot >= 0) {
+            if (this.tickActiveThrow()) {
+                return;
+            }
+        }
 
         // 1. Server-assisted perception with fairness filters (every 2 ticks, or immediately when hit).
         final boolean recentlyHurt = (this.bot.tickCount - this.bot.lastHurtTick()) <= 50;
@@ -283,10 +314,11 @@ public final class BotBrain {
             this.state = State.ENGAGE;
             this.bot.abortMining();
             this.bot.stopUsingMainHandItem();
-            this.tickEngage(arena, self, visibleEnemy, nowMs);
+            this.tickEngage(arena, self, visibleEnemy, navMesh, nowMs);
             return;
         }
 
+        this.reloadCoverPos = null;
         this.weapons.setAiming(this.bot, false);
 
         // 3. Flashed behavior: back away / hold fire until flash wears off.
@@ -296,6 +328,11 @@ public final class BotBrain {
             input.strafeImpulse = (float) this.strafeOffset;
             input.sprinting = false;
             input.jumping = false;
+            return;
+        }
+
+        // 3.5. Tactical utility throw (flash/HE/molotov at last known enemy, C4 smoke, or hand-authored utility spots).
+        if ("LIVE".equals(phase) && !mustStickDefuse && this.tryStartTacticalThrow(arena, self, navMesh)) {
             return;
         }
 
@@ -367,13 +404,47 @@ public final class BotBrain {
             final ArenaBotSnapshot arena,
             final BotPlayerSnapshot self,
             final BotPlayerSnapshot enemy,
+            final NavMesh navMesh,
             final long nowMs
     ) {
-        this.equipBestWeapon();
-        final BotInputState input = this.bot.input();
-
         final double dx = enemy.x() - this.bot.getX();
         final double dz = enemy.z() - this.bot.getZ();
+        final double dyFlat = Math.abs(enemy.y() - this.bot.getY());
+        final double dist = Math.sqrt(dx * dx + dz * dz);
+
+        final boolean bothGunsDepleted = this.primaryDepleted && this.secondaryDepleted;
+        if (bothGunsDepleted) {
+            // Strict melee condition: both primary & secondary are completely out of ammo AND
+            // enemy is close / easily reachable (<= 9 blocks and same floor).
+            final ItemStack knife = this.bot.getInventory().getItem(2);
+            if (!knife.isEmpty() && dist <= 9.0d && dyFlat <= 2.0d) {
+                if (this.bot.getInventory().selected != 2) {
+                    this.bot.selectHotbarSlot(2);
+                }
+            } else {
+                // Too far or unreachable for melee with both guns dry: fall back to cover.
+                this.weapons.setAiming(this.bot, false);
+                this.retreatToCoverWhileReloading(arena, enemy, navMesh);
+                return;
+            }
+        } else {
+            this.equipBestWeapon();
+        }
+
+        final BotInputState input = this.bot.input();
+        final ItemStack held = this.bot.getMainHandItem();
+        if (this.weapons.isGun(held)) {
+            final int ammo = this.weapons.currentMagazineAmmo(held);
+            if (ammo == 0 || this.weapons.isReloading(this.bot)) {
+                this.weapons.setAiming(this.bot, false);
+                this.tryReloadIfEmpty();
+                this.retreatToCoverWhileReloading(arena, enemy, navMesh);
+                return;
+            }
+            this.emptyReloadAttempts = 0;
+        }
+        this.reloadCoverPos = null;
+
         final float effectiveHeadBias = Mth.clamp(
                 this.difficulty.headshotBias() + this.personality.headshotBiasDelta(), 0.05f, 0.95f);
         final float effectiveAimNoise = this.difficulty.aimNoiseDegrees()
@@ -382,7 +453,6 @@ public final class BotBrain {
                 ? (enemy.sneaking() ? 1.25d : 1.55d)
                 : (enemy.sneaking() ? 0.90d : 1.15d);
         final double dy = (enemy.y() + targetYOffset) - this.bot.getEyeY();
-        final double dist = Math.sqrt(dx * dx + dz * dz);
 
         final float targetYaw = AimController.computeYaw(dx, dz);
         final float targetPitch = AimController.computePitch(dx, dy, dz);
@@ -417,6 +487,13 @@ public final class BotBrain {
             input.forwardImpulse = 0.0f;
             input.strafeImpulse = clearStrafeDir * 0.85f;
             input.sprinting = false;
+            input.sneaking = false;
+            input.jumping = false;
+        } else if (bothGunsDepleted && !this.weapons.isGun(held)) {
+            // Closing in for melee when both guns are dry and target is within easy reach.
+            input.forwardImpulse = 1.0f;
+            input.strafeImpulse = 0.0f;
+            input.sprinting = dist > 3.5d;
             input.sneaking = false;
             input.jumping = false;
         } else if (jumpPeekWindow && this.personality.aggression() >= 0.50f) {
@@ -459,14 +536,8 @@ public final class BotBrain {
             input.jumping = false;
         }
 
-        final ItemStack held = this.bot.getMainHandItem();
-        if (this.weapons.isGun(held)) {
-            final int ammo = this.weapons.currentMagazineAmmo(held);
-            if (ammo == 0 || this.weapons.isReloading(this.bot)) {
-                this.weapons.setAiming(this.bot, false);
-                this.tryReloadIfEmpty();
-                return;
-            }
+        final ItemStack heldCheck = this.bot.getMainHandItem();
+        if (this.weapons.isGun(heldCheck)) {
             if (this.reloadCooldownTicks > 0) {
                 this.reloadCooldownTicks--;
             }
@@ -1000,7 +1071,12 @@ public final class BotBrain {
                 && this.pathIndex < this.currentPath.size()
                 && this.currentPath.get(this.pathIndex).linkType() == NavLinkType.LADDER;
 
-        if (navMesh != null && (goalChanged || this.currentPath.isEmpty()
+        // Trigger immediate replan if knocked significantly off the vertical plane of the current step.
+        final boolean offPath = !onActiveLadderStep && !this.bot.onClimbable()
+                && !this.currentPath.isEmpty() && this.pathIndex < this.currentPath.size()
+                && Math.abs(this.bot.getY() - this.currentPath.get(this.pathIndex).y()) > 4.5d;
+
+        if (navMesh != null && (goalChanged || this.currentPath.isEmpty() || offPath
                 || (this.pathReplanCooldown == 0 && !onActiveLadderStep && !this.bot.onClimbable()))) {
             this.currentGoal = goal;
             final List<NavMeshPathfinder.PathStep> rawCorridor = NavMeshPathfinder.findPath(
@@ -1012,7 +1088,7 @@ public final class BotBrain {
             );
             this.currentPath = this.buildSmoothedPath(navMesh, rawCorridor, goal);
             this.pathIndex = 0;
-            this.pathReplanCooldown = 30;
+            this.pathReplanCooldown = 80;
             if (this.currentPath.isEmpty()) {
                 // Unreachable goal in NavMesh: never walk blindly into an intervening wall.
                 this.roundAssignedGoal = null;
@@ -1115,10 +1191,37 @@ public final class BotBrain {
         input.yaw = this.aim.yaw();
         input.pitch = this.aim.pitch();
         input.forwardImpulse = 1.0f;
-        input.strafeImpulse = this.bot.stuckTicks() > 10 ? (float) Math.signum(this.strafeOffset) : 0.0f;
+        final float avoidStrafe = linkType == NavLinkType.WALK
+                ? this.computeTeammateAvoidStrafe(arena, dx, dz)
+                : 0.0f;
+        input.strafeImpulse = this.bot.stuckTicks() > 10
+                ? (float) Math.signum(this.strafeOffset)
+                : avoidStrafe;
         input.sneaking = sneak || linkType == NavLinkType.CROUCH;
         input.sprinting = !input.sneaking && linkType != NavLinkType.JUMP && horizDistSq > 9.0d;
+        // High-difficulty sprint-jumping (MC bhop) on long open straightaways with clear headroom ahead.
+        final boolean sprintJump;
+        if (input.sprinting
+                && linkType == NavLinkType.WALK
+                && horizDistSq > 20.0d
+                && this.bot.onGround()
+                && !this.bot.onClimbable()
+                && (this.difficulty == BotDifficulty.HARD
+                || this.difficulty == BotDifficulty.PROFESSIONAL)) {
+            final double dist = Math.sqrt(horizDistSq);
+            final BlockPos curHead = this.bot.blockPosition().above(2);
+            final BlockPos aheadHead = BlockPos.containing(
+                    this.bot.getX() + (dx / dist) * 1.3d,
+                    this.bot.getY() + 2.1d,
+                    this.bot.getZ() + (dz / dist) * 1.3d);
+            final ServerLevel lvl = this.bot.serverLevel();
+            sprintJump = lvl.getBlockState(curHead).getCollisionShape(lvl, curHead).isEmpty()
+                    && lvl.getBlockState(aheadHead).getCollisionShape(lvl, aheadHead).isEmpty();
+        } else {
+            sprintJump = false;
+        }
         input.jumping = linkType == NavLinkType.JUMP
+                || sprintJump
                 || (linkType != NavLinkType.WALK && (waypointY - this.bot.getY()) > 0.65d)
                 || this.bot.stuckTicks() > 10;
         if (linkType == NavLinkType.JUMP) {
@@ -1399,6 +1502,52 @@ public final class BotBrain {
         this.bot.input().pitch = this.aim.pitch();
     }
 
+    /**
+     * Gentle lateral separation when a living teammate is directly ahead within 1.5 blocks
+     * in a narrow corridor or doorway so 5v5 bots smoothly flow past each other.
+     */
+    private float computeTeammateAvoidStrafe(
+            final ArenaBotSnapshot arena,
+            final double dx,
+            final double dz
+    ) {
+        if (arena == null) {
+            return 0.0f;
+        }
+        final double len = Math.sqrt(dx * dx + dz * dz);
+        if (len < 0.2d) {
+            return 0.0f;
+        }
+        final double fx = dx / len;
+        final double fz = dz / len;
+        final UUID myId = this.bot.getUUID();
+        final BotPlayerSnapshot self = findPlayer(arena, myId);
+        if (self == null) {
+            return 0.0f;
+        }
+        for (final BotPlayerSnapshot other : arena.players()) {
+            if (!other.alive() || other.spectator() || other.uuid().equals(myId)
+                    || !other.team().equals(self.team())) {
+                continue;
+            }
+            if (Math.abs(other.y() - this.bot.getY()) > 1.5d) {
+                continue;
+            }
+            final double ox = other.x() - this.bot.getX();
+            final double oz = other.z() - this.bot.getZ();
+            final double d2 = ox * ox + oz * oz;
+            if (d2 > 2.25d || d2 < 1e-4d) {
+                continue;
+            }
+            final double forwardDot = (ox * fx + oz * fz) / Math.sqrt(d2);
+            if (forwardDot > 0.35d) {
+                final double crossY = fx * oz - fz * ox;
+                return crossY >= 0.0d ? 0.65f : -0.65f;
+            }
+        }
+        return 0.0f;
+    }
+
     private boolean canCrossStraight(
             final double fromX,
             final double fromZ,
@@ -1594,15 +1743,30 @@ public final class BotBrain {
             return;
         }
         if (this.weapons.currentMagazineAmmo(held) != 0) {
+            this.emptyReloadAttempts = 0;
             return;
         }
         if (this.weapons.isReloading(this.bot)) {
+            this.emptyReloadAttempts = 0;
             return;
         }
         if (this.reloadCooldownTicks <= 0) {
+            // If repeated reload attempts never start a reload, this gun has no reserve ammo left.
+            if (this.emptyReloadAttempts >= 3) {
+                final int slot = this.bot.getInventory().selected;
+                if (slot == 0) {
+                    this.primaryDepleted = true;
+                } else if (slot == 1) {
+                    this.secondaryDepleted = true;
+                }
+                this.emptyReloadAttempts = 0;
+                this.equipBestWeapon();
+                return;
+            }
             // Ensure TaCZ currentGunItem is bound to the active slot before calling reload(),
             // and retry every 5 ticks so post-shot shootCoolDown() never swallows the reload.
             this.weapons.reload(this.bot);
+            this.emptyReloadAttempts++;
             this.reloadCooldownTicks = 5;
         } else {
             this.reloadCooldownTicks--;
@@ -1612,18 +1776,332 @@ public final class BotBrain {
     private void equipBestWeapon() {
         // CubedStrike fixed slots: 0 = MAIN, 1 = SUB
         final ItemStack main = this.bot.getInventory().getItem(0);
-        if (!main.isEmpty()) {
+        if (!main.isEmpty() && (!this.primaryDepleted || this.weapons.currentMagazineAmmo(main) > 0)) {
+            if (this.weapons.currentMagazineAmmo(main) > 0) {
+                this.primaryDepleted = false;
+            }
             if (this.bot.getInventory().selected != 0) {
                 this.bot.selectHotbarSlot(0);
                 this.weapons.onEquipSlot(this.bot, 0);
+                this.emptyReloadAttempts = 0;
             }
             return;
         }
         final ItemStack sub = this.bot.getInventory().getItem(1);
-        if (!sub.isEmpty() && this.bot.getInventory().selected != 1) {
-            this.bot.selectHotbarSlot(1);
-            this.weapons.onEquipSlot(this.bot, 1);
+        if (!sub.isEmpty() && (!this.secondaryDepleted || this.weapons.currentMagazineAmmo(sub) > 0)) {
+            if (this.weapons.currentMagazineAmmo(sub) > 0) {
+                this.secondaryDepleted = false;
+            }
+            if (this.bot.getInventory().selected != 1) {
+                this.bot.selectHotbarSlot(1);
+                this.weapons.onEquipSlot(this.bot, 1);
+                this.emptyReloadAttempts = 0;
+            }
         }
+    }
+
+    /**
+     * Seeks nearby NavArea cover that breaks line of sight to the enemy while reloading;
+     * falls back to evasive backward-strafe retreat if no cover is immediately available.
+     */
+    private void retreatToCoverWhileReloading(
+            final ArenaBotSnapshot arena,
+            final BotPlayerSnapshot enemy,
+            final NavMesh navMesh
+    ) {
+        final BotInputState input = this.bot.input();
+        if (navMesh != null && this.reloadCoverPos == null) {
+            this.reloadCoverPos = this.findCoverFromEnemy(navMesh, enemy);
+        }
+        if (this.reloadCoverPos != null) {
+            final double d2 = horizontalDistSq(
+                    this.bot.getX(), this.bot.getZ(),
+                    this.reloadCoverPos.x(), this.reloadCoverPos.z());
+            if (d2 > 0.6d) {
+                this.navigateToward(this.reloadCoverPos, navMesh, false, arena);
+                return;
+            }
+            // Reached cover: crouch safely behind it until reload completes.
+            input.resetMovement();
+            input.sneaking = true;
+            return;
+        }
+        // Fallback: back away and strafe while keeping eyes on enemy direction.
+        final double dx = enemy.x() - this.bot.getX();
+        final double dz = enemy.z() - this.bot.getZ();
+        final float yaw = AimController.computeYaw(dx, dz);
+        this.aim.stepToward(yaw, 0.0f, this.difficulty.maxTurnSpeedDegPerSec(), 0.0f, null);
+        input.yaw = this.aim.yaw();
+        input.pitch = 0.0f;
+        input.forwardImpulse = -0.95f;
+        input.strafeImpulse = this.strafeOffset >= 0.0d ? 0.85f : -0.85f;
+        input.sprinting = false;
+        input.sneaking = false;
+        input.jumping = false;
+    }
+
+    private BotPosition findCoverFromEnemy(
+            final NavMesh navMesh,
+            final BotPlayerSnapshot enemy
+    ) {
+        final ServerLevel level = this.bot.serverLevel();
+        final Vec3 enemyEye = new Vec3(enemy.x(), enemy.y() + 1.55d, enemy.z());
+        BotPosition best = null;
+        double bestDistSq = Double.MAX_VALUE;
+        for (final org.cubedstrike.bot.nav.NavArea area : navMesh.areas()) {
+            if (area.flags().contains("AVOID") || Math.abs(area.y() - this.bot.getY()) > 2.5d) {
+                continue;
+            }
+            final double d2 = horizontalDistSq(
+                    this.bot.getX(), this.bot.getZ(), area.centerX(), area.centerZ());
+            if (d2 < 2.25d || d2 > 144.0d || d2 >= bestDistSq) {
+                continue;
+            }
+            final Vec3 candidateEye = new Vec3(area.centerX(), area.y() + 1.45d, area.centerZ());
+            if (!this.hasLineOfSight(level, candidateEye, enemyEye)) {
+                bestDistSq = d2;
+                best = new BotPosition(area.centerX(), area.y(), area.centerZ());
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Initiates a tactical utility throw (flash / HE / molotov / smoke) from hotbar slots 3..6,
+     * using {@link BallisticSolver} to compute obstacle-free parabolic trajectories over walls
+     * up to 34 blocks away.
+     */
+    private boolean tryStartTacticalThrow(
+            final ArenaBotSnapshot arena,
+            final BotPlayerSnapshot self,
+            final NavMesh navMesh
+    ) {
+        if (this.throwCooldownTicks > 0 || this.bot.isMiningBlock()) {
+            return false;
+        }
+        // 1. Offensive utility toward last known enemy behind cover (7..32 blocks away).
+        if (this.lastKnownEnemyPos != null) {
+            final double d2 = horizontalDistSq(
+                    this.bot.getX(), this.bot.getZ(),
+                    this.lastKnownEnemyPos.x(), this.lastKnownEnemyPos.z());
+            if (d2 >= 49.0d && d2 <= 1024.0d) {
+                final int slot = this.findThrowableSlot("m67", "molotov", "flash");
+                if (slot >= 0 && this.tryBeginSolvedThrow(slot, this.lastKnownEnemyPos)) {
+                    return true;
+                }
+            }
+        }
+        // 2. Smoke grenade onto planted C4 before CT defuse approach.
+        if (arena.c4().state() == C4BotSnapshot.State.PLANTED && arena.c4().position() != null) {
+            final BotPosition c4Pos = arena.c4().position();
+            final double d2 = horizontalDistSq(this.bot.getX(), this.bot.getZ(), c4Pos.x(), c4Pos.z());
+            if (d2 >= 49.0d && d2 <= 900.0d) {
+                final int slot = this.findThrowableSlot("smoke", "flash");
+                if (slot >= 0 && this.tryBeginSolvedThrow(slot, c4Pos)) {
+                    return true;
+                }
+            }
+        }
+        // 3. Hand-authored utility spots in NavMesh (SMOKE_SPOT / FLASH_SPOT / HE_SPOT / MOLOTOV_SPOT).
+        if (navMesh != null && this.liveTicks >= 60) {
+            if (this.tryThrowAtFlaggedSpot(navMesh, "HE_SPOT", "m67")) {
+                return true;
+            }
+            if (this.tryThrowAtFlaggedSpot(navMesh, "MOLOTOV_SPOT", "molotov")) {
+                return true;
+            }
+            if (this.tryThrowAtFlaggedSpot(navMesh, "FLASH_SPOT", "flash")) {
+                return true;
+            }
+            if (this.tryThrowAtFlaggedSpot(navMesh, "SMOKE_SPOT", "smoke")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean tryThrowAtFlaggedSpot(
+            final NavMesh navMesh,
+            final String spotFlag,
+            final String throwableKeyword
+    ) {
+        final int slot = this.findThrowableSlot(throwableKeyword);
+        if (slot < 0) {
+            return false;
+        }
+        for (final org.cubedstrike.bot.nav.NavArea area : navMesh.areas()) {
+            if (!area.flags().contains(spotFlag) || this.thrownSpotAreaIds.contains(area.id())) {
+                continue;
+            }
+            final double d2 = horizontalDistSq(
+                    this.bot.getX(), this.bot.getZ(), area.centerX(), area.centerZ());
+            if (d2 < 49.0d || d2 > 1156.0d) {
+                continue;
+            }
+            final BotPosition target = new BotPosition(area.centerX(), area.y() + 0.5d, area.centerZ());
+            if (this.tryBeginSolvedThrow(slot, target)) {
+                this.thrownSpotAreaIds.add(area.id());
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean tryBeginSolvedThrow(final int slot, final BotPosition target) {
+        final ServerLevel level = this.bot.serverLevel();
+        final Vec3 eye = this.bot.getEyePosition();
+        // Scale ballistic precision, high-lob capability, and release inaccuracy with bot difficulty.
+        final float minLobPitch;
+        final float pitchStep;
+        final float throwJitterDeg;
+        switch (this.difficulty) {
+            case SIMPLE -> {
+                minLobPitch = -24.0f;
+                pitchStep = 6.0f;
+                throwJitterDeg = 5.0f;
+            }
+            case NORMAL -> {
+                minLobPitch = -40.0f;
+                pitchStep = 4.5f;
+                throwJitterDeg = 2.5f;
+            }
+            case HARD -> {
+                minLobPitch = -58.0f;
+                pitchStep = 3.0f;
+                throwJitterDeg = 1.0f;
+            }
+            case PROFESSIONAL -> {
+                minLobPitch = -64.0f;
+                pitchStep = 2.0f;
+                throwJitterDeg = 0.25f;
+            }
+            default -> {
+                minLobPitch = -40.0f;
+                pitchStep = 4.5f;
+                throwJitterDeg = 2.5f;
+            }
+        }
+        final java.util.Optional<BallisticSolver.Solution> solOpt = BallisticSolver.solveThrow(
+                eye.x, eye.y, eye.z,
+                target.x(), target.y() + 0.5d, target.z(),
+                BallisticSolver.DEFAULT_INITIAL_SPEED,
+                BallisticSolver.DEFAULT_GRAVITY,
+                BallisticSolver.DEFAULT_DRAG,
+                minLobPitch,
+                pitchStep,
+                (x1, y1, z1, x2, y2, z2) -> level.clip(new ClipContext(
+                        new Vec3(x1, y1, z1),
+                        new Vec3(x2, y2, z2),
+                        ClipContext.Block.COLLIDER,
+                        ClipContext.Fluid.NONE,
+                        this.bot)).getType() != HitResult.Type.MISS
+        );
+        if (solOpt.isEmpty()) {
+            return false;
+        }
+        final BallisticSolver.Solution sol = solOpt.get();
+        this.activeThrowSlot = slot;
+        this.throwTargetPos = target;
+        this.solvedThrowYaw = sol.yaw() + (float) (this.random.nextGaussian() * throwJitterDeg);
+        this.solvedThrowPitch = Mth.clamp(
+                sol.pitch() + (float) (this.random.nextGaussian() * throwJitterDeg),
+                -70.0f, 30.0f);
+        this.throwHoldTicks = 0;
+        this.weapons.setAiming(this.bot, false);
+        this.bot.selectHotbarSlot(slot);
+        return true;
+    }
+
+    private int findThrowableSlot(final String... preferredKeywords) {
+        for (final String kw : preferredKeywords) {
+            for (int slot = 3; slot <= 6; slot++) {
+                final String id = throwableIdOf(this.bot.getInventory().getItem(slot));
+                if (id != null && id.contains(kw)) {
+                    return slot;
+                }
+            }
+        }
+        return -1;
+    }
+
+    private static String throwableIdOf(final ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return null;
+        }
+        final net.minecraft.world.item.component.CustomData custom =
+                stack.get(net.minecraft.core.component.DataComponents.CUSTOM_DATA);
+        if (custom == null) {
+            return null;
+        }
+        final net.minecraft.nbt.CompoundTag tag = custom.copyTag();
+        if (!tag.contains("ThrowableId")) {
+            return null;
+        }
+        return tag.getString("ThrowableId").toLowerCase(java.util.Locale.ROOT);
+    }
+
+    private void beginThrow(final int slot, final BotPosition target) {
+        this.activeThrowSlot = slot;
+        this.throwTargetPos = target;
+        this.throwHoldTicks = 0;
+        this.weapons.setAiming(this.bot, false);
+        this.bot.selectHotbarSlot(slot);
+    }
+
+    private boolean tickActiveThrow() {
+        if (this.activeThrowSlot < 0 || this.throwTargetPos == null) {
+            this.cancelActiveThrow();
+            return false;
+        }
+        final ItemStack stack = this.bot.getInventory().getItem(this.activeThrowSlot);
+        if (stack.isEmpty() || throwableIdOf(stack) == null) {
+            this.finishThrow();
+            return false;
+        }
+        this.bot.selectHotbarSlot(this.activeThrowSlot);
+        final BotInputState input = this.bot.input();
+        input.resetMovement();
+
+        this.aim.stepToward(
+                this.solvedThrowYaw, this.solvedThrowPitch,
+                this.difficulty.maxTurnSpeedDegPerSec(), 0.0f, null);
+        input.yaw = this.aim.yaw();
+        input.pitch = this.aim.pitch();
+
+        this.throwHoldTicks++;
+        if (this.throwHoldTicks == 1) {
+            this.bot.useMainHandItem();
+            return true;
+        }
+        if (this.throwHoldTicks >= 10 && this.aim.isAligned(this.solvedThrowYaw, this.solvedThrowPitch, 4.0f)) {
+            this.bot.releaseMainHandItem();
+            this.finishThrow();
+            return false;
+        }
+        if (this.throwHoldTicks >= 20) {
+            this.bot.releaseMainHandItem();
+            this.finishThrow();
+            return false;
+        }
+        return true;
+    }
+
+    private void finishThrow() {
+        this.activeThrowSlot = -1;
+        this.throwTargetPos = null;
+        this.throwHoldTicks = 0;
+        this.throwCooldownTicks = 120;
+        this.equipBestWeapon();
+        this.weapons.onEquipSlot(this.bot, this.bot.getInventory().selected);
+    }
+
+    private void cancelActiveThrow() {
+        if (this.activeThrowSlot >= 0) {
+            this.bot.stopUsingMainHandItem();
+        }
+        this.activeThrowSlot = -1;
+        this.throwTargetPos = null;
+        this.throwHoldTicks = 0;
     }
 
     private void clearCombatTarget() {

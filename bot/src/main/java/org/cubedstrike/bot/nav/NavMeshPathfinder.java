@@ -65,10 +65,12 @@ public final class NavMeshPathfinder {
         final Map<Integer, Double> gScore = new HashMap<>();
         final Map<Integer, Integer> cameFromArea = new HashMap<>();
         final Map<Integer, NavConnection> cameFromConn = new HashMap<>();
+        final Map<Integer, double[]> entryPoint = new HashMap<>();
         final PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(Node::f));
 
         gScore.put(start.id(), 0.0d);
-        open.add(new Node(start.id(), heuristic(start, goal)));
+        entryPoint.put(start.id(), new double[]{startX, startY, startZ});
+        open.add(new Node(start.id(), dist(startX, startY, startZ, goalX, goalY, goalZ)));
 
         while (!open.isEmpty()) {
             final Node current = open.poll();
@@ -81,14 +83,17 @@ public final class NavMeshPathfinder {
                 continue;
             }
             final double currentG = gScore.getOrDefault(current.areaId, Double.MAX_VALUE);
+            final double[] curEntry = entryPoint.getOrDefault(
+                    current.areaId, new double[]{area.centerX(), area.centerY(), area.centerZ()});
             for (final NavConnection conn : area.connections()) {
                 final NavArea next = mesh.area(conn.targetAreaId());
                 if (next == null) {
                     continue;
                 }
-                final double stepDist = dist(
-                        area.centerX(), area.centerY(), area.centerZ(),
-                        next.centerX(), next.centerY(), next.centerZ());
+                // Portal-to-portal Euclidean distance eliminates large-area center-offset distortion.
+                final double stepDist = Math.max(0.25d, dist(
+                        curEntry[0], curEntry[1], curEntry[2],
+                        conn.portalX(), conn.portalY(), conn.portalZ()));
                 final double danger = areaDangerWeights == null
                         ? 0.0d
                         : areaDangerWeights.getOrDefault(next.id(), 0.0d);
@@ -106,7 +111,9 @@ public final class NavMeshPathfinder {
                     gScore.put(next.id(), tentativeG);
                     cameFromArea.put(next.id(), area.id());
                     cameFromConn.put(next.id(), conn);
-                    open.add(new Node(next.id(), tentativeG + heuristic(next, goal)));
+                    entryPoint.put(next.id(), new double[]{conn.portalX(), conn.portalY(), conn.portalZ()});
+                    final double h = dist(conn.portalX(), conn.portalY(), conn.portalZ(), goalX, goalY, goalZ);
+                    open.add(new Node(next.id(), tentativeG + h));
                 }
             }
         }
@@ -114,9 +121,9 @@ public final class NavMeshPathfinder {
     }
 
     /**
-     * Coarse 16x16 macro-sector route preference multiplier in [0.65, 2.25] so entire
-     * corridors (e.g. B-doors vs B-tunnels vs Mid) are preferred or avoided coherently
-     * per round/retake instead of averaging out across small NavAreas.
+     * Admissible (>= 1.0) coarse 16x16 macro-sector route preference multiplier in [1.0, 2.6]
+     * so entire corridors (e.g. B-doors vs B-tunnels vs Mid) are preferred or avoided coherently
+     * per round/retake while preserving A* heuristic admissibility (no backtracking detours).
      */
     private static double macroSectorCostMultiplier(final long seed, final NavArea area) {
         final long sectorX = (long) Math.floor(area.centerX() / 16.0d);
@@ -124,7 +131,7 @@ public final class NavMeshPathfinder {
         final long sectorKey = (sectorX * 73856093L) ^ (sectorZ * 19349663L);
         final double macro = hashUnit(seed ^ sectorKey);
         final double micro = hashUnit(seed ^ (area.id() * 0x9E3779B97F4A7C15L));
-        return 0.65d + macro * 1.45d + micro * 0.15d;
+        return 1.0d + macro * 1.45d + micro * 0.15d;
     }
 
     private static double hashUnit(long z) {

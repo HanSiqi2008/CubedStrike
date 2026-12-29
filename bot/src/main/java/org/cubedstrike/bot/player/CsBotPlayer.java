@@ -197,6 +197,16 @@ public final class CsBotPlayer extends ServerPlayer {
         }
     }
 
+    /**
+     * Releases the currently used main-hand item (triggering {@code Item#releaseUsing},
+     * used for throwing LRTactical grenades/flashes/smokes/molotovs).
+     */
+    public void releaseMainHandItem() {
+        if (this.isUsingItem()) {
+            this.releaseUsingItem();
+        }
+    }
+
     @Override
     public void tick() {
         super.tick();

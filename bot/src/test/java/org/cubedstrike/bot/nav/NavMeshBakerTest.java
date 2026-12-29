@@ -418,4 +418,25 @@ final class NavMeshBakerTest {
         assertEquals(1, axisRes.created().get(0).maxZ());
         assertEquals(2, axisRes.created().get(1).minZ());
     }
+
+    @Test
+    void ballisticSolverLobsOverHighWallAndRejectsBlockedCeiling() {
+        // Wall at Z=10 from Y=0 to Y=5 between thrower (0, 1.6, 0) and target (0, 0.5, 20).
+        final org.cubedstrike.bot.ai.BallisticSolver.SegmentCollision wall =
+                (x1, y1, z1, x2, y2, z2) -> {
+                    final boolean crossesWallZ = (z1 <= 10.0 && z2 >= 10.0) || (z1 >= 10.0 && z2 <= 10.0);
+                    return crossesWallZ && Math.min(y1, y2) <= 5.0;
+                };
+        final var overWall = org.cubedstrike.bot.ai.BallisticSolver.solveThrow(
+                0.0, 1.6, 0.0, 0.0, 0.5, 20.0, wall);
+        assertTrue(overWall.isPresent(), "Solver must find a high-arc lob clearing the 5-block wall");
+        assertTrue(overWall.get().pitch() < -20.0f, "Clearing a 5-block wall requires upward pitch");
+
+        // Low ceiling at Y=2.2 blocking every arc right in front of thrower -> must return empty.
+        final org.cubedstrike.bot.ai.BallisticSolver.SegmentCollision lowBox =
+                (x1, y1, z1, x2, y2, z2) -> Math.max(y1, y2) > 2.2 || Math.max(z1, z2) > 2.0;
+        final var blocked = org.cubedstrike.bot.ai.BallisticSolver.solveThrow(
+                0.0, 1.6, 0.0, 0.0, 0.5, 20.0, lowBox);
+        assertFalse(blocked.isPresent(), "Solver must abort when all trajectories collide nearby");
+    }
 }

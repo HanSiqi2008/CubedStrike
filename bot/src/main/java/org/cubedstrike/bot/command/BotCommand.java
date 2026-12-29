@@ -38,7 +38,9 @@ public final class BotCommand {
 
     private static final List<String> STANDARD_FLAGS = List.of(
             "SNIPER_SPOT", "RAT_SPOT", "HOLD_A", "HOLD_B", "MID_CONTROL",
-            "CHOKE_POINT", "AVOID", "BOMB_SITE", "CT_SPAWN", "T_SPAWN",
+            "CHOKE_POINT", "AVOID",
+            "SMOKE_SPOT", "FLASH_SPOT", "HE_SPOT", "MOLOTOV_SPOT",
+            "BOMB_SITE", "CT_SPAWN", "T_SPAWN",
             "CROUCH", "STAIR", "DOOR"
     );
 
