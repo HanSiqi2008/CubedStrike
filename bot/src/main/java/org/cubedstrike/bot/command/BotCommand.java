@@ -36,6 +36,12 @@ import java.util.function.Supplier;
  */
 public final class BotCommand {
 
+    private static final List<String> STANDARD_FLAGS = List.of(
+            "SNIPER_SPOT", "RAT_SPOT", "HOLD_A", "HOLD_B", "MID_CONTROL",
+            "CHOKE_POINT", "AVOID", "BOMB_SITE", "CT_SPAWN", "T_SPAWN",
+            "CROUCH", "STAIR", "DOOR"
+    );
+
     private BotCommand() {
     }
 
@@ -194,12 +200,35 @@ public final class BotCommand {
                         .then(Commands.literal("flag")
                                 .then(Commands.literal("add")
                                         .then(Commands.argument("flag", StringArgumentType.word())
+                                                .suggests((ctx, builder) -> {
+                                                    for (final String f : STANDARD_FLAGS) {
+                                                        builder.suggest(f);
+                                                    }
+                                                    return builder.buildFuture();
+                                                })
                                                 .executes(ctx -> updateAreaFlag(ctx.getSource(), manager, bridgeSupplier.get(),
                                                         true, StringArgumentType.getString(ctx, "flag")))))
                                 .then(Commands.literal("remove")
                                         .then(Commands.argument("flag", StringArgumentType.word())
+                                                .suggests((ctx, builder) -> {
+                                                    for (final String f : STANDARD_FLAGS) {
+                                                        builder.suggest(f);
+                                                    }
+                                                    return builder.buildFuture();
+                                                })
                                                 .executes(ctx -> updateAreaFlag(ctx.getSource(), manager, bridgeSupplier.get(),
                                                         false, StringArgumentType.getString(ctx, "flag"))))))
+                        .then(Commands.literal("split")
+                                .then(Commands.literal("cell")
+                                        .executes(ctx -> splitAreaCellAtPlayer(ctx.getSource(), manager, bridgeSupplier.get())))
+                                .then(Commands.literal("x")
+                                        .then(Commands.argument("coord", IntegerArgumentType.integer())
+                                                .executes(ctx -> splitAreaAlongAxis(ctx.getSource(), manager, bridgeSupplier.get(),
+                                                        true, IntegerArgumentType.getInteger(ctx, "coord")))))
+                                .then(Commands.literal("z")
+                                        .then(Commands.argument("coord", IntegerArgumentType.integer())
+                                                .executes(ctx -> splitAreaAlongAxis(ctx.getSource(), manager, bridgeSupplier.get(),
+                                                        false, IntegerArgumentType.getInteger(ctx, "coord"))))))
                         .then(Commands.literal("resize")
                                 .then(Commands.argument("minX", IntegerArgumentType.integer())
                                         .then(Commands.argument("minZ", IntegerArgumentType.integer())
@@ -860,6 +889,82 @@ public final class BotCommand {
                 "[CSBot] 已调整 Area #" + area.id() + " 范围至 ["
                         + area.minX() + ".." + area.maxX() + ", y=" + area.y()
                         + ", " + area.minZ() + ".." + area.maxZ() + "]"), false);
+        return 1;
+    }
+
+    private static int splitAreaCellAtPlayer(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final BotHostBridge bridge
+    ) {
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        final NavMesh mesh = resolvePlayerMesh(source, player, manager, bridge, false);
+        if (mesh == null) {
+            return 0;
+        }
+        final int cellX = (int) Math.floor(player.getX());
+        final int cellZ = (int) Math.floor(player.getZ());
+        final NavArea containing = mesh.findNearestArea(player.getX(), player.getY(), player.getZ());
+        if (containing == null
+                || cellX < containing.minX() || cellX > containing.maxX()
+                || cellZ < containing.minZ() || cellZ > containing.maxZ()) {
+            source.sendFailure(Component.literal("[CSBot] 你脚下的方块 (" + cellX + ", " + cellZ + ") 不在任何 NavArea 内。"));
+            return 0;
+        }
+        final Optional<NavMesh.SplitResult> resOpt = mesh.splitAreaCell(containing.id(), cellX, cellZ);
+        if (resOpt.isEmpty()) {
+            source.sendFailure(Component.literal("[CSBot] 拆分失败。"));
+            return 0;
+        }
+        final NavMesh.SplitResult res = resOpt.get();
+        final NavEditorSession session = manager.navEditors().session(player.getUUID());
+        session.clearSelection();
+        session.selectInteractive(res.focus().id());
+        manager.navEditors().notifyMeshChanged(mesh.arenaName());
+        reply(source, "[CSBot] 已从 #" + containing.id() + " 拆出单格 Area #" + res.focus().id()
+                + " (" + cellX + ", " + cellZ + ")，共生成 " + res.created().size()
+                + " 个无重叠 Area，并已自动选中 #" + res.focus().id() + "（记得 /csbot nav save 保存）。");
+        return 1;
+    }
+
+    private static int splitAreaAlongAxis(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final BotHostBridge bridge,
+            final boolean splitAlongX,
+            final int coord
+    ) {
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        final NavMesh mesh = resolvePlayerMesh(source, player, manager, bridge, false);
+        if (mesh == null) {
+            return 0;
+        }
+        final List<Integer> targets = resolveTargetAreaIds(player, manager, mesh, null);
+        if (targets.size() != 1) {
+            source.sendFailure(Component.literal("[CSBot] 请先单选 1 个要拆分的 Area。"));
+            return 0;
+        }
+        final int targetId = targets.getFirst();
+        final Optional<NavMesh.SplitResult> resOpt = mesh.splitAreaAxis(targetId, splitAlongX, coord);
+        if (resOpt.isEmpty()) {
+            source.sendFailure(Component.literal("[CSBot] 切分坐标 " + (splitAlongX ? "X=" : "Z=") + coord
+                    + " 不在 #" + targetId + " 的可切分范围内。"));
+            return 0;
+        }
+        final NavMesh.SplitResult res = resOpt.get();
+        final NavEditorSession session = manager.navEditors().session(player.getUUID());
+        session.clearSelection();
+        session.selectInteractive(res.focus().id());
+        manager.navEditors().notifyMeshChanged(mesh.arenaName());
+        reply(source, "[CSBot] 已沿 " + (splitAlongX ? "X=" : "Z=") + coord + " 将 #" + targetId
+                + " 拆分为 #" + res.created().get(0).id() + " 与 #" + res.created().get(1).id()
+                + "（记得 /csbot nav save 保存）。");
         return 1;
     }
 

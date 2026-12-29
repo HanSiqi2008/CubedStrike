@@ -307,4 +307,190 @@ public final class NavMesh {
                 : (from.centerZ() + to.centerZ()) * 0.5d;
         return new double[]{px, to.y(), pz};
     }
+
+    public record SplitResult(List<NavArea> created, NavArea focus) {
+    }
+
+    /**
+     * Carves a single 1x1 cell {@code (cellX, cellZ)} out of {@code areaId} into its own
+     * non-overlapping {@link NavArea} and partitions the remainder into up to 4 non-overlapping
+     * rectangles while preserving/rewiring all internal and external connections.
+     */
+    public Optional<SplitResult> splitAreaCell(final int areaId, final int cellX, final int cellZ) {
+        final NavArea old = this.areas.get(areaId);
+        if (old == null || cellX < old.minX() || cellX > old.maxX()
+                || cellZ < old.minZ() || cellZ > old.maxZ()) {
+            return Optional.empty();
+        }
+        if (old.minX() == old.maxX() && old.minZ() == old.maxZ()) {
+            return Optional.of(new SplitResult(List.of(old), old));
+        }
+        final List<int[]> rects = new ArrayList<>(5);
+        // Index 0 is always the carved 1x1 focus cell.
+        rects.add(new int[]{cellX, cellX, cellZ, cellZ});
+        if (cellX > old.minX()) {
+            rects.add(new int[]{old.minX(), cellX - 1, old.minZ(), old.maxZ()});
+        }
+        if (cellX < old.maxX()) {
+            rects.add(new int[]{cellX + 1, old.maxX(), old.minZ(), old.maxZ()});
+        }
+        if (cellZ > old.minZ()) {
+            rects.add(new int[]{cellX, cellX, old.minZ(), cellZ - 1});
+        }
+        if (cellZ < old.maxZ()) {
+            rects.add(new int[]{cellX, cellX, cellZ + 1, old.maxZ()});
+        }
+        return Optional.of(this.replaceAreaWithSubRects(old, rects, 0));
+    }
+
+    /**
+     * Splits {@code areaId} into two non-overlapping rectangles along {@code X = splitCoord}
+     * (if {@code splitAlongX}) or {@code Z = splitCoord}, rewiring all connections.
+     */
+    public Optional<SplitResult> splitAreaAxis(
+            final int areaId,
+            final boolean splitAlongX,
+            final int splitCoord
+    ) {
+        final NavArea old = this.areas.get(areaId);
+        if (old == null) {
+            return Optional.empty();
+        }
+        final List<int[]> rects = new ArrayList<>(2);
+        if (splitAlongX) {
+            if (splitCoord <= old.minX() || splitCoord > old.maxX()) {
+                return Optional.empty();
+            }
+            rects.add(new int[]{old.minX(), splitCoord - 1, old.minZ(), old.maxZ()});
+            rects.add(new int[]{splitCoord, old.maxX(), old.minZ(), old.maxZ()});
+        } else {
+            if (splitCoord <= old.minZ() || splitCoord > old.maxZ()) {
+                return Optional.empty();
+            }
+            rects.add(new int[]{old.minX(), old.maxX(), old.minZ(), splitCoord - 1});
+            rects.add(new int[]{old.minX(), old.maxX(), splitCoord, old.maxZ()});
+        }
+        return Optional.of(this.replaceAreaWithSubRects(old, rects, 0));
+    }
+
+    private SplitResult replaceAreaWithSubRects(
+            final NavArea old,
+            final List<int[]> rects,
+            final int focusIndex
+    ) {
+        final int oldId = old.id();
+        final List<NavConnection> oldOut = new ArrayList<>(old.connections());
+        final List<Map.Entry<NavArea, NavConnection>> oldIn = new ArrayList<>();
+        for (final NavArea other : this.areas.values()) {
+            if (other.id() == oldId) {
+                continue;
+            }
+            other.connectionTo(oldId).ifPresent(conn -> oldIn.add(Map.entry(other, conn)));
+        }
+
+        // Remove old area and its inbound references.
+        this.areas.remove(oldId);
+        for (final Map.Entry<NavArea, NavConnection> in : oldIn) {
+            in.getKey().removeConnectionTo(oldId);
+        }
+
+        // Create new non-overlapping sub-areas inheriting old metadata.
+        final List<NavArea> created = new ArrayList<>(rects.size());
+        for (final int[] r : rects) {
+            final NavArea sub = new NavArea(
+                    this.nextAreaId++, r[0], r[1], r[2], r[3], old.y(), old.placeName());
+            sub.flags().addAll(old.flags());
+            this.areas.put(sub.id(), sub);
+            created.add(sub);
+        }
+
+        // 1. Connect all adjacent pairs among the newly created sub-areas with bidirectional WALK.
+        for (int i = 0; i < created.size(); i++) {
+            final NavArea a = created.get(i);
+            for (int j = i + 1; j < created.size(); j++) {
+                final NavArea b = created.get(j);
+                if (areHorizontallyAdjacent(a, b)) {
+                    final double[] pAB = computePortal(a, b);
+                    final double[] pBA = computePortal(b, a);
+                    a.putConnection(new NavConnection(b.id(), NavLinkType.WALK, pAB[0], pAB[1], pAB[2]));
+                    b.putConnection(new NavConnection(a.id(), NavLinkType.WALK, pBA[0], pBA[1], pBA[2]));
+                }
+            }
+        }
+
+        // 2. Rewire outbound connections from old area to matching sub-areas.
+        for (final NavConnection conn : oldOut) {
+            final NavArea target = this.areas.get(conn.targetAreaId());
+            if (target == null) {
+                continue;
+            }
+            final List<NavArea> matches = matchingSubAreas(created, target, conn);
+            for (final NavArea sub : matches) {
+                if (conn.type() == NavLinkType.LADDER) {
+                    sub.putConnection(new NavConnection(
+                            target.id(), conn.type(), conn.portalX(), conn.portalY(), conn.portalZ()));
+                } else {
+                    final double[] p = computePortal(sub, target);
+                    sub.putConnection(new NavConnection(target.id(), conn.type(), p[0], p[1], p[2]));
+                }
+            }
+        }
+
+        // 3. Rewire inbound connections from neighbor areas into matching sub-areas.
+        for (final Map.Entry<NavArea, NavConnection> entry : oldIn) {
+            final NavArea from = entry.getKey();
+            final NavConnection conn = entry.getValue();
+            final List<NavArea> matches = matchingSubAreas(created, from, conn);
+            for (final NavArea sub : matches) {
+                if (conn.type() == NavLinkType.LADDER) {
+                    from.putConnection(new NavConnection(
+                            sub.id(), conn.type(), conn.portalX(), conn.portalY(), conn.portalZ()));
+                } else {
+                    final double[] p = computePortal(from, sub);
+                    from.putConnection(new NavConnection(sub.id(), conn.type(), p[0], p[1], p[2]));
+                }
+            }
+        }
+
+        return new SplitResult(List.copyOf(created), created.get(focusIndex));
+    }
+
+    private static List<NavArea> matchingSubAreas(
+            final List<NavArea> subs,
+            final NavArea neighbor,
+            final NavConnection originalConn
+    ) {
+        final List<NavArea> adjacent = new ArrayList<>();
+        for (final NavArea sub : subs) {
+            if (areHorizontallyAdjacent(sub, neighbor)) {
+                adjacent.add(sub);
+            }
+        }
+        if (!adjacent.isEmpty()) {
+            return adjacent;
+        }
+        // Fallback (e.g. LADDER or non-touching JUMP/DROP): attach to sub-area closest to original portal.
+        NavArea best = subs.getFirst();
+        double bestDistSq = Double.MAX_VALUE;
+        for (final NavArea sub : subs) {
+            final double d = sub.distanceSquaredTo(
+                    originalConn.portalX(), originalConn.portalY(), originalConn.portalZ());
+            if (d < bestDistSq) {
+                bestDistSq = d;
+                best = sub;
+            }
+        }
+        return List.of(best);
+    }
+
+    private static boolean areHorizontallyAdjacent(final NavArea a, final NavArea b) {
+        final boolean touchX = (a.maxX() + 1 == b.minX()) || (b.maxX() + 1 == a.minX());
+        final boolean overlapZ = Math.max(a.minZ(), b.minZ()) <= Math.min(a.maxZ(), b.maxZ());
+        if (touchX && overlapZ) {
+            return true;
+        }
+        final boolean touchZ = (a.maxZ() + 1 == b.minZ()) || (b.maxZ() + 1 == a.minZ());
+        final boolean overlapX = Math.max(a.minX(), b.minX()) <= Math.min(a.maxX(), b.maxX());
+        return touchZ && overlapX;
+    }
 }

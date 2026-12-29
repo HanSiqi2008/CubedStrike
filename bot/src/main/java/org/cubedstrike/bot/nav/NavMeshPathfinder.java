@@ -92,12 +92,16 @@ public final class NavMeshPathfinder {
                 final double danger = areaDangerWeights == null
                         ? 0.0d
                         : areaDangerWeights.getOrDefault(next.id(), 0.0d);
+                final double avoidPenalty = (next.id() != goal.id() && next.flags().contains("AVOID"))
+                        ? 200.0d
+                        : 0.0d;
                 final double noiseMult = routeNoiseSeed == 0L
                         ? 1.0d
                         : macroSectorCostMultiplier(routeNoiseSeed, next);
                 final double tentativeG = currentG
                         + stepDist * conn.type().costMultiplier() * noiseMult
-                        + danger;
+                        + danger
+                        + avoidPenalty;
                 if (tentativeG < gScore.getOrDefault(next.id(), Double.MAX_VALUE)) {
                     gScore.put(next.id(), tentativeG);
                     cameFromArea.put(next.id(), area.id());

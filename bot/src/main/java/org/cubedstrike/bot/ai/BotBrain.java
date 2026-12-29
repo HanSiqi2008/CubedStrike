@@ -627,14 +627,48 @@ public final class BotBrain {
         final int teamSize = Math.max(1, slotInfo[1]);
         final int siteCount = sites.size();
 
+        // Personality-specific hand-authored tactical spots in NavMesh:
+        // - SNIPER prefers SNIPER_SPOT
+        // - LURKER / BREACHER prefer RAT_SPOT (nasty off-angles / camp spots)
+        if (navMesh != null) {
+            if (this.personality == BotPersonality.SNIPER && this.random.nextDouble() < 0.80d) {
+                final BotPosition sniperSpot = this.pickTaggedAreaPoint(navMesh, "SNIPER_SPOT", null);
+                if (sniperSpot != null) {
+                    return sniperSpot;
+                }
+            }
+            if ((this.personality == BotPersonality.LURKER || this.personality == BotPersonality.BREACHER)
+                    && this.random.nextDouble() < 0.75d) {
+                final BotPosition ratSpot = this.pickTaggedAreaPoint(navMesh, "RAT_SPOT", null);
+                if (ratSpot != null) {
+                    return ratSpot;
+                }
+            }
+        }
+
         if ("CT".equals(self.team())) {
             // CT spread: divide defenders evenly across all sites; 5th player (or last slot when >=3)
-            // plays Mid / Roamer around the midpoint between bomb sites.
+            // plays Mid / Roamer around MID_CONTROL areas (or midpoint between bomb sites).
             if (teamSize >= 3 && slot == teamSize - 1 && siteCount >= 2) {
+                if (navMesh != null) {
+                    final BotPosition midSpot = this.pickTaggedAreaPoint(navMesh, "MID_CONTROL", null);
+                    if (midSpot != null) {
+                        return midSpot;
+                    }
+                }
                 final BotPosition mid = computeMidPoint(sites);
                 return this.jitterTarget(mid, 6.0d, navMesh);
             }
-            final BotPosition assignedSite = sites.get((slot + arena.roundNumber()) % siteCount);
+            final int siteIdx = (slot + arena.roundNumber()) % siteCount;
+            final BotPosition assignedSite = sites.get(siteIdx);
+            // Prefer hand-authored HOLD_A / HOLD_B tactical positions for the assigned site.
+            if (navMesh != null) {
+                final String holdFlag = "HOLD_" + (char) ('A' + (siteIdx % 26));
+                final BotPosition holdSpot = this.pickTaggedAreaPoint(navMesh, holdFlag, assignedSite);
+                if (holdSpot != null) {
+                    return holdSpot;
+                }
+            }
             // Close-anchor personalities (BREACHER/ENTRY) hold tight on site; SNIPER/LURKER hold outer angles.
             final double radius = this.personality.preferCloseAnchor()
                     ? 3.0d
@@ -780,6 +814,33 @@ public final class BotBrain {
         }
         final int n = points.size();
         return new BotPosition(sx / n, sy / n, sz / n);
+    }
+
+    private BotPosition pickTaggedAreaPoint(
+            final NavMesh navMesh,
+            final String flag,
+            final BotPosition biasNear
+    ) {
+        final List<org.cubedstrike.bot.nav.NavArea> matching = new java.util.ArrayList<>();
+        for (final org.cubedstrike.bot.nav.NavArea area : navMesh.areas()) {
+            if (!area.flags().contains(flag) || area.flags().contains("AVOID")) {
+                continue;
+            }
+            if (biasNear != null && horizontalDistSq(area.centerX(), area.centerZ(),
+                    biasNear.x(), biasNear.z()) > 28.0d * 28.0d) {
+                continue;
+            }
+            matching.add(area);
+        }
+        if (matching.isEmpty()) {
+            return null;
+        }
+        final org.cubedstrike.bot.nav.NavArea chosen = matching.get(this.random.nextInt(matching.size()));
+        final double x = chosen.minX() + 0.5d
+                + (chosen.maxX() > chosen.minX() ? this.random.nextDouble() * (chosen.maxX() - chosen.minX()) : 0.0d);
+        final double z = chosen.minZ() + 0.5d
+                + (chosen.maxZ() > chosen.minZ() ? this.random.nextDouble() * (chosen.maxZ() - chosen.minZ()) : 0.0d);
+        return new BotPosition(x, chosen.y(), z);
     }
 
     private BotPosition pickPlantTarget(
@@ -1011,6 +1072,14 @@ public final class BotBrain {
         final double horizDistSq = dx * dx + dz * dz;
         if (isFinalStep && horizDistSq < 0.45d) {
             input.resetMovement();
+            // Auto-crouch when holding a hand-authored RAT_SPOT (off-angle camp spot).
+            if (navMesh != null) {
+                final org.cubedstrike.bot.nav.NavArea cur = navMesh.findNearestArea(
+                        this.bot.getX(), this.bot.getY(), this.bot.getZ());
+                if (cur != null && cur.flags().contains("RAT_SPOT")) {
+                    input.sneaking = true;
+                }
+            }
             this.aimAtOpenWatchAngle(arena, navMesh);
             return;
         }
@@ -1230,7 +1299,32 @@ public final class BotBrain {
                 }
             }
 
-            // 2. Otherwise pick the direction with the longest unobstructed sightline among
+            // 2. Pre-aim visible hand-authored CHOKE_POINT areas (doorways/corners) if in LOS.
+            if (chosenYaw == null && navMesh != null) {
+                final ServerLevel level = this.bot.serverLevel();
+                final Vec3 eye = this.bot.getEyePosition();
+                final List<Float> visibleChokes = new java.util.ArrayList<>();
+                for (final org.cubedstrike.bot.nav.NavArea area : navMesh.areas()) {
+                    if (!area.flags().contains("CHOKE_POINT")) {
+                        continue;
+                    }
+                    final double dx = area.centerX() - eye.x;
+                    final double dz = area.centerZ() - eye.z;
+                    final double d2 = dx * dx + dz * dz;
+                    if (d2 < 16.0d || d2 > 36.0d * 36.0d) {
+                        continue;
+                    }
+                    final Vec3 target = new Vec3(area.centerX(), area.y() + 1.3d, area.centerZ());
+                    if (this.hasLineOfSight(level, eye, target)) {
+                        visibleChokes.add(AimController.computeYaw(dx, dz));
+                    }
+                }
+                if (!visibleChokes.isEmpty()) {
+                    chosenYaw = visibleChokes.get(this.random.nextInt(visibleChokes.size()));
+                }
+            }
+
+            // 3. Otherwise pick the direction with the longest unobstructed sightline among
             //    connected NavArea portals and 8 compass directions.
             if (chosenYaw == null) {
                 final ServerLevel level = this.bot.serverLevel();

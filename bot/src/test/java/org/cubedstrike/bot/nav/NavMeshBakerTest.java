@@ -379,4 +379,43 @@ final class NavMeshBakerTest {
         assertEquals(8.0, lPath.get(1).x(), 0.01);
         assertEquals(7.0, lPath.get(1).z(), 0.01);
     }
+
+    @Test
+    void splitAreaCellAndAxisPreserveNonOverlapAndConnectivity() {
+        final NavArea big = new NavArea(1, 0, 4, 0, 4, 0.0d, "SITE_A");
+        final NavArea east = new NavArea(2, 5, 6, 0, 4, 0.0d, "");
+        big.putConnection(new NavConnection(2, NavLinkType.WALK, 5.0d, 0.0d, 2.5d));
+        east.putConnection(new NavConnection(1, NavLinkType.WALK, 5.0d, 0.0d, 2.5d));
+        final NavMesh mesh = new NavMesh("split_test", List.of(big, east));
+
+        // Carve center 1x1 cell (2, 2) from 5x5 area #1 -> 1 focus cell + 4 non-overlapping remainders.
+        final NavMesh.SplitResult res = mesh.splitAreaCell(1, 2, 2).orElseThrow();
+        assertEquals(5, res.created().size(), "Carving interior 1x1 cell should create 5 non-overlapping areas");
+        assertEquals(2, res.focus().minX());
+        assertEquals(2, res.focus().maxX());
+        assertEquals(2, res.focus().minZ());
+        assertEquals(2, res.focus().maxZ());
+
+        // Verify zero overlap among all created areas.
+        for (int i = 0; i < res.created().size(); i++) {
+            final NavArea a = res.created().get(i);
+            for (int j = i + 1; j < res.created().size(); j++) {
+                final NavArea b = res.created().get(j);
+                final boolean overlapX = Math.max(a.minX(), b.minX()) <= Math.min(a.maxX(), b.maxX());
+                final boolean overlapZ = Math.max(a.minZ(), b.minZ()) <= Math.min(a.maxZ(), b.maxZ());
+                assertFalse(overlapX && overlapZ, "Split areas must never overlap");
+            }
+        }
+
+        // Verify pathfinding still reaches from carved (2, 2) to east area #2.
+        final List<NavMeshPathfinder.PathStep> path = NavMeshPathfinder.findPath(
+                mesh, 2.5d, 0.0d, 2.5d, 5.5d, 0.0d, 2.5d, null);
+        assertFalse(path.isEmpty(), "Carved cell must stay connected to neighboring areas");
+
+        // Verify axis split on east area #2 along Z=2.
+        final NavMesh.SplitResult axisRes = mesh.splitAreaAxis(2, false, 2).orElseThrow();
+        assertEquals(2, axisRes.created().size());
+        assertEquals(1, axisRes.created().get(0).maxZ());
+        assertEquals(2, axisRes.created().get(1).minZ());
+    }
 }
