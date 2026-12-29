@@ -4,17 +4,15 @@ package org.cubedstrike.bot.ai;
 import java.util.Random;
 
 /**
- * Spring-damped angular controller for human-like yaw/pitch tracking without instant snapping.
+ * Critically-damped angular controller for responsive, human-like yaw/pitch tracking
+ * without overshoot or sluggish tail-settling.
  */
 public final class AimController {
     private static final float DT = 0.05f; // 1 server tick = 50 ms
-    private static final float STIFFNESS = 42.0f;
-    private static final float DAMPING = 11.5f;
+    private static final float GAIN = 0.72f;
 
     private float currentYaw;
     private float currentPitch;
-    private float yawVelocity;
-    private float pitchVelocity;
     private float noiseYaw;
     private float noisePitch;
     private int noiseRefreshCooldown;
@@ -35,12 +33,10 @@ public final class AimController {
     public void snap(final float yaw, final float pitch) {
         this.currentYaw = wrapDegrees(yaw);
         this.currentPitch = clamp(pitch, -89.0f, 89.0f);
-        this.yawVelocity = 0.0f;
-        this.pitchVelocity = 0.0f;
     }
 
     /**
-     * Advances the spring-damped aim toward {@code (targetYaw, targetPitch)} for one tick.
+     * Advances the aim toward {@code (targetYaw, targetPitch)} for one tick without overshoot.
      */
     public void stepToward(
             final float targetYaw,
@@ -62,19 +58,22 @@ public final class AimController {
             this.noisePitch = 0.0f;
         }
 
-        final float yawError = wrapDegrees((targetYaw + this.noiseYaw) - this.currentYaw);
-        final float pitchError = clamp(targetPitch + this.noisePitch, -89.0f, 89.0f) - this.currentPitch;
+        final float maxStep = Math.max(1.0f, maxTurnSpeedDegPerSec * DT);
+        final float desiredYaw = wrapDegrees(targetYaw + this.noiseYaw);
+        final float desiredPitch = clamp(targetPitch + this.noisePitch, -89.0f, 89.0f);
 
-        final float yawAccel = yawError * STIFFNESS - this.yawVelocity * DAMPING;
-        final float pitchAccel = pitchError * STIFFNESS - this.pitchVelocity * DAMPING;
+        final float yawError = wrapDegrees(desiredYaw - this.currentYaw);
+        final float pitchError = desiredPitch - this.currentPitch;
 
-        this.yawVelocity = clamp(this.yawVelocity + yawAccel * DT,
-                -maxTurnSpeedDegPerSec, maxTurnSpeedDegPerSec);
-        this.pitchVelocity = clamp(this.pitchVelocity + pitchAccel * DT,
-                -maxTurnSpeedDegPerSec, maxTurnSpeedDegPerSec);
+        final float yawStep = Math.abs(yawError) <= maxStep * 0.5f
+                ? yawError
+                : clamp(yawError * GAIN, -maxStep, maxStep);
+        final float pitchStep = Math.abs(pitchError) <= maxStep * 0.5f
+                ? pitchError
+                : clamp(pitchError * GAIN, -maxStep, maxStep);
 
-        this.currentYaw = wrapDegrees(this.currentYaw + this.yawVelocity * DT);
-        this.currentPitch = clamp(this.currentPitch + this.pitchVelocity * DT, -89.0f, 89.0f);
+        this.currentYaw = wrapDegrees(this.currentYaw + yawStep);
+        this.currentPitch = clamp(this.currentPitch + pitchStep, -89.0f, 89.0f);
     }
 
     public boolean isAligned(
@@ -82,8 +81,12 @@ public final class AimController {
             final float targetPitch,
             final float toleranceDegrees
     ) {
-        final float yawDiff = Math.abs(wrapDegrees(targetYaw - this.currentYaw));
-        final float pitchDiff = Math.abs(targetPitch - this.currentPitch);
+        // Compare against the active noisy aim point so aim noise degrades accuracy
+        // rather than stalling the trigger indefinitely.
+        final float desiredYaw = wrapDegrees(targetYaw + this.noiseYaw);
+        final float desiredPitch = clamp(targetPitch + this.noisePitch, -89.0f, 89.0f);
+        final float yawDiff = Math.abs(wrapDegrees(desiredYaw - this.currentYaw));
+        final float pitchDiff = Math.abs(desiredPitch - this.currentPitch);
         return yawDiff <= toleranceDegrees && pitchDiff <= toleranceDegrees;
     }
 

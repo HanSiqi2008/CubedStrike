@@ -102,6 +102,10 @@ public final class CsBotPlayer extends ServerPlayer {
         return this.activeMiningPos != null;
     }
 
+    public float miningProgress() {
+        return this.miningProgress;
+    }
+
     public void selectHotbarSlot(final int slot) {
         if (slot >= 0 && slot < 9 && this.getInventory().selected != slot) {
             this.getInventory().selected = slot;

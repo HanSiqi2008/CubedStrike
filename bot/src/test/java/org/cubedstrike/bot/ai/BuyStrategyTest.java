@@ -61,4 +61,42 @@ final class BuyStrategyTest {
         assertTrue(BotDifficulty.parseOrDefault("easy", null) == BotDifficulty.SIMPLE);
         assertTrue(BotDifficulty.parseOrDefault("expert", null) == BotDifficulty.PROFESSIONAL);
     }
+
+    @Test
+    void prioritizesRifleOverFullArmorAndScalesEcoDisciplineByDifficulty() {
+        final List<ShopCatalogItem> catalog = List.of(
+                new ShopCatalogItem("gun-ak47.toml", "AK-47", "MAIN", 2700, "tacz:modern_kinetic_gun", "mcs2:cs_ak", true),
+                new ShopCatalogItem("gun-m4a1.toml", "M4A1", "MAIN", 3100, "tacz:modern_kinetic_gun", "mcs2:cs_m4a1", true),
+                new ShopCatalogItem("gun-shotgun.toml", "霰弹枪", "MAIN", 2200, "tacz:modern_kinetic_gun", "mcs2:shotgun", true),
+                new ShopCatalogItem("vest.toml", "Vest", "CHESTPLATE", 650, "minecraft:iron_chestplate", "", true),
+                new ShopCatalogItem("helm.toml", "Helm", "HELMET", 350, "minecraft:iron_helmet", "", true),
+                new ShopCatalogItem("defuser.toml", "Defuser", "SPECIAL", 400, "minecraft:diamond_pickaxe", "", true)
+        );
+
+        // With $3200, CT RIFLER must buy a rifle (M4A1 or AK-47) rather than burning $1000 on
+        // full armor first and being forced onto a shotgun.
+        final List<String> ct3200 = BuyStrategy.planPurchases(
+                3200, "CT", BotDifficulty.HARD, BotPersonality.RIFLER,
+                false, false, false, false, catalog, new java.util.Random(7L));
+        assertTrue(ct3200.contains("gun-m4a1.toml") || ct3200.contains("gun-ak47.toml"));
+        assertFalse(ct3200.contains("gun-shotgun.toml"));
+
+        // With $2400 (cannot afford any rifle), PROFESSIONAL bots eco-save much more often than SIMPLE.
+        int proEcoCount = 0;
+        int simpleEcoCount = 0;
+        final java.util.Random rngPro = new java.util.Random(123L);
+        final java.util.Random rngSimple = new java.util.Random(123L);
+        for (int i = 0; i < 40; i++) {
+            if (BuyStrategy.planPurchases(2400, "CT", BotDifficulty.PROFESSIONAL, BotPersonality.RIFLER,
+                    false, false, false, false, catalog, rngPro).isEmpty()) {
+                proEcoCount++;
+            }
+            if (BuyStrategy.planPurchases(2400, "CT", BotDifficulty.SIMPLE, BotPersonality.RIFLER,
+                    false, false, false, false, catalog, rngSimple).isEmpty()) {
+                simpleEcoCount++;
+            }
+        }
+        assertTrue(proEcoCount > 20, "PROFESSIONAL should eco-save when unable to afford a rifle");
+        assertTrue(simpleEcoCount == 0, "SIMPLE should not eco-save");
+    }
 }

@@ -72,8 +72,41 @@ public final class BuyStrategy {
                 && budget >= awp.price() - 1550
                 && random.nextDouble() < 0.45d;
 
-        // 1. Armor (chestplate + helmet) when missing and affordable (skip in pistol/eco round).
-        if (budget >= 1000 && !savingForAwp) {
+        // Difficulty-scaled Eco discipline: when a player has no primary weapon and cannot afford
+        // a real rifle (e.g. $1200..$2699), higher-difficulty bots save their economy for a full
+        // rifle buy next round instead of burning all money on armor + shotgun/pistol.
+        final int cheapestRiflePrice = findCheapestRiflePrice(catalog);
+        final double ecoChance = switch (difficulty) {
+            case SIMPLE -> 0.0d;
+            case NORMAL -> 0.35d;
+            case HARD -> 0.65d;
+            case PROFESSIONAL -> 0.85d;
+        };
+        final boolean ecoSave = !hasPrimaryWeapon
+                && !savingForAwp
+                && budget >= 1200
+                && budget < cheapestRiflePrice
+                && random.nextDouble() < ecoChance;
+
+        // 1. Primary weapon FIRST when we can afford a real primary (so $3100-$3600 buys a rifle
+        //    + vest instead of spending $1000 on full armor first and being forced onto shotgun/pistol).
+        boolean boughtPrimary = hasPrimaryWeapon;
+        if (!hasPrimaryWeapon && !savingForAwp && !ecoSave && budget >= role.ecoThreshold()) {
+            // Reserve vest money ($650) only if we can still afford a rifle after reserving it.
+            final int vestPrice = findBestPrice(catalog, "CHESTPLATE");
+            final int gunBudget = (!hasChestplate && budget >= cheapestRiflePrice + vestPrice)
+                    ? budget - vestPrice
+                    : budget;
+            final ShopCatalogItem primary = pickPrimaryWeapon(catalog, team, role, gunBudget, random);
+            if (primary != null) {
+                chosen.add(primary.id());
+                budget -= primary.price();
+                boughtPrimary = true;
+            }
+        }
+
+        // 2. Armor (chestplate first, then helmet) when missing and affordable (skip during eco/pistol).
+        if (budget >= 650 && !savingForAwp && !ecoSave && (boughtPrimary || startMoney >= 1000)) {
             if (!hasChestplate) {
                 final ShopCatalogItem chest = findBestAffordable(catalog, "CHESTPLATE", budget);
                 if (chest != null) {
@@ -90,19 +123,8 @@ public final class BuyStrategy {
             }
         }
 
-        // 2. Primary weapon chosen according to personality + team preference + weighted randomness.
-        boolean boughtPrimary = hasPrimaryWeapon;
-        if (!hasPrimaryWeapon && !savingForAwp && budget >= role.ecoThreshold()) {
-            final ShopCatalogItem primary = pickPrimaryWeapon(catalog, team, role, budget, random);
-            if (primary != null) {
-                chosen.add(primary.id());
-                budget -= primary.price();
-                boughtPrimary = true;
-            }
-        }
-
-        // 3. Fallback to secondary pistol if still no primary and budget allows.
-        if (!boughtPrimary && budget >= 500) {
+        // 3. Fallback to secondary pistol on pistol round or non-eco low-budget round.
+        if (!boughtPrimary && !ecoSave && budget >= 500) {
             final ShopCatalogItem sub = findBestAffordable(catalog, "SUB", budget);
             if (sub != null) {
                 chosen.add(sub.id());
@@ -119,17 +141,26 @@ public final class BuyStrategy {
             }
         }
 
-        // 5. CT defuser (SPECIAL) when missing and affordable (SUPPORT prioritizes defuser even earlier).
-        if ("CT".equalsIgnoreCase(team) && !hasDefuser) {
-            final ShopCatalogItem defuser = findBestAffordable(catalog, "SPECIAL", budget);
-            if (defuser != null) {
-                chosen.add(defuser.id());
-                budget -= defuser.price();
+        // 5. CT advanced defuser (SPECIAL) when missing and affordable, scaled by difficulty.
+        if ("CT".equalsIgnoreCase(team) && !hasDefuser && !ecoSave
+                && (boughtPrimary || role == BotPersonality.SUPPORT || budget >= 1500)) {
+            final double defuserChance = role == BotPersonality.SUPPORT ? 1.0d : switch (difficulty) {
+                case SIMPLE -> 0.25d;
+                case NORMAL -> 0.50d;
+                case HARD -> 0.75d;
+                case PROFESSIONAL -> 0.90d;
+            };
+            if (random.nextDouble() < defuserChance) {
+                final ShopCatalogItem defuser = findBestAffordable(catalog, "SPECIAL", budget);
+                if (defuser != null) {
+                    chosen.add(defuser.id());
+                    budget -= defuser.price();
+                }
             }
         }
 
         // 6. Utility (throwables) for HARD/PROFESSIONAL or SUPPORT/LURKER bots with spare money.
-        if ((difficulty.useUtility() || role == BotPersonality.SUPPORT || role == BotPersonality.LURKER)
+        if (!ecoSave && (difficulty.useUtility() || role == BotPersonality.SUPPORT || role == BotPersonality.LURKER)
                 && budget >= 300) {
             final int utilBudget = budget;
             final List<ShopCatalogItem> utils = catalog.stream()
@@ -151,13 +182,20 @@ public final class BuyStrategy {
             final int budget,
             final Random random
     ) {
-        final List<ShopCatalogItem> affordable = catalog.stream()
+        final List<ShopCatalogItem> affordableAll = catalog.stream()
                 .filter(item -> item.inventoryType().equalsIgnoreCase("MAIN"))
                 .filter(item -> item.price() <= budget)
                 .toList();
-        if (affordable.isEmpty()) {
+        if (affordableAll.isEmpty()) {
             return null;
         }
+        // Non-BREACHER roles strongly avoid shotguns whenever a real rifle is affordable.
+        final List<ShopCatalogItem> nonShotguns = affordableAll.stream()
+                .filter(item -> !isShotgun(item))
+                .toList();
+        final List<ShopCatalogItem> affordable = (role != BotPersonality.BREACHER && !nonShotguns.isEmpty())
+                ? nonShotguns
+                : affordableAll;
         // Assign preference weights based on personality keywords, team flavor, and price tier.
         final double[] weights = new double[affordable.size()];
         double totalWeight = 0.0d;
@@ -238,6 +276,41 @@ public final class BuyStrategy {
                 .filter(item -> item.price() <= budget)
                 .min(Comparator.comparingInt(ShopCatalogItem::price))
                 .orElse(null);
+    }
+
+    private static int findCheapestRiflePrice(final List<ShopCatalogItem> catalog) {
+        int cheapestRifle = Integer.MAX_VALUE;
+        int cheapestAny = Integer.MAX_VALUE;
+        for (final ShopCatalogItem item : catalog) {
+            if (!item.inventoryType().equalsIgnoreCase("MAIN")) {
+                continue;
+            }
+            if (item.price() < cheapestAny) {
+                cheapestAny = item.price();
+            }
+            if (!isShotgun(item) && item.price() < cheapestRifle) {
+                cheapestRifle = item.price();
+            }
+        }
+        if (cheapestRifle != Integer.MAX_VALUE) {
+            return cheapestRifle;
+        }
+        return cheapestAny == Integer.MAX_VALUE ? 2700 : cheapestAny;
+    }
+
+    private static int findBestPrice(final List<ShopCatalogItem> catalog, final String inventoryType) {
+        return catalog.stream()
+                .filter(item -> item.inventoryType().equalsIgnoreCase(inventoryType))
+                .mapToInt(ShopCatalogItem::price)
+                .max()
+                .orElse(0);
+    }
+
+    private static boolean isShotgun(final ShopCatalogItem item) {
+        final String key = (item.id() + " " + item.displayName() + " " + item.detailId())
+                .toLowerCase(Locale.ROOT);
+        return key.contains("shotgun") || key.contains("m870") || key.contains("xm1014")
+                || key.contains("nova") || key.contains("霰弹");
     }
 
     public static boolean isPistolOrSmg(final String detailId) {
