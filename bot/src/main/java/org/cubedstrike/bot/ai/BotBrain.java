@@ -404,30 +404,60 @@ public final class BotBrain {
         final boolean teammateBlocking = clearStrafeDir != 0.0f;
 
         // Movement during combat driven by difficulty + personality archetype.
+        final long engageAgeMs = Math.max(0L, nowMs - this.targetFirstSeenMs);
+        final boolean highDiff = this.difficulty == BotDifficulty.HARD
+                || this.difficulty == BotDifficulty.PROFESSIONAL;
+        final boolean jumpPeekWindow = highDiff
+                && this.personality != BotPersonality.SNIPER
+                && dist >= 6.0d && dist <= 22.0d
+                && engageAgeMs < 320L
+                && this.bot.onGround();
+
         if (teammateBlocking) {
             input.forwardImpulse = 0.0f;
             input.strafeImpulse = clearStrafeDir * 0.85f;
             input.sprinting = false;
             input.sneaking = false;
-        } else if (this.personality == BotPersonality.BREACHER && dist > 6.0d) {
+            input.jumping = false;
+        } else if (jumpPeekWindow && this.personality.aggression() >= 0.50f) {
+            // High-difficulty jump-peek / wide-swing on initial contact, then settle into crouch-aim.
+            input.forwardImpulse = 0.25f;
+            input.strafeImpulse = this.strafeOffset >= 0.0d ? 0.95f : -0.95f;
+            input.sprinting = false;
+            input.sneaking = false;
+            input.jumping = true;
+        } else if (this.personality == BotPersonality.BREACHER && dist > 6.5d) {
             // Breachers close distance aggressively while strafing.
             input.forwardImpulse = 0.85f;
             input.strafeImpulse = ((this.tickCounter / 10) % 2 == 0) ? 0.65f : -0.65f;
             input.sprinting = false;
             input.sneaking = false;
+            input.jumping = highDiff && (this.tickCounter % 28 == 0) && this.bot.onGround();
+        } else if (highDiff && dist > 6.0d) {
+            // High-difficulty crouch-aim (TaCZ sneak accuracy bonus) with periodic brief re-peek strafe.
+            final boolean briefReposition = this.personality != BotPersonality.SNIPER
+                    && (this.tickCounter % 32) < 5;
+            input.forwardImpulse = 0.0f;
+            input.strafeImpulse = briefReposition
+                    ? (((this.tickCounter / 32) % 2 == 0) ? 0.85f : -0.85f)
+                    : 0.0f;
+            input.sprinting = false;
+            input.sneaking = !briefReposition;
+            input.jumping = false;
         } else if ((this.difficulty.counterStrafe() || this.personality == BotPersonality.SNIPER)
                 && dist > (this.personality.aggression() > 0.75f ? 8.0d : 4.5d)) {
             input.forwardImpulse = 0.0f;
             input.strafeImpulse = 0.0f;
             input.sprinting = false;
-            input.sneaking = dist > 16.0d || this.personality == BotPersonality.SNIPER;
+            input.sneaking = dist > 22.0d || this.personality == BotPersonality.SNIPER;
+            input.jumping = false;
         } else {
             input.forwardImpulse = dist > 12.0d ? 0.45f : (dist < 3.5d ? -0.4f : 0.0f);
             input.strafeImpulse = ((this.tickCounter / 12) % 2 == 0) ? 0.55f : -0.55f;
             input.sprinting = false;
             input.sneaking = false;
+            input.jumping = false;
         }
-        input.jumping = false;
 
         final ItemStack held = this.bot.getMainHandItem();
         if (this.weapons.isGun(held)) {
@@ -557,10 +587,11 @@ public final class BotBrain {
             }
             this.bot.abortMining();
             this.state = State.NAVIGATE;
-            // Quietly walk in when approaching the planted site with enough time left on the bomb.
-            final boolean stealthApproach = c4.remainingSeconds() > 14
-                    && distSq > 25.0d && distSq < 225.0d
-                    && this.difficulty.counterStrafe();
+            // Only LURKER/SUPPORT quietly walk in when approaching planted C4 with plenty of time.
+            final boolean stealthApproach = c4.remainingSeconds() > 22
+                    && distSq > 36.0d && distSq < 196.0d
+                    && (this.personality == BotPersonality.LURKER
+                    || this.personality == BotPersonality.SUPPORT);
             this.navigateToward(c4Pos, navMesh, stealthApproach, arena);
             return true;
         }
@@ -707,19 +738,14 @@ public final class BotBrain {
         if (!"T".equals(self.team()) || !this.difficulty.counterStrafe()) {
             return false;
         }
-        final int teamCall = Math.floorMod(
-                (int) (SESSION_TACTIC_SALT ^ (arena.roundNumber() * 31L) ^ arena.arenaName().hashCode()),
-                4);
-        final int[] slotInfo = teamSlotIndexAndCount(arena, self);
-        // LURKER / DEFAULT_SLOW opening walks quietly; ENTRY / BREACHER rarely slow-walk.
-        if (this.personality == BotPersonality.LURKER && this.liveTicks > 80) {
-            return true;
-        }
-        if (this.personality.stealthBias() <= 0.15f) {
+        // Only LURKERs slow-walk, and only when closing in within 14 blocks of their target
+        // so teams don't crawl across the whole map in sneak mode.
+        if (this.personality != BotPersonality.LURKER || this.liveTicks <= 120) {
             return false;
         }
-        return (teamCall == 2 && this.liveTicks > 80 && this.liveTicks < 360)
-                || (slotInfo[1] >= 3 && slotInfo[0] == slotInfo[1] - 1 && this.liveTicks > 120);
+        return this.roundAssignedGoal != null
+                && horizontalDistSq(this.bot.getX(), this.bot.getZ(),
+                this.roundAssignedGoal.x(), this.roundAssignedGoal.z()) < 14.0d * 14.0d;
     }
 
     /**
