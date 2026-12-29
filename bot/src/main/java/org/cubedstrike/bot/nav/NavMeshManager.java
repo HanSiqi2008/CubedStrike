@@ -633,15 +633,17 @@ public final class NavMeshManager {
     }
 
     /**
-     * Returns true if {@code shape} leaves a contiguous open gap >= 0.62 blocks wide in both
-     * horizontal axes (e.g. open door panel 0.1875 thick leaves 0.8125 open space).
+     * Returns true if {@code shape} leaves a contiguous open strip >= 0.62 blocks wide across
+     * the full cell in either horizontal axis (e.g. an open iron door panel 0.1875 thick along
+     * one wall leaves a full 0.8125 x 1.0 walkable corridor, while centered iron bars or closed
+     * fence gates leave at most 0.4375 and are rejected).
      */
     public static boolean hasHorizontalClearance(final VoxelShape shape) {
         final List<AABB> boxes = shape.toAabbs();
         if (boxes.isEmpty()) {
             return true;
         }
-        return maxGapX(boxes) >= MIN_PLAYER_CLEARANCE && maxGapZ(boxes) >= MIN_PLAYER_CLEARANCE;
+        return maxGapX(boxes) >= MIN_PLAYER_CLEARANCE || maxGapZ(boxes) >= MIN_PLAYER_CLEARANCE;
     }
 
     /**
@@ -730,7 +732,10 @@ public final class NavMeshManager {
         pos.set(x, y - 1, z);
         final BlockState floor = level.getBlockState(pos);
         final VoxelShape floorShape = floor.getCollisionShape(level, pos);
-        if (floorShape.isEmpty() || floor.getFluidState().is(net.minecraft.tags.FluidTags.LAVA)) {
+        if (floorShape.isEmpty()
+                || floor.getFluidState().is(net.minecraft.tags.FluidTags.LAVA)
+                || floor.is(net.minecraft.tags.BlockTags.CLIMBABLE)
+                || floor.getBlock() instanceof DoorBlock) {
             return NavMeshBaker.SampledCell.BLOCKED;
         }
         final double floorMaxY = floorShape.max(Direction.Axis.Y);
