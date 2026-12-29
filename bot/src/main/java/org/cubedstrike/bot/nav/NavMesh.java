@@ -243,6 +243,67 @@ public final class NavMesh {
         return result;
     }
 
+    /**
+     * Editor-friendly nearest-area lookup:
+     * 1. Minimum horizontal (XZ) distance to the area rectangle (0 if horizontally inside).
+     * 2. Tie-breaker when multiple areas share the same horizontal distance: smallest |area.y - py|.
+     * 3. Tie-breaker when both horizontal and Y distances tie: closest to the viewer's look ray.
+     */
+    public NavArea findNearestAreaForEditor(
+            final double px,
+            final double py,
+            final double pz,
+            final double eyeY,
+            final double lookX,
+            final double lookY,
+            final double lookZ
+    ) {
+        NavArea best = null;
+        double bestHorizSq = Double.MAX_VALUE;
+        double bestDy = Double.MAX_VALUE;
+        double bestLookDot = -Double.MAX_VALUE;
+
+        for (final NavArea area : this.areas.values()) {
+            final double clampedX = Math.max(area.minX(), Math.min(px, area.maxX() + 1.0d));
+            final double clampedZ = Math.max(area.minZ(), Math.min(pz, area.maxZ() + 1.0d));
+            final double dx = px - clampedX;
+            final double dz = pz - clampedZ;
+            final double horizSq = dx * dx + dz * dz;
+            final double dy = Math.abs(area.y() - py);
+
+            final double vx = area.centerX() - px;
+            final double vy = area.y() - eyeY;
+            final double vz = area.centerZ() - pz;
+            final double vLen = Math.sqrt(vx * vx + vy * vy + vz * vz);
+            final double lookDot = vLen > 1e-5d
+                    ? (vx * lookX + vy * lookY + vz * lookZ) / vLen
+                    : 1.0d;
+
+            final boolean better;
+            if (horizSq < bestHorizSq - 1e-4d) {
+                better = true;
+            } else if (Math.abs(horizSq - bestHorizSq) <= 1e-4d) {
+                if (dy < bestDy - 1e-4d) {
+                    better = true;
+                } else if (Math.abs(dy - bestDy) <= 1e-4d) {
+                    better = lookDot > bestLookDot;
+                } else {
+                    better = false;
+                }
+            } else {
+                better = false;
+            }
+
+            if (better) {
+                best = area;
+                bestHorizSq = horizSq;
+                bestDy = dy;
+                bestLookDot = lookDot;
+            }
+        }
+        return best;
+    }
+
     public NavArea findNearestArea(final double x, final double y, final double z) {
         NavArea best = null;
         double bestDistSq = Double.MAX_VALUE;
@@ -317,28 +378,50 @@ public final class NavMesh {
      * rectangles while preserving/rewiring all internal and external connections.
      */
     public Optional<SplitResult> splitAreaCell(final int areaId, final int cellX, final int cellZ) {
+        return this.splitAreaBox(areaId, cellX, cellX, cellZ, cellZ);
+    }
+
+    /**
+     * Carves a square/rectangular sub-box {@code [subMinX..subMaxX] x [subMinZ..subMaxZ]}
+     * (clamped inside {@code areaId}) into its own non-overlapping {@link NavArea} and
+     * partitions the remainder into up to 4 non-overlapping rectangles while rewiring all links.
+     */
+    public Optional<SplitResult> splitAreaBox(
+            final int areaId,
+            final int rawMinX,
+            final int rawMaxX,
+            final int rawMinZ,
+            final int rawMaxZ
+    ) {
         final NavArea old = this.areas.get(areaId);
-        if (old == null || cellX < old.minX() || cellX > old.maxX()
-                || cellZ < old.minZ() || cellZ > old.maxZ()) {
+        if (old == null) {
             return Optional.empty();
         }
-        if (old.minX() == old.maxX() && old.minZ() == old.maxZ()) {
+        final int subMinX = Math.max(old.minX(), Math.min(rawMinX, rawMaxX));
+        final int subMaxX = Math.min(old.maxX(), Math.max(rawMinX, rawMaxX));
+        final int subMinZ = Math.max(old.minZ(), Math.min(rawMinZ, rawMaxZ));
+        final int subMaxZ = Math.min(old.maxZ(), Math.max(rawMinZ, rawMaxZ));
+        if (subMinX > subMaxX || subMinZ > subMaxZ) {
+            return Optional.empty();
+        }
+        if (subMinX == old.minX() && subMaxX == old.maxX()
+                && subMinZ == old.minZ() && subMaxZ == old.maxZ()) {
             return Optional.of(new SplitResult(List.of(old), old));
         }
         final List<int[]> rects = new ArrayList<>(5);
-        // Index 0 is always the carved 1x1 focus cell.
-        rects.add(new int[]{cellX, cellX, cellZ, cellZ});
-        if (cellX > old.minX()) {
-            rects.add(new int[]{old.minX(), cellX - 1, old.minZ(), old.maxZ()});
+        // Index 0 is always the carved focus box.
+        rects.add(new int[]{subMinX, subMaxX, subMinZ, subMaxZ});
+        if (subMinX > old.minX()) {
+            rects.add(new int[]{old.minX(), subMinX - 1, old.minZ(), old.maxZ()});
         }
-        if (cellX < old.maxX()) {
-            rects.add(new int[]{cellX + 1, old.maxX(), old.minZ(), old.maxZ()});
+        if (subMaxX < old.maxX()) {
+            rects.add(new int[]{subMaxX + 1, old.maxX(), old.minZ(), old.maxZ()});
         }
-        if (cellZ > old.minZ()) {
-            rects.add(new int[]{cellX, cellX, old.minZ(), cellZ - 1});
+        if (subMinZ > old.minZ()) {
+            rects.add(new int[]{subMinX, subMaxX, old.minZ(), subMinZ - 1});
         }
-        if (cellZ < old.maxZ()) {
-            rects.add(new int[]{cellX, cellX, cellZ + 1, old.maxZ()});
+        if (subMaxZ < old.maxZ()) {
+            rects.add(new int[]{subMinX, subMaxX, subMaxZ + 1, old.maxZ()});
         }
         return Optional.of(this.replaceAreaWithSubRects(old, rects, 0));
     }

@@ -222,7 +222,10 @@ public final class BotCommand {
                                                         false, StringArgumentType.getString(ctx, "flag"))))))
                         .then(Commands.literal("split")
                                 .then(Commands.literal("cell")
-                                        .executes(ctx -> splitAreaCellAtPlayer(ctx.getSource(), manager, bridgeSupplier.get())))
+                                        .executes(ctx -> splitAreaCellAtPlayer(ctx.getSource(), manager, bridgeSupplier.get(), 1))
+                                        .then(Commands.argument("size", IntegerArgumentType.integer(1, 16))
+                                                .executes(ctx -> splitAreaCellAtPlayer(ctx.getSource(), manager, bridgeSupplier.get(),
+                                                        IntegerArgumentType.getInteger(ctx, "size")))))
                                 .then(Commands.literal("x")
                                         .then(Commands.argument("coord", IntegerArgumentType.integer())
                                                 .executes(ctx -> splitAreaAlongAxis(ctx.getSource(), manager, bridgeSupplier.get(),
@@ -643,7 +646,10 @@ public final class BotCommand {
             }
             targetId = explicitId;
         } else {
-            final NavArea nearest = mesh.findNearestArea(player.getX(), player.getY(), player.getZ());
+            final net.minecraft.world.phys.Vec3 look = player.getLookAngle();
+            final NavArea nearest = mesh.findNearestAreaForEditor(
+                    player.getX(), player.getY(), player.getZ(),
+                    player.getEyeY(), look.x, look.y, look.z);
             if (nearest == null) {
                 source.sendFailure(Component.literal("[CSBot] 附近无可用 Area。"));
                 return 0;
@@ -897,7 +903,8 @@ public final class BotCommand {
     private static int splitAreaCellAtPlayer(
             final CommandSourceStack source,
             final BotManager manager,
-            final BotHostBridge bridge
+            final BotHostBridge bridge,
+            final int sideLength
     ) {
         final ServerPlayer player = requirePlayer(source);
         if (player == null) {
@@ -909,14 +916,23 @@ public final class BotCommand {
         }
         final int cellX = (int) Math.floor(player.getX());
         final int cellZ = (int) Math.floor(player.getZ());
-        final NavArea containing = mesh.findNearestArea(player.getX(), player.getY(), player.getZ());
+        final net.minecraft.world.phys.Vec3 look = player.getLookAngle();
+        final NavArea containing = mesh.findNearestAreaForEditor(
+                player.getX(), player.getY(), player.getZ(),
+                player.getEyeY(), look.x, look.y, look.z);
         if (containing == null
                 || cellX < containing.minX() || cellX > containing.maxX()
                 || cellZ < containing.minZ() || cellZ > containing.maxZ()) {
             source.sendFailure(Component.literal("[CSBot] 你脚下的方块 (" + cellX + ", " + cellZ + ") 不在任何 NavArea 内。"));
             return 0;
         }
-        final Optional<NavMesh.SplitResult> resOpt = mesh.splitAreaCell(containing.id(), cellX, cellZ);
+        final int size = Math.max(1, sideLength);
+        final int halfLow = (size - 1) / 2;
+        final int halfHigh = size - 1 - halfLow;
+        final Optional<NavMesh.SplitResult> resOpt = mesh.splitAreaBox(
+                containing.id(),
+                cellX - halfLow, cellX + halfHigh,
+                cellZ - halfLow, cellZ + halfHigh);
         if (resOpt.isEmpty()) {
             source.sendFailure(Component.literal("[CSBot] 拆分失败。"));
             return 0;
@@ -926,9 +942,11 @@ public final class BotCommand {
         session.clearSelection();
         session.selectInteractive(res.focus().id());
         manager.navEditors().notifyMeshChanged(mesh.arenaName());
-        reply(source, "[CSBot] 已从 #" + containing.id() + " 拆出单格 Area #" + res.focus().id()
-                + " (" + cellX + ", " + cellZ + ")，共生成 " + res.created().size()
-                + " 个无重叠 Area，并已自动选中 #" + res.focus().id() + "（记得 /csbot nav save 保存）。");
+        final NavArea f = res.focus();
+        reply(source, "[CSBot] 已从 #" + containing.id() + " 拆出 Area #" + f.id()
+                + " [" + f.minX() + ".." + f.maxX() + "]x[" + f.minZ() + ".." + f.maxZ()
+                + "]，共生成 " + res.created().size()
+                + " 个无重叠 Area，并已自动选中 #" + f.id() + "（记得 /csbot nav save 保存）。");
         return 1;
     }
 

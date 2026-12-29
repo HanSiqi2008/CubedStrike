@@ -81,7 +81,10 @@ public final class NavPacketRenderer {
         if (viewer == null || viewer.connection == null || mesh == null) {
             return;
         }
-        final NavArea focus = mesh.findNearestArea(viewer.getX(), viewer.getY(), viewer.getZ());
+        final net.minecraft.world.phys.Vec3 look = viewer.getLookAngle();
+        final NavArea focus = mesh.findNearestAreaForEditor(
+                viewer.getX(), viewer.getY(), viewer.getZ(),
+                viewer.getEyeY(), look.x, look.y, look.z);
         final int focusId = focus == null ? -1 : focus.id();
         session.setFocusedAreaId(focusId);
 

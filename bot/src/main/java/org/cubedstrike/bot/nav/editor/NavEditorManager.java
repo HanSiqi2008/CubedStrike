@@ -131,7 +131,9 @@ public final class NavEditorManager {
         final Vec3 look = player.getLookAngle();
         NavArea target = mesh.raycastArea(eye.x, eye.y, eye.z, look.x, look.y, look.z, 32.0d);
         if (target == null) {
-            target = mesh.findNearestArea(player.getX(), player.getY(), player.getZ());
+            target = mesh.findNearestAreaForEditor(
+                    player.getX(), player.getY(), player.getZ(),
+                    eye.y, look.x, look.y, look.z);
         }
         if (target == null) {
             player.displayClientMessage(Component.literal("§c[CSBot] 附近无可选 Area。"), true);
