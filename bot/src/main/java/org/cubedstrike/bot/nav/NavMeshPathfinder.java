@@ -177,6 +177,24 @@ public final class NavMeshPathfinder {
         return steps;
     }
 
+    public static boolean areaIntersectsCircle(
+            final NavArea area,
+            final double centerX,
+            final double centerY,
+            final double centerZ,
+            final double radius,
+            final double maxVerticalDiff
+    ) {
+        if (Math.abs(area.y() - centerY) > maxVerticalDiff) {
+            return false;
+        }
+        final double closestX = Math.max(area.minX(), Math.min(area.maxX() + 1.0d, centerX));
+        final double closestZ = Math.max(area.minZ(), Math.min(area.maxZ() + 1.0d, centerZ));
+        final double dx = centerX - closestX;
+        final double dz = centerZ - closestZ;
+        return dx * dx + dz * dz <= radius * radius;
+    }
+
     private static double clampToArea(final double coord, final int minBlock, final int maxBlock) {
         if (minBlock == maxBlock) {
             return minBlock + 0.5d;

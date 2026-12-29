@@ -99,6 +99,14 @@ public final class AimController {
         return clamp((float) (-Math.toDegrees(Math.atan2(dy, horizontal))), -89.0f, 89.0f);
     }
 
+    public static boolean isWithinYawCone(
+            final float viewerYawDeg,
+            final float targetYawDeg,
+            final float maxHalfConeDeg
+    ) {
+        return Math.abs(wrapDegrees(targetYawDeg - viewerYawDeg)) <= maxHalfConeDeg;
+    }
+
     public static float wrapDegrees(float value) {
         value = value % 360.0f;
         if (value >= 180.0f) {
