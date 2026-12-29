@@ -105,6 +105,22 @@ public final class NavEditorManager {
         return enabled;
     }
 
+    public boolean setMemory(
+            final ServerPlayer player,
+            final boolean enabled,
+            final String team
+    ) {
+        final NavEditorSession session = this.session(player.getUUID());
+        session.setMemoryEnabled(enabled);
+        if (team != null && !team.isBlank()) {
+            session.setMemoryTeam(team.toUpperCase(java.util.Locale.ROOT));
+        }
+        if (!enabled) {
+            NavPacketRenderer.clearMemory(player, session);
+        }
+        return enabled;
+    }
+
     public void notifyMeshChanged(final String arenaName) {
         for (final NavEditorSession session : this.sessions.values()) {
             if (arenaName.equals(session.currentArena())) {
@@ -193,9 +209,10 @@ public final class NavEditorManager {
         // 1-tick refresh whenever any bot is actively preparing/releasing a throwable so
         // throw progress and predicted parabola update smoothly in real time.
         final boolean refreshDebug = anyActiveThrow || (this.tickCounter % 4 == 0);
+        final boolean refreshMemory = (this.tickCounter % 5 == 0);
         for (final Map.Entry<UUID, NavEditorSession> entry : this.sessions.entrySet()) {
             final NavEditorSession session = entry.getValue();
-            if (!session.showEnabled() && !session.debugEnabled()) {
+            if (!session.showEnabled() && !session.debugEnabled() && !session.memoryEnabled()) {
                 continue;
             }
             final ServerPlayer viewer = server.getPlayerList().getPlayer(entry.getKey());
@@ -207,6 +224,7 @@ public final class NavEditorManager {
             if (arenaOpt.isEmpty()) {
                 NavPacketRenderer.clear(viewer, session);
                 NavPacketRenderer.clearDebug(viewer, session);
+                NavPacketRenderer.clearMemory(viewer, session);
                 session.setCurrentArena("");
                 continue;
             }
@@ -214,6 +232,7 @@ public final class NavEditorManager {
             if (!arenaName.equals(session.currentArena())) {
                 NavPacketRenderer.clear(viewer, session);
                 NavPacketRenderer.clearDebug(viewer, session);
+                NavPacketRenderer.clearMemory(viewer, session);
                 session.setCurrentArena(arenaName);
             }
             if (session.showEnabled()) {
@@ -230,6 +249,16 @@ public final class NavEditorManager {
                 final ArenaBotSnapshot snapshot = bridge.arenaSnapshot(arenaName).orElse(null);
                 NavPacketRenderer.renderBotDebugTick(viewer, arenaName, snapshot, bots, session);
             }
+            if (session.memoryEnabled() && refreshMemory) {
+                final Optional<NavMesh> meshOpt = this.navMeshes.get(arenaName);
+                if (meshOpt.isEmpty()) {
+                    NavPacketRenderer.clearMemory(viewer, session);
+                } else {
+                    final ArenaBotSnapshot snapshot = bridge.arenaSnapshot(arenaName).orElse(null);
+                    NavPacketRenderer.renderMemoryTick(
+                            viewer, arenaName, snapshot, meshOpt.get(), bots, session);
+                }
+            }
         }
     }
 
@@ -239,6 +268,7 @@ public final class NavEditorManager {
                     ? null : server.getPlayerList().getPlayer(entry.getKey());
             NavPacketRenderer.clear(viewer, entry.getValue());
             NavPacketRenderer.clearDebug(viewer, entry.getValue());
+            NavPacketRenderer.clearMemory(viewer, entry.getValue());
         }
         this.sessions.clear();
     }

@@ -16,6 +16,8 @@ import java.util.Set;
 public final class NavEditorSession {
     private boolean showEnabled;
     private boolean debugEnabled;
+    private boolean memoryEnabled;
+    private String memoryTeam = "AUTO";
     private int showMaxDepth;
     private boolean multiSelectMode;
     private final LinkedHashSet<Integer> selectedAreaIds = new LinkedHashSet<>();
@@ -27,6 +29,8 @@ public final class NavEditorSession {
     private final List<Integer> debugSegmentIds = new ArrayList<>();
     private final List<Integer> debugCubeIds = new ArrayList<>();
     private final List<Integer> debugTextIds = new ArrayList<>();
+    private final List<Integer> memoryPlateIds = new ArrayList<>();
+    private final List<Integer> memoryTextIds = new ArrayList<>();
     private String lastRenderSignature = "";
     private long lastEditRevision;
 
@@ -44,6 +48,22 @@ public final class NavEditorSession {
 
     public void setDebugEnabled(final boolean debugEnabled) {
         this.debugEnabled = debugEnabled;
+    }
+
+    public boolean memoryEnabled() {
+        return this.memoryEnabled;
+    }
+
+    public void setMemoryEnabled(final boolean memoryEnabled) {
+        this.memoryEnabled = memoryEnabled;
+    }
+
+    public String memoryTeam() {
+        return this.memoryTeam;
+    }
+
+    public void setMemoryTeam(final String memoryTeam) {
+        this.memoryTeam = memoryTeam == null || memoryTeam.isBlank() ? "AUTO" : memoryTeam;
     }
 
     public int showMaxDepth() {
@@ -155,6 +175,14 @@ public final class NavEditorSession {
 
     public List<Integer> debugTextIds() {
         return this.debugTextIds;
+    }
+
+    public List<Integer> memoryPlateIds() {
+        return this.memoryPlateIds;
+    }
+
+    public List<Integer> memoryTextIds() {
+        return this.memoryTextIds;
     }
 
     public String lastRenderSignature() {

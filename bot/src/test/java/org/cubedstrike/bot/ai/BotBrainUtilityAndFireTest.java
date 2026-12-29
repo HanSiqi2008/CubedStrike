@@ -110,7 +110,17 @@ final class BotBrainUtilityAndFireTest {
             assertTrue(cur.hearingRange() > prev.hearingRange());
             assertTrue(cur.hurtTurnWindowTicks() > prev.hurtTurnWindowTicks());
             assertTrue(cur.ambushDisciplineChance() > prev.ambushDisciplineChance());
+            assertTrue(cur.gunshotHearingRange() > prev.gunshotHearingRange());
+            assertTrue(cur.reloadHearingRange() > prev.reloadHearingRange());
+            assertTrue(cur.objectiveHearingRange() > prev.objectiveHearingRange());
+            assertTrue(cur.flashDodgeChance() > prev.flashDodgeChance());
+            assertTrue(cur.flashDodgeMinAgeTicks() < prev.flashDodgeMinAgeTicks());
+            assertTrue(cur.heDodgeChance() > prev.heDodgeChance());
         }
+        assertEquals(0L, BotDifficulty.SIMPLE.areaClearMemoryTicks());
+        assertTrue(BotDifficulty.NORMAL.areaClearMemoryTicks() > BotDifficulty.HARD.areaClearMemoryTicks());
+        assertTrue(BotDifficulty.HARD.areaClearMemoryTicks() > BotDifficulty.PROFESSIONAL.areaClearMemoryTicks());
+        assertTrue(BotDifficulty.PROFESSIONAL.areaClearMemoryTicks() > BotDifficulty.GOD.areaClearMemoryTicks());
     }
 
     @Test

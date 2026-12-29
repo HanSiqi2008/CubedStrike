@@ -61,6 +61,21 @@ public final class BotBrain {
             new java.util.concurrent.ConcurrentHashMap<>();
     private static final java.util.concurrent.ConcurrentHashMap<String, UUID> ACTIVE_DEFUSERS =
             new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ConcurrentHashMap<Integer, Long>>
+            TEAM_CLEARED_AREAS = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ConcurrentHashMap<String, Long>>
+            TEAM_SPOT_THROWN_TICK = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private enum SoundKind {
+        FOOTSTEP,
+        GRENADE,
+        GUNSHOT,
+        RELOAD,
+        PLANT_OR_DEFUSE
+    }
+
+    private record SoundCue(BotPosition pos, SoundKind kind, int tick, UUID sourcePlayerId) {
+    }
 
     public record ThrowDebugSnapshot(
             String throwableId,
@@ -77,6 +92,12 @@ public final class BotBrain {
             boolean aligned,
             boolean released
     ) {
+    }
+
+    public record TeamIntelSnapshot(BotPosition pos, long ageMs, boolean teammateDied) {
+    }
+
+    public record AudioCueSnapshot(BotPosition pos, String kind, int ageTicks) {
     }
 
     private record TeamIntel(BotPosition pos, long timestampMs, UUID reporterId, boolean teammateDied) {
@@ -176,6 +197,13 @@ public final class BotBrain {
     private int lastFireScanTick = -100;
     private List<ActiveSmokeSnapshot> worldSmokeSnapshots = List.of();
     private int lastSmokeScanTick = -100;
+    private SoundCue lastHeardCue;
+    private int lastAudioScanTick = -100;
+    private int lastAreaClearUpdateTick = -100;
+    private final Map<UUID, double[]> lastObservedEnemyPos = new HashMap<>();
+    private final Map<UUID, Integer> lastObservedEnemyAmmo = new HashMap<>();
+    private final Map<UUID, Boolean> flashDodgeDecisions = new HashMap<>();
+    private final Map<UUID, Boolean> heDodgeDecisions = new HashMap<>();
 
     public BotBrain(
             final CsBotPlayer bot,
@@ -243,6 +271,41 @@ public final class BotBrain {
 
     public String reservedSpotKey() {
         return this.reservedSpotKey;
+    }
+
+    public AudioCueSnapshot recentAudioCueSnapshot() {
+        if (this.lastHeardCue == null) {
+            return null;
+        }
+        final int age = this.tickCounter - this.lastHeardCue.tick();
+        if (age < 0 || age > 80) {
+            return null;
+        }
+        return new AudioCueSnapshot(this.lastHeardCue.pos(), this.lastHeardCue.kind().name(), age);
+    }
+
+    public static Map<Integer, Long> teamClearedAreasSnapshot(final String arenaName, final String team) {
+        if (arenaName == null || team == null) {
+            return Map.of();
+        }
+        final java.util.concurrent.ConcurrentHashMap<Integer, Long> map =
+                TEAM_CLEARED_AREAS.get(arenaName + "|" + team);
+        return map == null || map.isEmpty() ? Map.of() : Map.copyOf(map);
+    }
+
+    public static TeamIntelSnapshot teamIntelSnapshot(final String arenaName, final String team) {
+        if (arenaName == null || team == null) {
+            return null;
+        }
+        final TeamIntel intel = TEAM_INTEL.get(arenaName + "|" + team);
+        if (intel == null) {
+            return null;
+        }
+        final long ageMs = Math.max(0L, System.currentTimeMillis() - intel.timestampMs());
+        if (ageMs > 12_000L) {
+            return null;
+        }
+        return new TeamIntelSnapshot(intel.pos(), ageMs, intel.teammateDied());
     }
 
     public ThrowDebugSnapshot throwDebugSnapshot() {
@@ -361,7 +424,14 @@ public final class BotBrain {
                 this.c4SaveForTBlastDecision = null;
                 if (self != null && !"NONE".equals(self.team())) {
                     TEAM_INTEL.remove(arena.arenaName() + "|" + self.team());
+                    TEAM_CLEARED_AREAS.remove(arena.arenaName() + "|" + self.team());
+                    TEAM_SPOT_THROWN_TICK.remove(arena.arenaName() + "|" + self.team());
                 }
+                this.lastHeardCue = null;
+                this.lastObservedEnemyPos.clear();
+                this.lastObservedEnemyAmmo.clear();
+                this.flashDodgeDecisions.clear();
+                this.heDodgeDecisions.clear();
                 this.prepareTicks = 0;
                 this.liveTicks = 0;
                 this.buyRetryCooldown = 0;
@@ -430,6 +500,15 @@ public final class BotBrain {
         final long nowMs = System.currentTimeMillis();
         final boolean flashed = bridge.remainingFlashMs(this.bot.getUUID()) > 0L
                 || this.hasBlindedMobEffect();
+        final List<ActiveSmokeSnapshot> activeSmokes = this.collectActiveSmokes(bridge, arena, nowMs);
+
+        // Record visible NavAreas into shared team visibility memory for systematic angle clearing.
+        if (!flashed && navMesh != null) {
+            this.recordVisibleClearedAreas(arena, self, navMesh, activeSmokes, nowMs);
+        }
+
+        // Local auditory perception (gunshots, close footsteps, reloads, local plant/defuse, grenades).
+        this.scanAuditoryCues(arena, self);
 
         // Continue an in-progress grenade throw to completion so we never drop the pin mid-throw.
         if (this.activeThrowSlot >= 0) {
@@ -451,8 +530,7 @@ public final class BotBrain {
                 || this.tickCounter % 2 == 0
                 || this.targetEnemyId != null
                 || recentlyHurt)) {
-            final List<ActiveSmokeSnapshot> smokes = this.collectActiveSmokes(bridge, arena, nowMs);
-            visibleEnemy = this.findVisibleEnemy(arena, self, smokes, nowMs);
+            visibleEnemy = this.findVisibleEnemy(arena, self, activeSmokes, nowMs);
         }
 
         if (visibleEnemy != null) {
@@ -485,6 +563,12 @@ public final class BotBrain {
                 && arena.c4().remainingSeconds() <= 6
                 && this.bot.isMiningBlock();
 
+        // 1.5. Incoming flashbang turn-away: snap look away (+180 deg) right before detonation
+        //      to avoid LRTactical's 85-degree blind cone (even mid-combat on higher tiers).
+        if (!flashed && !mustStickDefuse && this.tryTurnAwayFromIncomingFlash(activeSmokes, nowMs)) {
+            return;
+        }
+
         if (visibleEnemy != null && !mustStickDefuse) {
             this.state = State.ENGAGE;
             this.bot.abortMining();
@@ -505,6 +589,18 @@ public final class BotBrain {
             input.sprinting = false;
             input.jumping = false;
             return;
+        }
+
+        // 3.1. Incoming live HE grenade dodge: sprint away from imminent blast radius.
+        if (!mustStickDefuse) {
+            final BotPosition heThreat = this.findIncomingHeThreat();
+            if (heThreat != null) {
+                this.bot.abortMining();
+                this.bot.stopUsingMainHandItem();
+                this.state = State.NAVIGATE;
+                this.evacuateHeThreat(heThreat, navMesh);
+                return;
+            }
         }
 
         // 3.2. Fire hazard emergency evacuation: never stand in an active molotov/fire pool
@@ -1897,10 +1993,10 @@ public final class BotBrain {
         final float moveYaw = AimController.computeYaw(dx, dz);
         float desiredLookYaw = moveYaw;
         if (linkType == NavLinkType.WALK
-                && this.difficulty.isHighTier()
+                && this.difficulty != BotDifficulty.SIMPLE
                 && navMesh != null
                 && horizDistSq > 2.25d) {
-            final Float angleCheckYaw = this.resolveExpertPreAimYaw(navMesh, moveYaw);
+            final Float angleCheckYaw = this.resolveExpertPreAimYaw(arena, navMesh, moveYaw);
             if (angleCheckYaw != null) {
                 desiredLookYaw = angleCheckYaw;
             }
@@ -2393,10 +2489,18 @@ public final class BotBrain {
             this.nextWatchSwitchTick = this.tickCounter + 50 + this.random.nextInt(50);
             Float chosenYaw = null;
 
-            // 0. If we have a recent enemy audio/visual clue (e.g. holding RAT_SPOT), lock watch angle on it.
+            // 0. If we have a recent enemy visual/audio clue, lock watch angle on it.
             if (this.lastKnownEnemyPos != null) {
                 final double dx = this.lastKnownEnemyPos.x() - this.bot.getX();
                 final double dz = this.lastKnownEnemyPos.z() - this.bot.getZ();
+                if (dx * dx + dz * dz > 1.0d) {
+                    chosenYaw = AimController.computeYaw(dx, dz);
+                }
+            }
+            if (chosenYaw == null && this.lastHeardCue != null
+                    && (this.tickCounter - this.lastHeardCue.tick()) <= 65) {
+                final double dx = this.lastHeardCue.pos().x() - this.bot.getX();
+                final double dz = this.lastHeardCue.pos().z() - this.bot.getZ();
                 if (dx * dx + dz * dz > 1.0d) {
                     chosenYaw = AimController.computeYaw(dx, dz);
                 }
@@ -2435,6 +2539,8 @@ public final class BotBrain {
                 }
                 if (!candidateYaws.isEmpty()) {
                     chosenYaw = this.pickWeightedYaw(candidateYaws, candidateWeights);
+                } else if (this.difficulty.areaClearMemoryTicks() > 0L) {
+                    chosenYaw = this.findUnclearAngleYaw(arena, navMesh, null);
                 }
             }
 
@@ -2518,30 +2624,42 @@ public final class BotBrain {
     }
 
     /**
-     * Allows HARD/PROFESSIONAL bots to smoothly pre-aim visible RAT_SPOT, SNIPER_SPOT, and
-     * CHOKE_POINT clusters within a forward +/-65 degree cone while continuing to move cleanly
-     * along their smoothed corridor via local (forward, strafe) projection.
+     * Allows NORMAL+ bots to systematically clear uncleared NavAreas using shared team
+     * visibility memory, while HARD/PROFESSIONAL/GOD bots also pre-aim RAT_SPOT / SNIPER_SPOT /
+     * CHOKE_POINT clusters within a forward +/-65 degree cone while moving cleanly along their path.
      */
-    private Float resolveExpertPreAimYaw(final NavMesh navMesh, final float moveYaw) {
+    private Float resolveExpertPreAimYaw(
+            final ArenaBotSnapshot arena,
+            final NavMesh navMesh,
+            final float moveYaw
+    ) {
         if (this.tickCounter >= this.nextPreAimScanTick) {
-            this.nextPreAimScanTick = this.tickCounter + 12;
+            this.nextPreAimScanTick = this.tickCounter + (this.difficulty == BotDifficulty.GOD ? 6 : 12);
             final ServerLevel level = this.bot.serverLevel();
             final Vec3 eye = this.bot.getEyePosition();
             final List<Float> yaws = new java.util.ArrayList<>();
             final List<Double> weights = new java.util.ArrayList<>();
-            final double ratW = this.difficulty == BotDifficulty.GOD
-                    ? 1.8d : (this.difficulty == BotDifficulty.PROFESSIONAL ? 1.5d : 1.0d);
-            final double sniperW = this.difficulty == BotDifficulty.GOD
-                    ? 1.6d : (this.difficulty == BotDifficulty.PROFESSIONAL ? 1.2d : 0.8d);
-            this.collectVisibleFlagYawCandidates(level, eye, navMesh, "RAT_SPOT",
-                    ratW, 12.0d, 22.0d * 22.0d, moveYaw, yaws, weights);
-            this.collectVisibleFlagYawCandidates(level, eye, navMesh, "SNIPER_SPOT",
-                    sniperW, 16.0d, 28.0d * 28.0d, moveYaw, yaws, weights);
-            this.collectVisibleFlagYawCandidates(level, eye, navMesh, "CHOKE_POINT",
-                    0.75d, 16.0d, 22.0d * 22.0d, moveYaw, yaws, weights);
+            if (this.difficulty.isHighTier()) {
+                final double ratW = this.difficulty == BotDifficulty.GOD
+                        ? 1.8d : (this.difficulty == BotDifficulty.PROFESSIONAL ? 1.5d : 1.0d);
+                final double sniperW = this.difficulty == BotDifficulty.GOD
+                        ? 1.6d : (this.difficulty == BotDifficulty.PROFESSIONAL ? 1.2d : 0.8d);
+                this.collectVisibleFlagYawCandidates(level, eye, navMesh, "RAT_SPOT",
+                        ratW, 12.0d, 22.0d * 22.0d, moveYaw, yaws, weights);
+                this.collectVisibleFlagYawCandidates(level, eye, navMesh, "SNIPER_SPOT",
+                        sniperW, 16.0d, 28.0d * 28.0d, moveYaw, yaws, weights);
+                this.collectVisibleFlagYawCandidates(level, eye, navMesh, "CHOKE_POINT",
+                        0.75d, 16.0d, 22.0d * 22.0d, moveYaw, yaws, weights);
+            }
+            // Add uncleared nearby angle/corner from shared team visibility memory.
+            final Float unclearYaw = this.findUnclearAngleYaw(arena, navMesh, moveYaw);
+            if (unclearYaw != null) {
+                yaws.add(unclearYaw);
+                weights.add(this.difficulty.isHighTier() ? 1.15d : 1.0d);
+            }
             this.preAimYaw = yaws.isEmpty() ? null : this.pickWeightedYaw(yaws, weights);
         }
-        if (this.preAimYaw != null && Math.abs(Mth.wrapDegrees(this.preAimYaw - moveYaw)) > 70.0f) {
+        if (this.preAimYaw != null && Math.abs(Mth.wrapDegrees(this.preAimYaw - moveYaw)) > 75.0f) {
             this.preAimYaw = null;
         }
         return this.preAimYaw;
@@ -3194,6 +3312,16 @@ public final class BotBrain {
         if (this.throwCooldownTicks > 0 || this.bot.isMiningBlock()) {
             return false;
         }
+        // Never waste utility when no living enemies remain.
+        if (!hasLivingEnemy(arena, self)) {
+            return false;
+        }
+        // Never pause to pull a pin when an enemy is actively planting/defusing right next to us.
+        if (this.lastHeardCue != null
+                && this.lastHeardCue.kind() == SoundKind.PLANT_OR_DEFUSE
+                && (this.tickCounter - this.lastHeardCue.tick()) <= 45) {
+            return false;
+        }
         // Difficulty-scaled utility willingness: lower difficulties hesitate to deploy utility
         // and re-check after a short delay instead of throwing grenades immediately every window.
         if (this.difficulty.tacticalUtilityChance() < 1.0d
@@ -3203,21 +3331,35 @@ public final class BotBrain {
         }
         final List<ActiveSmokeSnapshot> smokes = this.collectActiveSmokes(bridge, arena, nowMs);
 
-        // 1. Self-cover smoke (C4 defuse/plant cover, under-fire disengage, or SMOKE_SPOT on our route).
+        // If CT is rushing a planted C4 with tight time (<= 14s), only allow a defuse cover smoke
+        // (and only if >= 9s remain), never stop to throw unrelated offensive utility.
+        final boolean ctUrgentDefuse = "CT".equals(self.team())
+                && arena.c4().state() == C4BotSnapshot.State.PLANTED
+                && arena.c4().remainingSeconds() <= 14;
+        if (ctUrgentDefuse) {
+            if (arena.c4().remainingSeconds() >= 9) {
+                return this.tryThrowSelfCoverSmoke(arena, self, navMesh, smokes, nowMs);
+            }
+            return false;
+        }
+
+        // 1. Self-cover smoke (C4 defuse/plant cover, under-fire disengage, or contested SMOKE_SPOT on our route).
         if (this.tryThrowSelfCoverSmoke(arena, self, navMesh, smokes, nowMs)) {
             return true;
         }
 
-        // 2. Intent-driven early FLASH_SPOT: if our planned path/goal is heading toward a
-        //    FLASH_SPOT, pop the flash as early as possible before walking into the angle,
-        //    provided it will not blind self or teammates.
-        if (navMesh != null && this.liveTicks >= 20
-                && this.tryThrowIntentFlashSpot(arena, self, navMesh)) {
+        // 2. Intent-driven early FLASH_SPOT: only when heading there during early contest,
+        //    near active threat intel, or into an uncleared area (never blindly flashing cleared empty lanes).
+        if (navMesh != null && this.liveTicks >= 40
+                && this.tryThrowIntentFlashSpot(arena, self, navMesh, nowMs)) {
             return true;
         }
 
-        // 3. Offensive utility toward last known enemy behind cover (7..32 blocks away).
-        if (this.lastKnownEnemyPos != null) {
+        // 3. Offensive utility toward a FRESH last-known enemy behind cover (7..32 blocks away).
+        final boolean freshEnemyPos = this.lastKnownEnemyPos != null
+                && ((nowMs - this.targetLastSeenMs) <= 5_000L
+                || (this.lastHeardCue != null && (this.tickCounter - this.lastHeardCue.tick()) <= 60));
+        if (freshEnemyPos) {
             final double d2 = horizontalDistSq(
                     this.bot.getX(), this.bot.getZ(),
                     this.lastKnownEnemyPos.x(), this.lastKnownEnemyPos.z());
@@ -3241,20 +3383,21 @@ public final class BotBrain {
             }
         }
 
-        // 4. Hand-authored offensive utility spots (HE_SPOT / MOLOTOV_SPOT).
-        if (navMesh != null && this.liveTicks >= 45) {
-            if (this.tryThrowAtFlaggedSpot(arena, self, navMesh, "HE_SPOT", "m67", false)) {
+        // 4. Hand-authored offensive utility spots (HE_SPOT / MOLOTOV_SPOT):
+        //    only throw when contested along our own early route OR supported by recent enemy intel.
+        if (navMesh != null && this.liveTicks >= 60) {
+            if (this.tryThrowAtFlaggedSpot(arena, self, navMesh, "HE_SPOT", "m67", false, nowMs)) {
                 return true;
             }
-            if (this.tryThrowAtFlaggedSpot(arena, self, navMesh, "MOLOTOV_SPOT", "molotov", true)) {
+            if (this.tryThrowAtFlaggedSpot(arena, self, navMesh, "MOLOTOV_SPOT", "molotov", true, nowMs)) {
                 return true;
             }
         }
 
         // 5. Difficulty-scaled proactive offensive utility toward active team callouts (8..26 blocks).
-        if (this.difficulty.useUtility() && this.liveTicks >= 50) {
+        if (this.difficulty.useUtility() && this.liveTicks >= 60) {
             final TeamIntel intel = TEAM_INTEL.get(arena.arenaName() + "|" + self.team());
-            if (intel != null && (nowMs - intel.timestampMs()) <= 8_000L) {
+            if (intel != null && (nowMs - intel.timestampMs()) <= 6_000L) {
                 final double d2 = horizontalDistSq(
                         this.bot.getX(), this.bot.getZ(), intel.pos().x(), intel.pos().z());
                 if (d2 >= 64.0d && d2 <= 676.0d) {
@@ -3342,11 +3485,15 @@ public final class BotBrain {
                 }
             }
         }
-        // (4) Authored SMOKE_SPOT that covers our own upcoming path/goal.
-        if (navMesh != null && this.liveTicks >= 25) {
+        // (4) Authored SMOKE_SPOT that covers our own upcoming path/goal during an active threat/contest.
+        final boolean earlyContest = this.liveTicks >= 40 && this.liveTicks <= 280;
+        final boolean c4Active = arena.c4().state() == C4BotSnapshot.State.PLANTED
+                || (arena.c4().state() == C4BotSnapshot.State.CARRIED
+                && self.uuid().equals(arena.c4().carrierId()));
+        if (navMesh != null && this.liveTicks >= 40) {
             final List<NavMesh.FlagCluster> clusters = navMesh.findFlagClusters("SMOKE_SPOT");
             for (final NavMesh.FlagCluster cluster : clusters) {
-                if (this.isClusterAlreadyThrown(cluster)) {
+                if (this.isSpotOnTeamCooldown(arena, self, "SMOKE_SPOT", cluster)) {
                     continue;
                 }
                 final double d2 = horizontalDistSq(
@@ -3354,7 +3501,11 @@ public final class BotBrain {
                 if (d2 < 49.0d || d2 > 900.0d) {
                     continue;
                 }
-                if (!this.isPathApproachingCluster(cluster, 9.5d)) {
+                if (!this.isPathApproachingCluster(cluster, 8.5d)) {
+                    continue;
+                }
+                if (!earlyContest && !c4Active && !recentlyHurt
+                        && !this.hasThreatNearPoint(arena, self, cluster.centerX(), cluster.centerZ(), 20.0d, nowMs)) {
                     continue;
                 }
                 final BotPosition target = new BotPosition(
@@ -3363,7 +3514,7 @@ public final class BotBrain {
                     continue;
                 }
                 if (this.tryBeginSolvedThrow(slot, target, "SPOT:SMOKE_SPOT", arena, self)) {
-                    this.markClusterThrown(cluster);
+                    this.markSpotThrownByTeam(arena, self, "SMOKE_SPOT", cluster);
                     return true;
                 }
             }
@@ -3373,13 +3524,14 @@ public final class BotBrain {
 
     /**
      * Treats {@code FLASH_SPOT} as a hint: "if the bot intends to go there next, throw a flash
-     * as early as possible before entering." Candidates are sorted farthest-first within range
-     * (9.5..34m) so the bot pops the flash ahead of time rather than in its own face.
+     * as early as possible before entering" — only when the area is genuinely contested or
+     * uncleared (never wasting flashes on empty lanes already cleared by teammates).
      */
     private boolean tryThrowIntentFlashSpot(
             final ArenaBotSnapshot arena,
             final BotPlayerSnapshot self,
-            final NavMesh navMesh
+            final NavMesh navMesh,
+            final long nowMs
     ) {
         final int slot = this.findThrowableSlot("flash");
         if (slot < 0) {
@@ -3389,9 +3541,10 @@ public final class BotBrain {
         if (clusters.isEmpty()) {
             return false;
         }
+        final boolean earlyContest = this.liveTicks <= 300;
         final List<NavMesh.FlagCluster> candidates = new java.util.ArrayList<>();
         for (final NavMesh.FlagCluster cluster : clusters) {
-            if (this.isClusterAlreadyThrown(cluster)) {
+            if (this.isSpotOnTeamCooldown(arena, self, "FLASH_SPOT", cluster)) {
                 continue;
             }
             final double d2 = horizontalDistSq(
@@ -3400,6 +3553,12 @@ public final class BotBrain {
                 continue;
             }
             if (!this.isPathApproachingCluster(cluster, 6.5d)) {
+                continue;
+            }
+            final boolean hasLocalThreat = this.hasThreatNearPoint(
+                    arena, self, cluster.centerX(), cluster.centerZ(), 16.0d, nowMs);
+            final boolean clusterUnclear = this.isClusterUncleared(arena, self, cluster, 200L);
+            if (!earlyContest && !hasLocalThreat && !clusterUnclear) {
                 continue;
             }
             candidates.add(cluster);
@@ -3415,7 +3574,7 @@ public final class BotBrain {
             final BotPosition target = new BotPosition(
                     cluster.centerX(), cluster.centerY(), cluster.centerZ());
             if (this.tryBeginSolvedThrow(slot, target, "SPOT:FLASH_SPOT", arena, self)) {
-                this.markClusterThrown(cluster);
+                this.markSpotThrownByTeam(arena, self, "FLASH_SPOT", cluster);
                 return true;
             }
         }
@@ -3466,7 +3625,8 @@ public final class BotBrain {
             final NavMesh navMesh,
             final String spotFlag,
             final String throwableKeyword,
-            final boolean skipIfBurning
+            final boolean skipIfBurning,
+            final long nowMs
     ) {
         final int slot = this.findThrowableSlot(throwableKeyword);
         if (slot < 0) {
@@ -3476,15 +3636,24 @@ public final class BotBrain {
         if (clusters.isEmpty()) {
             return false;
         }
+        final boolean earlyContest = this.liveTicks >= 60 && this.liveTicks <= 280;
         final int startIdx = this.random.nextInt(clusters.size());
         for (int i = 0; i < clusters.size(); i++) {
             final NavMesh.FlagCluster cluster = clusters.get((startIdx + i) % clusters.size());
-            if (this.isClusterAlreadyThrown(cluster)) {
+            if (this.isSpotOnTeamCooldown(arena, self, spotFlag, cluster)) {
                 continue;
             }
             final double d2 = horizontalDistSq(
                     this.bot.getX(), this.bot.getZ(), cluster.centerX(), cluster.centerZ());
             if (d2 < 49.0d || d2 > 1156.0d) {
+                continue;
+            }
+            // Only throw HE_SPOT / MOLOTOV_SPOT if there is actual enemy intel near the spot,
+            // OR during the opening contest window along this bot's own push/hold lane.
+            final boolean supportedByIntel = this.hasThreatNearPoint(
+                    arena, self, cluster.centerX(), cluster.centerZ(), 12.0d, nowMs);
+            final boolean earlyOnOwnLane = earlyContest && this.isPathApproachingCluster(cluster, 10.0d);
+            if (!supportedByIntel && !earlyOnOwnLane) {
                 continue;
             }
             final BotPosition target = new BotPosition(
@@ -3493,11 +3662,114 @@ public final class BotBrain {
                 continue;
             }
             if (this.tryBeginSolvedThrow(slot, target, "SPOT:" + spotFlag, arena, self)) {
-                this.markClusterThrown(cluster);
+                this.markSpotThrownByTeam(arena, self, spotFlag, cluster);
                 return true;
             }
         }
         return false;
+    }
+
+    private static boolean hasLivingEnemy(final ArenaBotSnapshot arena, final BotPlayerSnapshot self) {
+        if (arena == null || self == null) {
+            return false;
+        }
+        for (final BotPlayerSnapshot p : arena.players()) {
+            if (p.alive() && !p.spectator() && p.connected()
+                    && !p.team().equals(self.team()) && !"NONE".equals(p.team())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean hasThreatNearPoint(
+            final ArenaBotSnapshot arena,
+            final BotPlayerSnapshot self,
+            final double x,
+            final double z,
+            final double radius,
+            final long nowMs
+    ) {
+        final double rSq = radius * radius;
+        if (this.lastKnownEnemyPos != null
+                && (nowMs - this.targetLastSeenMs) <= 8_000L
+                && horizontalDistSq(this.lastKnownEnemyPos.x(), this.lastKnownEnemyPos.z(), x, z) <= rSq) {
+            return true;
+        }
+        if (this.lastHeardCue != null
+                && (this.tickCounter - this.lastHeardCue.tick()) <= 100
+                && horizontalDistSq(this.lastHeardCue.pos().x(), this.lastHeardCue.pos().z(), x, z) <= rSq) {
+            return true;
+        }
+        if (arena != null && self != null) {
+            final TeamIntel intel = TEAM_INTEL.get(arena.arenaName() + "|" + self.team());
+            if (intel != null && (nowMs - intel.timestampMs()) <= 8_000L
+                    && horizontalDistSq(intel.pos().x(), intel.pos().z(), x, z) <= rSq) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean isClusterUncleared(
+            final ArenaBotSnapshot arena,
+            final BotPlayerSnapshot self,
+            final NavMesh.FlagCluster cluster,
+            final long staleTicks
+    ) {
+        if (arena == null || self == null) {
+            return true;
+        }
+        final java.util.concurrent.ConcurrentHashMap<Integer, Long> clearedMap =
+                TEAM_CLEARED_AREAS.get(arena.arenaName() + "|" + self.team());
+        if (clearedMap == null) {
+            return true;
+        }
+        final long gameTick = this.bot.serverLevel().getGameTime();
+        for (final org.cubedstrike.bot.nav.NavArea a : cluster.areas()) {
+            final Long last = clearedMap.get(a.id());
+            if (last == null || (gameTick - last) >= staleTicks) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean isSpotOnTeamCooldown(
+            final ArenaBotSnapshot arena,
+            final BotPlayerSnapshot self,
+            final String spotFlag,
+            final NavMesh.FlagCluster cluster
+    ) {
+        if (this.isClusterAlreadyThrown(cluster)) {
+            return true;
+        }
+        if (arena == null || self == null) {
+            return false;
+        }
+        final java.util.concurrent.ConcurrentHashMap<String, Long> teamMap =
+                TEAM_SPOT_THROWN_TICK.get(arena.arenaName() + "|" + self.team());
+        if (teamMap == null) {
+            return false;
+        }
+        final Long last = teamMap.get(spotFlag + "|" + cluster.colorId());
+        return last != null && (this.bot.serverLevel().getGameTime() - last) < 400L;
+    }
+
+    private void markSpotThrownByTeam(
+            final ArenaBotSnapshot arena,
+            final BotPlayerSnapshot self,
+            final String spotFlag,
+            final NavMesh.FlagCluster cluster
+    ) {
+        this.markClusterThrown(cluster);
+        if (arena == null || self == null) {
+            return;
+        }
+        TEAM_SPOT_THROWN_TICK.computeIfAbsent(
+                arena.arenaName() + "|" + self.team(),
+                ignored -> new java.util.concurrent.ConcurrentHashMap<>())
+                .put(spotFlag + "|" + cluster.colorId(), this.bot.serverLevel().getGameTime());
     }
 
     private boolean tryBeginSolvedThrow(
@@ -3615,6 +3887,499 @@ public final class BotBrain {
             }
         }
         return false;
+    }
+
+    /**
+     * Local auditory perception (strictly range-bounded, never global):
+     * detects nearby enemy gunshots (live bullet projectiles), reloads, local C4 plant/defuse
+     * audio, footsteps, and nearby grenade throws/bounces.
+     */
+    private void scanAuditoryCues(final ArenaBotSnapshot arena, final BotPlayerSnapshot self) {
+        final int scanInterval = this.difficulty == BotDifficulty.GOD ? 1 : 3;
+        if (this.tickCounter - this.lastAudioScanTick < scanInterval) {
+            return;
+        }
+        this.lastAudioScanTick = this.tickCounter;
+        if (arena == null || self == null || "NONE".equals(self.team())) {
+            return;
+        }
+        final ServerLevel level = this.bot.serverLevel();
+        SoundCue bestCue = null;
+
+        // 1. Local C4 plant / defuse audio (strictly local radius, never global).
+        final double objRange = this.difficulty.objectiveHearingRange();
+        final double objRangeSq = objRange * objRange;
+        if (objRange > 0.0d) {
+            for (final BotPlayerSnapshot other : arena.players()) {
+                if (!other.alive() || other.spectator() || !other.connected()
+                        || other.team().equals(self.team()) || "NONE".equals(other.team())) {
+                    continue;
+                }
+                final double d2 = horizontalDistSq(this.bot.getX(), this.bot.getZ(), other.x(), other.z());
+                if (d2 > objRangeSq || Math.abs(other.y() - this.bot.getY()) > 4.5d) {
+                    continue;
+                }
+                final net.minecraft.world.entity.Entity e = level.getEntity(other.uuid());
+                if (!(e instanceof net.minecraft.server.level.ServerPlayer enemyPlayer)) {
+                    continue;
+                }
+                // CT hearing a nearby T actively planting C4 (consuming golden apple).
+                final boolean planting = "T".equals(other.team())
+                        && enemyPlayer.isUsingItem()
+                        && enemyPlayer.getUseItem().is(net.minecraft.world.item.Items.GOLDEN_APPLE);
+                // T hearing a nearby CT actively defusing planted C4 (holding pickaxe/defuser at C4).
+                final boolean defusing = "CT".equals(other.team())
+                        && arena.c4().state() == C4BotSnapshot.State.PLANTED
+                        && arena.c4().position() != null
+                        && horizontalDistSq(other.x(), other.z(),
+                                arena.c4().position().x(), arena.c4().position().z()) <= 14.0d
+                        && (enemyPlayer.getInventory().selected == 7
+                                || enemyPlayer.swinging
+                                || (enemyPlayer instanceof CsBotPlayer botEnemy && botEnemy.isMiningBlock()));
+                if (planting || defusing) {
+                    bestCue = new SoundCue(other.position(), SoundKind.PLANT_OR_DEFUSE,
+                            this.tickCounter, other.uuid());
+                    break;
+                }
+            }
+        }
+
+        // 2. Close-range enemy reload audio (high-tier bots push aggressively on reload sound).
+        final double reloadRange = this.difficulty.reloadHearingRange();
+        if (bestCue == null && reloadRange > 0.0d) {
+            final double reloadRangeSq = reloadRange * reloadRange;
+            for (final BotPlayerSnapshot other : arena.players()) {
+                if (!other.alive() || other.spectator() || !other.connected()
+                        || other.team().equals(self.team()) || "NONE".equals(other.team())) {
+                    continue;
+                }
+                final double d2 = horizontalDistSq(this.bot.getX(), this.bot.getZ(), other.x(), other.z());
+                if (d2 > reloadRangeSq || Math.abs(other.y() - this.bot.getY()) > 4.0d) {
+                    continue;
+                }
+                final net.minecraft.world.entity.Entity e = level.getEntity(other.uuid());
+                if (e instanceof net.minecraft.server.level.ServerPlayer enemyPlayer
+                        && this.weapons.isReloading(enemyPlayer)) {
+                    bestCue = new SoundCue(other.position(), SoundKind.RELOAD, this.tickCounter, other.uuid());
+                    break;
+                }
+            }
+        }
+
+        // 3. Gunshot audio: detect both newly fired bullet projectiles AND magazine ammo drops
+        //    (human players' high-velocity TaCZ bullets can hit & despawn within 1 tick).
+        final double gunRange = this.difficulty.gunshotHearingRange();
+        if (bestCue == null && gunRange > 0.0d) {
+            final double gunRangeSq = gunRange * gunRange;
+            double closestGunSq = gunRangeSq;
+            for (final BotPlayerSnapshot other : arena.players()) {
+                if (!other.alive() || other.spectator() || !other.connected()
+                        || other.team().equals(self.team()) || "NONE".equals(other.team())) {
+                    continue;
+                }
+                final net.minecraft.world.entity.Entity e = level.getEntity(other.uuid());
+                if (e instanceof net.minecraft.server.level.ServerPlayer enemyPlayer) {
+                    final ItemStack held = enemyPlayer.getMainHandItem();
+                    final int ammo = this.weapons.isGun(held) ? this.weapons.currentMagazineAmmo(held) : -1;
+                    final Integer prevAmmo = this.lastObservedEnemyAmmo.put(other.uuid(), ammo);
+                    if (ammo >= 0 && prevAmmo != null && prevAmmo > ammo) {
+                        final double d2 = horizontalDistSq(this.bot.getX(), this.bot.getZ(), other.x(), other.z());
+                        if (d2 < closestGunSq) {
+                            closestGunSq = d2;
+                            bestCue = new SoundCue(other.position(), SoundKind.GUNSHOT,
+                                    this.tickCounter, other.uuid());
+                        }
+                    }
+                }
+            }
+            if (bestCue == null) {
+                final List<Projectile> bullets = level.getEntitiesOfClass(
+                        Projectile.class,
+                        this.bot.getBoundingBox().inflate(gunRange),
+                        p -> p.isAlive() && p.tickCount <= 6 && !isLrtThrowable(p));
+                for (final Projectile bullet : bullets) {
+                    final net.minecraft.world.entity.Entity owner = bullet.getOwner();
+                    if (owner == null || owner.getUUID().equals(self.uuid())) {
+                        continue;
+                    }
+                    final BotPlayerSnapshot shooter = findPlayer(arena, owner.getUUID());
+                    if (shooter == null || !shooter.alive() || shooter.spectator()
+                            || shooter.team().equals(self.team()) || "NONE".equals(shooter.team())) {
+                        continue;
+                    }
+                    final double d2 = horizontalDistSq(this.bot.getX(), this.bot.getZ(), shooter.x(), shooter.z());
+                    if (d2 < closestGunSq) {
+                        closestGunSq = d2;
+                        bestCue = new SoundCue(shooter.position(), SoundKind.GUNSHOT,
+                                this.tickCounter, shooter.uuid());
+                    }
+                }
+            }
+        }
+
+        // 4. Close-range enemy footsteps: track actual position displacement between scans
+        //    (real ServerPlayer entities do not populate server-side deltaMovement while walking).
+        final double footRange = this.difficulty.hearingEnabled() ? this.difficulty.hearingRange() : 0.0d;
+        final double footRangeSq = footRange * footRange;
+        double closestFootSq = footRangeSq;
+        for (final BotPlayerSnapshot other : arena.players()) {
+            if (!other.alive() || other.spectator() || !other.connected()
+                    || other.team().equals(self.team()) || "NONE".equals(other.team())) {
+                continue;
+            }
+            final double[] prev = this.lastObservedEnemyPos.put(
+                    other.uuid(), new double[]{other.x(), other.y(), other.z()});
+            if (bestCue != null || footRange <= 0.0d || other.sneaking() || prev == null) {
+                continue;
+            }
+            final double moveDx = other.x() - prev[0];
+            final double moveDy = other.y() - prev[1];
+            final double moveDz = other.z() - prev[2];
+            final boolean moved = (moveDx * moveDx + moveDz * moveDz) > 0.02d || Math.abs(moveDy) > 0.25d;
+            if (!moved) {
+                continue;
+            }
+            final double d2 = horizontalDistSq(this.bot.getX(), this.bot.getZ(), other.x(), other.z());
+            if (d2 < closestFootSq && Math.abs(other.y() - this.bot.getY()) <= 3.5d) {
+                closestFootSq = d2;
+                bestCue = new SoundCue(other.position(), SoundKind.FOOTSTEP,
+                        this.tickCounter, other.uuid());
+            }
+        }
+
+        if (bestCue == null) {
+            return;
+        }
+        this.lastHeardCue = bestCue;
+
+        // Tactical reaction to audio cues:
+        // - PLANT_OR_DEFUSE: always interrupt passive camp and contest immediately!
+        // - RELOAD: high-tier bots with ammo/HP push the reloading enemy!
+        // - GUNSHOT: alert team intel and orient toward close firefights.
+        if (bestCue.kind() == SoundKind.PLANT_OR_DEFUSE) {
+            this.lastKnownEnemyPos = bestCue.pos();
+            this.releaseReservedSpot();
+            reportTeamIntel(arena, self.team(), bestCue.pos(), self.uuid(), false);
+        } else if (bestCue.kind() == SoundKind.RELOAD && this.difficulty.isHighTier()) {
+            final ItemStack held = this.bot.getMainHandItem();
+            final int ammo = this.weapons.isGun(held) ? this.weapons.currentMagazineAmmo(held) : 0;
+            if (ammo > 0 && this.bot.getHealth() >= 10.0f) {
+                this.lastKnownEnemyPos = bestCue.pos();
+                this.releaseReservedSpot();
+            }
+        } else if (bestCue.kind() == SoundKind.GUNSHOT) {
+            final double d2 = horizontalDistSq(
+                    this.bot.getX(), this.bot.getZ(), bestCue.pos().x(), bestCue.pos().z());
+            if (d2 <= 22.0d * 22.0d && this.lastKnownEnemyPos == null) {
+                this.lastKnownEnemyPos = bestCue.pos();
+            }
+            reportTeamIntel(arena, self.team(), bestCue.pos(), self.uuid(), false);
+        } else if (bestCue.kind() == SoundKind.FOOTSTEP && this.lastKnownEnemyPos == null
+                && !this.isHoldingStaticCampSpot(null)) {
+            this.watchYaw = AimController.computeYaw(
+                    bestCue.pos().x() - this.bot.getX(),
+                    bestCue.pos().z() - this.bot.getZ());
+        }
+    }
+
+    /**
+     * Turns 180 degrees away from an incoming visible flashbang right before detonation to
+     * escape LRTactical's 85-degree blind cone (scaled by difficulty reaction & probability).
+     */
+    private boolean tryTurnAwayFromIncomingFlash(
+            final List<ActiveSmokeSnapshot> smokes,
+            final long nowMs
+    ) {
+        final double dodgeChance = this.difficulty.flashDodgeChance();
+        if (dodgeChance <= 0.0d) {
+            return false;
+        }
+        final int minAge = this.difficulty.flashDodgeMinAgeTicks();
+        final ServerLevel level = this.bot.serverLevel();
+        final Vec3 eye = this.bot.getEyePosition();
+        final List<Projectile> flashes = level.getEntitiesOfClass(
+                Projectile.class,
+                this.bot.getBoundingBox().inflate(28.0d),
+                p -> p.isAlive() && p.tickCount >= minAge && isFlashGrenadeEntity(p));
+        if (flashes.isEmpty()) {
+            return false;
+        }
+        for (final Projectile flash : flashes) {
+            final boolean willDodge = this.flashDodgeDecisions.computeIfAbsent(
+                    flash.getUUID(), ignored -> this.random.nextDouble() < dodgeChance);
+            if (!willDodge) {
+                continue;
+            }
+            final Vec3 flashPos = new Vec3(flash.getX(), flash.getY() + 1.0d, flash.getZ());
+            if (eye.distanceToSqr(flashPos) > 28.0d * 28.0d) {
+                continue;
+            }
+            if (isOccludedBySmoke(eye, flashPos, smokes, nowMs) || !this.hasLineOfSight(level, eye, flashPos)) {
+                continue;
+            }
+            final float yawToFlash = AimController.computeYaw(
+                    flashPos.x - eye.x, flashPos.z - eye.z);
+            // Already turned safely away (> 110 deg from flash): hold look away until it pops.
+            final float awayYaw = AimController.wrapDegrees(yawToFlash + 180.0f);
+            this.aim.stepToward(
+                    awayYaw, 15.0f,
+                    Math.max(720.0f, this.difficulty.maxTurnSpeedDegPerSec() * 1.6f),
+                    0.0f, null);
+            this.bot.input().yaw = this.aim.yaw();
+            this.bot.input().pitch = this.aim.pitch();
+            this.weapons.setAiming(this.bot, false);
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Detects a nearby armed HE/sticky grenade within blast danger radius (< 6.5m) so the bot
+     * can sprint out of the blast zone before detonation.
+     */
+    private BotPosition findIncomingHeThreat() {
+        final double dodgeChance = this.difficulty.heDodgeChance();
+        if (dodgeChance <= 0.0d) {
+            return null;
+        }
+        final ServerLevel level = this.bot.serverLevel();
+        final List<Projectile> hes = level.getEntitiesOfClass(
+                Projectile.class,
+                this.bot.getBoundingBox().inflate(8.0d),
+                p -> p.isAlive() && p.tickCount >= 8 && isExplosiveGrenadeEntity(p));
+        if (hes.isEmpty()) {
+            return null;
+        }
+        for (final Projectile he : hes) {
+            if (Math.abs(he.getY() - this.bot.getY()) > 3.0d) {
+                continue;
+            }
+            final double d2 = horizontalDistSq(this.bot.getX(), this.bot.getZ(), he.getX(), he.getZ());
+            if (d2 > 6.5d * 6.5d) {
+                continue;
+            }
+            final boolean willDodge = this.heDodgeDecisions.computeIfAbsent(
+                    he.getUUID(), ignored -> this.random.nextDouble() < dodgeChance);
+            if (willDodge) {
+                return new BotPosition(he.getX(), he.getY(), he.getZ());
+            }
+        }
+        return null;
+    }
+
+    private void evacuateHeThreat(final BotPosition hePos, final NavMesh navMesh) {
+        final BotInputState input = this.bot.input();
+        if (navMesh != null) {
+            BotPosition bestSafe = null;
+            double bestDistSq = Double.MAX_VALUE;
+            for (final org.cubedstrike.bot.nav.NavArea area : navMesh.areas()) {
+                if (area.flags().contains("AVOID") || Math.abs(area.y() - this.bot.getY()) > 2.0d) {
+                    continue;
+                }
+                final double heDistSq = horizontalDistSq(
+                        area.centerX(), area.centerZ(), hePos.x(), hePos.z());
+                if (heDistSq < 7.5d * 7.5d) {
+                    continue;
+                }
+                if (this.isPositionInFire(area.centerX(), area.y(), area.centerZ(), 0.5d)) {
+                    continue;
+                }
+                final double myDistSq = horizontalDistSq(
+                        this.bot.getX(), this.bot.getZ(), area.centerX(), area.centerZ());
+                if (myDistSq < bestDistSq && myDistSq <= 144.0d) {
+                    bestDistSq = myDistSq;
+                    bestSafe = new BotPosition(area.centerX(), area.y(), area.centerZ());
+                }
+            }
+            if (bestSafe != null) {
+                final double dx = bestSafe.x() - this.bot.getX();
+                final double dz = bestSafe.z() - this.bot.getZ();
+                final float yaw = AimController.computeYaw(dx, dz);
+                this.aim.stepToward(yaw, 0.0f, this.difficulty.maxTurnSpeedDegPerSec(), 0.0f, null);
+                input.yaw = this.aim.yaw();
+                input.pitch = 0.0f;
+                this.applyWorldMoveInput(dx, dz, input, 1.0f);
+                input.sprinting = true;
+                input.sneaking = false;
+                input.jumping = false;
+                this.handleDynamicObstacleAhead(dx, dz, input);
+                return;
+            }
+        }
+        final double dx = this.bot.getX() - hePos.x();
+        final double dz = this.bot.getZ() - hePos.z();
+        final double len = Math.sqrt(dx * dx + dz * dz);
+        final double ux = len > 0.05d ? dx / len : 1.0d;
+        final double uz = len > 0.05d ? dz / len : 0.0d;
+        final float yaw = AimController.computeYaw(ux, uz);
+        this.aim.stepToward(yaw, 0.0f, this.difficulty.maxTurnSpeedDegPerSec(), 0.0f, null);
+        input.yaw = this.aim.yaw();
+        input.pitch = 0.0f;
+        this.applyWorldMoveInput(ux, uz, input, 1.0f);
+        input.sprinting = true;
+        input.sneaking = false;
+        input.jumping = false;
+    }
+
+    /**
+     * Marks NavAreas currently inside this bot's unobstructed forward vision cone as cleared
+     * in shared team visibility memory so teammates coordinate angle clearing.
+     */
+    private void recordVisibleClearedAreas(
+            final ArenaBotSnapshot arena,
+            final BotPlayerSnapshot self,
+            final NavMesh navMesh,
+            final List<ActiveSmokeSnapshot> smokes,
+            final long nowMs
+    ) {
+        if (this.difficulty.areaClearMemoryTicks() <= 0L || arena == null || self == null
+                || "NONE".equals(self.team())) {
+            return;
+        }
+        final int interval = this.difficulty == BotDifficulty.GOD ? 2 : 5;
+        if (this.tickCounter - this.lastAreaClearUpdateTick < interval) {
+            return;
+        }
+        this.lastAreaClearUpdateTick = this.tickCounter;
+        final ServerLevel level = this.bot.serverLevel();
+        final long gameTick = level.getGameTime();
+        final java.util.concurrent.ConcurrentHashMap<Integer, Long> clearedMap =
+                TEAM_CLEARED_AREAS.computeIfAbsent(
+                        arena.arenaName() + "|" + self.team(),
+                        ignored -> new java.util.concurrent.ConcurrentHashMap<>());
+        final Vec3 eye = this.bot.getEyePosition();
+        final float myYaw = this.bot.getYRot();
+        int rayBudget = 10;
+        for (final org.cubedstrike.bot.nav.NavArea area : navMesh.areas()) {
+            if (rayBudget <= 0) {
+                break;
+            }
+            if (Math.abs(area.y() - this.bot.getY()) > 3.0d) {
+                continue;
+            }
+            final double dx = area.centerX() - eye.x;
+            final double dz = area.centerZ() - eye.z;
+            final double d2 = dx * dx + dz * dz;
+            if (d2 > 22.0d * 22.0d) {
+                continue;
+            }
+            if (d2 > 4.0d) {
+                final float yawToArea = AimController.computeYaw(dx, dz);
+                if (!AimController.isWithinYawCone(myYaw, yawToArea, 55.0f)) {
+                    continue;
+                }
+            }
+            // Skip areas already refreshed in the last 20 ticks to save raycasts.
+            final Long prev = clearedMap.get(area.id());
+            if (prev != null && (gameTick - prev) < 20L) {
+                continue;
+            }
+            final Vec3 target = new Vec3(area.centerX(), area.y() + 1.3d, area.centerZ());
+            rayBudget--;
+            if (!isOccludedBySmoke(eye, target, smokes, nowMs) && this.hasLineOfSight(level, eye, target)) {
+                clearedMap.put(area.id(), gameTick);
+            }
+        }
+    }
+
+    /**
+     * Picks the highest-priority uncleared NavArea (corner / pocket / unseen lane) within
+     * line of sight so the bot systematically checks angles instead of walking blindly forward.
+     */
+    private Float findUnclearAngleYaw(
+            final ArenaBotSnapshot arena,
+            final NavMesh navMesh,
+            final Float forwardConeYaw
+    ) {
+        final long staleTicks = this.difficulty.areaClearMemoryTicks();
+        if (staleTicks <= 0L || arena == null || navMesh == null) {
+            return null;
+        }
+        final BotPlayerSnapshot self = findPlayer(arena, this.bot.getUUID());
+        if (self == null || "NONE".equals(self.team())) {
+            return null;
+        }
+        final ServerLevel level = this.bot.serverLevel();
+        final long gameTick = level.getGameTime();
+        final java.util.concurrent.ConcurrentHashMap<Integer, Long> clearedMap =
+                TEAM_CLEARED_AREAS.get(arena.arenaName() + "|" + self.team());
+        final Vec3 eye = this.bot.getEyePosition();
+        final double maxDist = this.difficulty.isHighTier() ? 22.0d : 16.0d;
+        final double maxDistSq = maxDist * maxDist;
+
+        Float bestYaw = null;
+        double bestPriority = -1.0d;
+        int rayBudget = 12;
+
+        for (final org.cubedstrike.bot.nav.NavArea area : navMesh.areas()) {
+            if (rayBudget <= 0) {
+                break;
+            }
+            if (area.flags().contains("AVOID") || Math.abs(area.y() - this.bot.getY()) > 3.0d) {
+                continue;
+            }
+            final double dx = area.centerX() - eye.x;
+            final double dz = area.centerZ() - eye.z;
+            final double d2 = dx * dx + dz * dz;
+            if (d2 < 16.0d || d2 > maxDistSq) {
+                continue;
+            }
+            final float yaw = AimController.computeYaw(dx, dz);
+            if (forwardConeYaw != null && !AimController.isWithinYawCone(forwardConeYaw, yaw, 70.0f)) {
+                continue;
+            }
+            final Long lastCleared = clearedMap == null ? null : clearedMap.get(area.id());
+            final long age = lastCleared == null ? staleTicks * 2L : (gameTick - lastCleared);
+            if (age < staleTicks) {
+                continue;
+            }
+            // Prefer corner/pocket areas (fewer connections) and closer unseen threats.
+            final double cornerBonus = area.connections().size() <= 2 ? 1.45d : 1.0d;
+            final double priority = (Math.min(age, staleTicks * 3L) / (double) staleTicks)
+                    * cornerBonus / Math.sqrt(d2);
+            if (priority <= bestPriority) {
+                continue;
+            }
+            rayBudget--;
+            final Vec3 target = new Vec3(area.centerX(), area.y() + 1.3d, area.centerZ());
+            if (this.hasLineOfSight(level, eye, target)) {
+                bestPriority = priority;
+                bestYaw = yaw;
+            }
+        }
+        return bestYaw;
+    }
+
+    private static boolean isLrtThrowable(final Projectile projectile) {
+        final String cls = projectile.getClass().getName();
+        return cls.contains("lrtactical") || cls.contains("GrenadeEntity") || cls.contains("ThrowableItemEntity");
+    }
+
+    private static boolean isFlashGrenadeEntity(final Projectile projectile) {
+        final String cls = projectile.getClass().getName();
+        if (cls.contains("StunGrenadeEntity")) {
+            return true;
+        }
+        final net.minecraft.resources.ResourceLocation id =
+                BuiltInRegistries.ENTITY_TYPE.getKey(projectile.getType());
+        return id != null && id.toString().contains("stun_grenade");
+    }
+
+    private static boolean isExplosiveGrenadeEntity(final Projectile projectile) {
+        final String cls = projectile.getClass().getName();
+        if (cls.contains("GrenadeEntity")
+                && !cls.contains("SmokeGrenadeEntity")
+                && !cls.contains("StunGrenadeEntity")
+                && !cls.contains("EffectCloudGrenadeEntity")) {
+            return true;
+        }
+        final net.minecraft.resources.ResourceLocation id =
+                BuiltInRegistries.ENTITY_TYPE.getKey(projectile.getType());
+        if (id == null) {
+            return false;
+        }
+        final String key = id.toString();
+        return key.contains("explode_grenade") || key.contains("sticky_grenade");
     }
 
     private boolean hasBlindedMobEffect() {

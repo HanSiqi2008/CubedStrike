@@ -147,6 +147,76 @@ public enum BotDifficulty {
         return this.ambushDisciplineChance;
     }
 
+    public double gunshotHearingRange() {
+        return switch (this) {
+            case SIMPLE -> 14.0d;
+            case NORMAL -> 24.0d;
+            case HARD -> 32.0d;
+            case PROFESSIONAL -> 40.0d;
+            case GOD -> 52.0d;
+        };
+    }
+
+    public double reloadHearingRange() {
+        return switch (this) {
+            case SIMPLE -> 0.0d;
+            case NORMAL -> 10.0d;
+            case HARD -> 14.0d;
+            case PROFESSIONAL -> 18.0d;
+            case GOD -> 22.0d;
+        };
+    }
+
+    public double objectiveHearingRange() {
+        return switch (this) {
+            case SIMPLE -> 8.0d;
+            case NORMAL -> 13.0d;
+            case HARD -> 17.0d;
+            case PROFESSIONAL -> 20.0d;
+            case GOD -> 24.0d;
+        };
+    }
+
+    public double flashDodgeChance() {
+        return switch (this) {
+            case SIMPLE -> 0.0d;
+            case NORMAL -> 0.45d;
+            case HARD -> 0.80d;
+            case PROFESSIONAL -> 0.95d;
+            case GOD -> 1.00d;
+        };
+    }
+
+    public int flashDodgeMinAgeTicks() {
+        return switch (this) {
+            case SIMPLE -> 999;
+            case NORMAL -> 18;
+            case HARD -> 10;
+            case PROFESSIONAL -> 6;
+            case GOD -> 3;
+        };
+    }
+
+    public double heDodgeChance() {
+        return switch (this) {
+            case SIMPLE -> 0.20d;
+            case NORMAL -> 0.55d;
+            case HARD -> 0.85d;
+            case PROFESSIONAL -> 0.95d;
+            case GOD -> 1.00d;
+        };
+    }
+
+    public long areaClearMemoryTicks() {
+        return switch (this) {
+            case SIMPLE -> 0L;
+            case NORMAL -> 240L;
+            case HARD -> 180L;
+            case PROFESSIONAL -> 150L;
+            case GOD -> 120L;
+        };
+    }
+
     public boolean isHighTier() {
         return this == HARD || this == PROFESSIONAL || this == GOD;
     }

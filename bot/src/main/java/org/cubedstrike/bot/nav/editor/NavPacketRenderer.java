@@ -75,7 +75,6 @@ public final class NavPacketRenderer {
             viewer.connection.send(new ClientboundRemoveEntitiesPacket(ids));
         }
     }
-
     public static void clearDebug(final ServerPlayer viewer, final NavEditorSession session) {
         final List<Integer> segIds = session.debugSegmentIds();
         final List<Integer> cubeIds = session.debugCubeIds();
@@ -100,6 +99,248 @@ public final class NavPacketRenderer {
         if (viewer != null && viewer.connection != null) {
             viewer.connection.send(new ClientboundRemoveEntitiesPacket(ids));
         }
+    }
+
+    public static void clearMemory(final ServerPlayer viewer, final NavEditorSession session) {
+        final List<Integer> plateIds = session.memoryPlateIds();
+        final List<Integer> textIds = session.memoryTextIds();
+        if (plateIds.isEmpty() && textIds.isEmpty()) {
+            return;
+        }
+        final int[] ids = new int[plateIds.size() + textIds.size()];
+        int k = 0;
+        for (final int id : plateIds) {
+            ids[k++] = id;
+        }
+        for (final int id : textIds) {
+            ids[k++] = id;
+        }
+        plateIds.clear();
+        textIds.clear();
+        if (viewer != null && viewer.connection != null) {
+            viewer.connection.send(new ClientboundRemoveEntitiesPacket(ids));
+        }
+    }
+
+    /**
+     * Renders live team visibility memory (NavAreas colored green/yellow/red by how recently
+     * cleared by the team), shared team intel callouts, and recent per-bot auditory cues.
+     */
+    public static void renderMemoryTick(
+            final ServerPlayer viewer,
+            final String arenaName,
+            final ArenaBotSnapshot snapshot,
+            final NavMesh mesh,
+            final java.util.Collection<BotManager.ManagedBot> bots,
+            final NavEditorSession session
+    ) {
+        if (viewer == null || viewer.connection == null || mesh == null) {
+            return;
+        }
+        final ServerLevel level = viewer.serverLevel();
+        String team = session.memoryTeam();
+        if ("AUTO".equalsIgnoreCase(team)) {
+            team = "CT";
+            if (snapshot != null) {
+                for (final BotPlayerSnapshot p : snapshot.players()) {
+                    if (p.uuid().equals(viewer.getUUID()) && ("CT".equals(p.team()) || "T".equals(p.team()))) {
+                        team = p.team();
+                        break;
+                    }
+                }
+            }
+        }
+        final String resolvedTeam = team.toUpperCase(java.util.Locale.ROOT);
+        final Map<Integer, Long> clearedMap = BotBrain.teamClearedAreasSnapshot(arenaName, resolvedTeam);
+        final long gameTick = level.getGameTime();
+
+        final List<Integer> platePool = session.memoryPlateIds();
+        final List<Integer> textPool = session.memoryTextIds();
+        final int[] cursors = new int[]{0, 0}; // [0]=plateCursor, [1]=textCursor
+
+        // 1. Render nearest <= 90 NavAreas within 36 blocks colored by team clearance freshness.
+        final List<NavArea> nearby = new ArrayList<>();
+        for (final NavArea area : mesh.areas()) {
+            final double dx = area.centerX() - viewer.getX();
+            final double dz = area.centerZ() - viewer.getZ();
+            if (dx * dx + dz * dz <= 36.0d * 36.0d && Math.abs(area.y() - viewer.getY()) <= 14.0d) {
+                nearby.add(area);
+            }
+        }
+        nearby.sort((a, b) -> Double.compare(
+                Math.pow(a.centerX() - viewer.getX(), 2) + Math.pow(a.centerZ() - viewer.getZ(), 2),
+                Math.pow(b.centerX() - viewer.getX(), 2) + Math.pow(b.centerZ() - viewer.getZ(), 2)));
+        final int maxAreas = Math.min(90, nearby.size());
+        for (int i = 0; i < maxAreas; i++) {
+            final NavArea area = nearby.get(i);
+            final Long lastCleared = clearedMap.get(area.id());
+            final long age = lastCleared == null ? Long.MAX_VALUE : Math.max(0L, gameTick - lastCleared);
+            final String blockId;
+            final int glowColor;
+            if (age < 100L) {
+                blockId = "minecraft:lime_stained_glass";
+                glowColor = 0x55FF55;
+            } else if (age < 200L) {
+                blockId = "minecraft:yellow_stained_glass";
+                glowColor = 0xFFFF55;
+            } else {
+                blockId = "minecraft:red_stained_glass";
+                glowColor = 0xFF4444;
+            }
+            final float sx = Math.max(0.8f, (area.maxX() - area.minX() + 1) - 0.08f);
+            final float sz = Math.max(0.8f, (area.maxZ() - area.minZ() + 1) - 0.08f);
+            upsertMemoryPlate(
+                    viewer, level,
+                    area.minX() + 0.04d, area.y() + 0.03d, area.minZ() + 0.04d,
+                    sx, 0.04f, sz,
+                    blockId, glowColor, platePool, cursors);
+        }
+
+        // 2. Shared team intel callout marker.
+        final BotBrain.TeamIntelSnapshot intel = BotBrain.teamIntelSnapshot(arenaName, resolvedTeam);
+        if (intel != null) {
+            final BotPosition p = intel.pos();
+            upsertMemoryPlate(
+                    viewer, level,
+                    p.x() - 0.22d, p.y() + 0.25d, p.z() - 0.22d,
+                    0.44f, 0.44f, 0.44f,
+                    "minecraft:magenta_concrete", 0xFF55FF, platePool, cursors);
+            final String label = String.format(java.util.Locale.ROOT,
+                    "[%s] %s\n(%.1fs前)",
+                    resolvedTeam,
+                    intel.teammateDied() ? "☠ 队友阵亡报点" : "★ 队内共享敌情",
+                    intel.ageMs() / 1000.0d);
+            upsertMemoryText(viewer, level, p.x(), p.y() + 1.15d, p.z(),
+                    label, ChatFormatting.LIGHT_PURPLE, textPool, cursors);
+        }
+
+        // 3. Recent per-bot auditory cues for bots on this team.
+        if (bots != null) {
+            for (final BotManager.ManagedBot entry : bots) {
+                if (!arenaName.equalsIgnoreCase(entry.arenaName())
+                        || entry.player().isRemoved()
+                        || entry.player().serverLevel() != level
+                        || entry.brain().state() == BotBrain.State.DEAD) {
+                    continue;
+                }
+                String botTeam = "";
+                if (snapshot != null) {
+                    for (final BotPlayerSnapshot p : snapshot.players()) {
+                        if (p.uuid().equals(entry.player().getUUID())) {
+                            botTeam = p.team();
+                            break;
+                        }
+                    }
+                }
+                if (!resolvedTeam.equals(botTeam)) {
+                    continue;
+                }
+                final BotBrain.AudioCueSnapshot cue = entry.brain().recentAudioCueSnapshot();
+                if (cue == null) {
+                    continue;
+                }
+                final BotPosition cp = cue.pos();
+                final boolean urgent = "PLANT_OR_DEFUSE".equals(cue.kind()) || "RELOAD".equals(cue.kind());
+                upsertMemoryPlate(
+                        viewer, level,
+                        cp.x() - 0.18d, cp.y() + 0.35d, cp.z() - 0.18d,
+                        0.36f, 0.36f, 0.36f,
+                        urgent ? "minecraft:gold_block" : "minecraft:cyan_concrete",
+                        urgent ? 0xFFCC00 : 0x33FFFF,
+                        platePool, cursors);
+                final String cueLabel = String.format(java.util.Locale.ROOT,
+                        "♪ [%s] %s\n(%.1fs前)",
+                        cue.kind(), entry.player().getGameProfile().getName(), cue.ageTicks() * 0.05d);
+                upsertMemoryText(viewer, level, cp.x(), cp.y() + 1.15d, cp.z(),
+                        cueLabel, urgent ? ChatFormatting.GOLD : ChatFormatting.AQUA, textPool, cursors);
+            }
+        }
+
+        trimPool(viewer, platePool, cursors[0]);
+        trimPool(viewer, textPool, cursors[1]);
+    }
+
+    private static void upsertMemoryPlate(
+            final ServerPlayer viewer,
+            final ServerLevel level,
+            final double x, final double y, final double z,
+            final float sx, final float sy, final float sz,
+            final String blockId,
+            final int glowColor,
+            final List<Integer> pool,
+            final int[] cursors
+    ) {
+        final int idx = cursors[0]++;
+        final boolean reuse = idx < pool.size();
+        final int entityId = reuse ? pool.get(idx) : nextVirtualId();
+        if (!reuse) {
+            pool.add(entityId);
+        }
+        final Display.BlockDisplay display = new Display.BlockDisplay(EntityType.BLOCK_DISPLAY, level);
+        display.setId(entityId);
+        display.setUUID(UUID.randomUUID());
+        display.setPos(x, y, z);
+
+        final CompoundTag tag = new CompoundTag();
+        final CompoundTag blockState = new CompoundTag();
+        blockState.putString("Name", blockId);
+        tag.put("block_state", blockState);
+        tag.put("transformation", buildScaleTransformation(sx, sy, sz));
+        tag.putBoolean("Glowing", true);
+        tag.putInt("glow_color_override", glowColor);
+        tag.putFloat("view_range", 2.0f);
+        final CompoundTag brightness = new CompoundTag();
+        brightness.putInt("block", 15);
+        brightness.putInt("sky", 15);
+        tag.put("brightness", brightness);
+        display.load(tag);
+        display.setPos(x, y, z);
+
+        sendUpsertDisplayPackets(viewer, display, reuse);
+    }
+
+    private static void upsertMemoryText(
+            final ServerPlayer viewer,
+            final ServerLevel level,
+            final double x, final double y, final double z,
+            final String text,
+            final ChatFormatting color,
+            final List<Integer> pool,
+            final int[] cursors
+    ) {
+        final int idx = cursors[1]++;
+        final boolean reuse = idx < pool.size();
+        final int entityId = reuse ? pool.get(idx) : nextVirtualId();
+        if (!reuse) {
+            pool.add(entityId);
+        }
+        final Display.TextDisplay display = new Display.TextDisplay(EntityType.TEXT_DISPLAY, level);
+        display.setId(entityId);
+        display.setUUID(UUID.randomUUID());
+        display.setPos(x, y, z);
+
+        final CompoundTag tag = new CompoundTag();
+        tag.putString("text", Component.Serializer.toJson(
+                Component.literal(text).withStyle(color),
+                level.registryAccess()));
+        tag.putString("billboard", "center");
+        tag.putString("alignment", "center");
+        tag.putBoolean("see_through", true);
+        tag.putBoolean("shadow", false);
+        tag.putBoolean("default_background", false);
+        tag.putByte("text_opacity", (byte) -1);
+        tag.putInt("background", 0x90000000);
+        tag.putInt("line_width", 260);
+        tag.putFloat("view_range", 2.5f);
+        tag.put("transformation", buildScaleTransformation(0.52f, 0.52f, 0.52f));
+        final CompoundTag brightness = new CompoundTag();
+        brightness.putInt("block", 15);
+        brightness.putInt("sky", 15);
+        tag.put("brightness", brightness);
+        display.load(tag);
+        display.setPos(x, y, z);
+
+        sendUpsertDisplayPackets(viewer, display, reuse);
     }
 
     /**

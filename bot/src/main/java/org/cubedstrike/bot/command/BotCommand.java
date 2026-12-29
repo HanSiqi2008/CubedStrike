@@ -157,6 +157,17 @@ public final class BotCommand {
                                 .executes(ctx -> toggleNavDebug(ctx.getSource(), manager, Boolean.TRUE)))
                         .then(Commands.literal("off")
                                 .executes(ctx -> toggleNavDebug(ctx.getSource(), manager, Boolean.FALSE))))
+                // /csbot nav memory [on|off|ct|t]
+                .then(Commands.literal("memory")
+                        .executes(ctx -> toggleNavMemory(ctx.getSource(), manager, null, null))
+                        .then(Commands.literal("on")
+                                .executes(ctx -> toggleNavMemory(ctx.getSource(), manager, Boolean.TRUE, null)))
+                        .then(Commands.literal("off")
+                                .executes(ctx -> toggleNavMemory(ctx.getSource(), manager, Boolean.FALSE, null)))
+                        .then(Commands.literal("ct")
+                                .executes(ctx -> toggleNavMemory(ctx.getSource(), manager, Boolean.TRUE, "CT")))
+                        .then(Commands.literal("t")
+                                .executes(ctx -> toggleNavMemory(ctx.getSource(), manager, Boolean.TRUE, "T"))))
                 // /csbot nav tool
                 .then(Commands.literal("tool")
                         .executes(ctx -> giveNavTool(ctx.getSource(), manager)))
@@ -520,6 +531,26 @@ public final class BotCommand {
         source.sendSuccess(() -> Component.literal(
                 "[CSBot] 寻路 DebugView 已" + (next ? "开启" : "关闭")
                         + "（仅对你可见：Bot 头顶状态 + 期望路径折线 + 目标标记）。"), false);
+        return 1;
+    }
+
+    private static int toggleNavMemory(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final Boolean explicit,
+            final String team
+    ) {
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        final NavEditorSession session = manager.navEditors().session(player.getUUID());
+        final boolean next = explicit != null ? explicit : !session.memoryEnabled();
+        manager.navEditors().setMemory(player, next, team);
+        source.sendSuccess(() -> Component.literal(
+                "[CSBot] 视野记忆 MemoryView 已" + (next ? "开启" : "关闭")
+                        + "（队伍视角: " + session.memoryTeam()
+                        + " | 绿=刚清扫 黄=衰减 红=未清扫 | 紫=队内报点 青/金=听觉线索）。"), false);
         return 1;
     }
 
