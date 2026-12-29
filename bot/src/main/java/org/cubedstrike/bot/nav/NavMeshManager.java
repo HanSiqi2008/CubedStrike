@@ -37,6 +37,9 @@ public final class NavMeshManager {
     public record BakeResult(NavMesh mesh, Optional<Path> backupFile) {
     }
 
+    public record FloodFillResult(List<NavArea> addedAreas, int bridgedConnections) {
+    }
+
     private final Path navDirectory;
     private final Map<String, NavMesh> loaded = new ConcurrentHashMap<>();
 
@@ -87,8 +90,202 @@ public final class NavMeshManager {
     ) throws IOException {
         final Optional<Path> backup = this.backupIfExists(snapshot.arenaName());
         final List<NavMeshBaker.SeedPoint> seeds = collectSeeds(snapshot);
+        final NavMeshBaker.WalkabilitySampler sampler = createLevelSampler(level);
+        final List<NavMeshBaker.BombSiteZone> bombSites = collectBombSites(snapshot);
+        final NavMesh mesh = NavMeshBaker.bake(
+                snapshot.arenaName(),
+                seeds,
+                sampler,
+                NavMeshBaker.DEFAULT_MAX_CELLS,
+                bombSites
+        );
+        applyTacticalTags(mesh, snapshot);
+        this.loaded.put(snapshot.arenaName(), mesh);
+        NavMeshCodec.save(mesh, this.fileFor(snapshot.arenaName()));
+        return new BakeResult(mesh, backup);
+    }
+
+    /**
+     * Runs an incremental flood-fill bake starting from {@code (seedX, seedY, seedZ)} (e.g. a
+     * parkour-only balcony or ledge), stopping automatically at any cells already covered by
+     * existing areas in the arena's {@link NavMesh} so existing geometry is never duplicated.
+     */
+    public FloodFillResult floodFillFrom(
+            final ServerLevel level,
+            final String arenaName,
+            final int seedX,
+            final int seedY,
+            final int seedZ,
+            final int maxCells
+    ) {
+        final NavMesh mesh = this.getOrCreateEmpty(arenaName);
+        final NavMeshBaker.WalkabilitySampler baseSampler = createLevelSampler(level);
+        final NavMeshBaker.WalkabilitySampler boundedSampler = new NavMeshBaker.WalkabilitySampler() {
+            @Override
+            public NavMeshBaker.SampledCell sample(final int x, final int y, final int z) {
+                final NavMeshBaker.SampledCell cell = baseSampler.sample(x, y, z);
+                if (!cell.isWalkable()) {
+                    return cell;
+                }
+                if (isCoveredByExistingArea(mesh, x + 0.5d, cell.surfaceY(), z + 0.5d)) {
+                    return NavMeshBaker.SampledCell.BLOCKED;
+                }
+                return cell;
+            }
+
+            @Override
+            public boolean isPassable(final int x, final int y, final int z) {
+                return baseSampler.isPassable(x, y, z);
+            }
+
+            @Override
+            public boolean canCrossEdge(final int cx, final int y, final int cz, final int nx, final int nz) {
+                return baseSampler.canCrossEdge(cx, y, cz, nx, nz);
+            }
+
+            @Override
+            public boolean canCrossEdgeInBand(
+                    final int cx, final int y, final int cz,
+                    final int nx, final int nz,
+                    final double minWorldY, final double maxWorldY
+            ) {
+                return baseSampler.canCrossEdgeInBand(cx, y, cz, nx, nz, minWorldY, maxWorldY);
+            }
+
+            @Override
+            public boolean hasThinLedgeStep(
+                    final int cx, final int cz,
+                    final int nx, final int ledgeBlockY, final int nz
+            ) {
+                return baseSampler.hasThinLedgeStep(cx, cz, nx, ledgeBlockY, nz);
+            }
+
+            @Override
+            public boolean isClimbable(final int x, final int y, final int z) {
+                return baseSampler.isClimbable(x, y, z);
+            }
+        };
+
+        final int limit = Math.max(16, Math.min(10_000, maxCells));
+        final NavMesh patch = NavMeshBaker.bake(
+                arenaName,
+                List.of(new NavMeshBaker.SeedPoint(seedX, seedY, seedZ)),
+                boundedSampler,
+                limit
+        );
+        if (patch.areaCount() == 0) {
+            return new FloodFillResult(List.of(), 0);
+        }
+
+        final List<NavArea> existingSnapshot = new ArrayList<>(mesh.areas());
+        final Map<Integer, NavArea> remapped = new java.util.LinkedHashMap<>();
+        final List<NavArea> added = new ArrayList<>(patch.areaCount());
+        for (final NavArea raw : patch.areas()) {
+            final NavArea created = mesh.createArea(
+                    raw.minX(), raw.maxX(), raw.minZ(), raw.maxZ(), raw.y(), raw.placeName());
+            created.flags().addAll(raw.flags());
+            remapped.put(raw.id(), created);
+            added.add(created);
+        }
+        // Remap internal connections among newly flood-filled areas.
+        for (final NavArea raw : patch.areas()) {
+            final NavArea from = remapped.get(raw.id());
+            if (from == null) {
+                continue;
+            }
+            for (final NavConnection conn : raw.connections()) {
+                final NavArea to = remapped.get(conn.targetAreaId());
+                if (to != null && to.id() != from.id()) {
+                    from.putConnection(new NavConnection(
+                            to.id(), conn.type(), conn.portalX(), conn.portalY(), conn.portalZ()));
+                }
+            }
+        }
+        // Auto-bridge adjacent borders to existing areas (WALK for same floor, DROP off elevated ledges).
+        int bridged = 0;
+        for (final NavArea fresh : added) {
+            for (final NavArea old : existingSnapshot) {
+                if (!sharesHorizontalBorder(fresh, old)) {
+                    continue;
+                }
+                final double dy = old.y() - fresh.y();
+                final double[] portal = sharedBorderMidpoint(fresh, old);
+                if (Math.abs(dy) <= 0.55d) {
+                    if (fresh.connectionTo(old.id()).isEmpty()) {
+                        fresh.putConnection(new NavConnection(
+                                old.id(), NavLinkType.WALK, portal[0], old.y(), portal[1]));
+                        bridged++;
+                    }
+                    if (old.connectionTo(fresh.id()).isEmpty()) {
+                        old.putConnection(new NavConnection(
+                                fresh.id(), NavLinkType.WALK, portal[0], fresh.y(), portal[1]));
+                        bridged++;
+                    }
+                } else if (dy < -0.55d && dy >= -4.0d) {
+                    if (fresh.connectionTo(old.id()).isEmpty()) {
+                        fresh.putConnection(new NavConnection(
+                                old.id(), NavLinkType.DROP, portal[0], old.y(), portal[1]));
+                        bridged++;
+                    }
+                } else if (dy > 0.55d && dy <= 1.25d) {
+                    if (fresh.connectionTo(old.id()).isEmpty()) {
+                        fresh.putConnection(new NavConnection(
+                                old.id(), NavLinkType.JUMP, portal[0], old.y(), portal[1]));
+                        bridged++;
+                    }
+                    if (old.connectionTo(fresh.id()).isEmpty()) {
+                        old.putConnection(new NavConnection(
+                                fresh.id(), NavLinkType.DROP, portal[0], fresh.y(), portal[1]));
+                        bridged++;
+                    }
+                }
+            }
+        }
+        return new FloodFillResult(added, bridged);
+    }
+
+    private static boolean isCoveredByExistingArea(
+            final NavMesh mesh,
+            final double x,
+            final double surfaceY,
+            final double z
+    ) {
+        for (final NavArea area : mesh.areas()) {
+            if (Math.abs(area.y() - surfaceY) <= 0.75d && area.contains(x, area.y(), z)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean sharesHorizontalBorder(final NavArea a, final NavArea b) {
+        final boolean touchX = (a.maxX() + 1 == b.minX() || b.maxX() + 1 == a.minX())
+                && Math.max(a.minZ(), b.minZ()) <= Math.min(a.maxZ(), b.maxZ());
+        final boolean touchZ = (a.maxZ() + 1 == b.minZ() || b.maxZ() + 1 == a.minZ())
+                && Math.max(a.minX(), b.minX()) <= Math.min(a.maxX(), b.maxX());
+        return touchX || touchZ;
+    }
+
+    private static double[] sharedBorderMidpoint(final NavArea a, final NavArea b) {
+        if (a.maxX() + 1 == b.minX()) {
+            final double mz = (Math.max(a.minZ(), b.minZ()) + Math.min(a.maxZ(), b.maxZ()) + 1) * 0.5d;
+            return new double[]{a.maxX() + 1.0d, mz};
+        }
+        if (b.maxX() + 1 == a.minX()) {
+            final double mz = (Math.max(a.minZ(), b.minZ()) + Math.min(a.maxZ(), b.maxZ()) + 1) * 0.5d;
+            return new double[]{a.minX(), mz};
+        }
+        if (a.maxZ() + 1 == b.minZ()) {
+            final double mx = (Math.max(a.minX(), b.minX()) + Math.min(a.maxX(), b.maxX()) + 1) * 0.5d;
+            return new double[]{mx, a.maxZ() + 1.0d};
+        }
+        final double mx = (Math.max(a.minX(), b.minX()) + Math.min(a.maxX(), b.maxX()) + 1) * 0.5d;
+        return new double[]{mx, a.minZ()};
+    }
+
+    private static NavMeshBaker.WalkabilitySampler createLevelSampler(final ServerLevel level) {
         final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
-        final NavMeshBaker.WalkabilitySampler sampler = new NavMeshBaker.WalkabilitySampler() {
+        return new NavMeshBaker.WalkabilitySampler() {
             @Override
             public NavMeshBaker.SampledCell sample(final int x, final int y, final int z) {
                 return sampleWalkability(level, cursor, x, y, z);
@@ -127,18 +324,6 @@ public final class NavMeshManager {
                 return level.getBlockState(cursor).is(net.minecraft.tags.BlockTags.CLIMBABLE);
             }
         };
-        final List<NavMeshBaker.BombSiteZone> bombSites = collectBombSites(snapshot);
-        final NavMesh mesh = NavMeshBaker.bake(
-                snapshot.arenaName(),
-                seeds,
-                sampler,
-                NavMeshBaker.DEFAULT_MAX_CELLS,
-                bombSites
-        );
-        applyTacticalTags(mesh, snapshot);
-        this.loaded.put(snapshot.arenaName(), mesh);
-        NavMeshCodec.save(mesh, this.fileFor(snapshot.arenaName()));
-        return new BakeResult(mesh, backup);
     }
 
     public Optional<Path> backupIfExists(final String arenaName) throws IOException {

@@ -465,4 +465,60 @@ final class NavMeshBakerTest {
         final int sizesSum = clusters.get(0).areas().size() + clusters.get(1).areas().size();
         assertEquals(7, sizesSum);
     }
+
+    @Test
+    void ceilingCappedAndMidPlatformLadderCreatesAllBidirectionalLinks() {
+        // Ladder column at (2, y=1..8, 2) with SOLID ceiling at y=9 (no air above yTop=8):
+        // - Bottom floor at y=1: X[0..3], Z[0..3]
+        // - Mid-ladder landing at y=4: X[3..5], Z[1..3] (exits sideways off the ladder)
+        // - Top landing under ceiling at y=7 (yTop - 1): X[3..5], Z[1..3]
+        final NavMeshBaker.WalkabilitySampler sampler = new NavMeshBaker.WalkabilitySampler() {
+            @Override
+            public NavMeshBaker.SampledCell sample(final int x, final int y, final int z) {
+                if (y == 1 && x >= 0 && x <= 3 && z >= 0 && z <= 3) {
+                    return NavMeshBaker.SampledCell.walkable(1.0d);
+                }
+                if (y == 4 && x >= 3 && x <= 5 && z >= 1 && z <= 3) {
+                    return NavMeshBaker.SampledCell.walkable(4.0d);
+                }
+                if (y == 7 && x >= 3 && x <= 5 && z >= 1 && z <= 3) {
+                    return NavMeshBaker.SampledCell.walkable(7.0d);
+                }
+                return NavMeshBaker.SampledCell.BLOCKED;
+            }
+
+            @Override
+            public boolean isClimbable(final int x, final int y, final int z) {
+                return x == 2 && z == 2 && y >= 1 && y <= 8;
+            }
+        };
+
+        final NavMesh mesh = NavMeshBaker.bake(
+                "ladder_mid_cap_test",
+                List.of(new NavMeshBaker.SeedPoint(0, 1, 0)),
+                sampler,
+                200
+        );
+
+        final NavArea bottom = mesh.findNearestArea(0.5d, 1.0d, 0.5d);
+        final NavArea mid = mesh.findNearestArea(4.5d, 4.0d, 2.5d);
+        final NavArea top = mesh.findNearestArea(4.5d, 7.0d, 2.5d);
+        assertNotNull(bottom);
+        assertNotNull(mid);
+        assertNotNull(top);
+        assertEquals(1.0d, bottom.y(), 0.01d);
+        assertEquals(4.0d, mid.y(), 0.01d, "Mid-ladder platform at y=4 must be discovered");
+        assertEquals(7.0d, top.y(), 0.01d, "Ceiling-capped top landing at y=7 (yTop-1) must be discovered");
+
+        assertTrue(bottom.connectionTo(mid.id()).map(c -> c.type() == NavLinkType.LADDER).orElse(false),
+                "Bottom must link to mid-ladder landing via LADDER");
+        assertTrue(bottom.connectionTo(top.id()).map(c -> c.type() == NavLinkType.LADDER).orElse(false),
+                "Bottom must link to ceiling-capped top landing via LADDER");
+        assertTrue(mid.connectionTo(top.id()).map(c -> c.type() == NavLinkType.LADDER).orElse(false),
+                "Mid-ladder landing must link to top landing via LADDER");
+        assertTrue(top.connectionTo(mid.id()).map(c -> c.type() == NavLinkType.LADDER).orElse(false),
+                "Top landing must link back down to mid-ladder landing via LADDER");
+        assertTrue(top.connectionTo(bottom.id()).map(c -> c.type() == NavLinkType.LADDER).orElse(false),
+                "Top landing must link back down to bottom via LADDER");
+    }
 }

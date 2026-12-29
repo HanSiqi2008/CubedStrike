@@ -249,9 +249,9 @@ public final class NavMeshBaker {
             if (yTop - yBottom < 1) {
                 continue;
             }
-            // Enqueue walkable exits at top (yTop + 1, yTop) and bottom (yBottom, yBottom - 1).
-            final int[] exitYs = {yTop + 1, yTop, yBottom, yBottom - 1};
-            for (final int ey : exitYs) {
+            // Enqueue walkable exits along the entire ladder height [yBottom - 1 .. yTop + 1]
+            // so both mid-ladder platforms and ceiling-capped ladders (exit at yTop - 1) are discovered.
+            for (int ey = yBottom - 1; ey <= yTop + 1; ey++) {
                 for (final int[] eOff : offsets) {
                     if (visited.size() >= limit) {
                         return;
@@ -580,50 +580,50 @@ public final class NavMeshBaker {
         }
 
         for (final LadderColumn col : columns) {
-            final Set<Integer> bottomAreas = new HashSet<>();
-            final Set<Integer> topAreas = new HashSet<>();
-            for (final int[] off : offsets) {
-                final int nx = col.x() + off[0];
-                final int nz = col.z() + off[1];
-                for (int dy = -1; dy <= 1; dy++) {
-                    final Integer bId = cellToArea.get(pack(nx, col.yBottom() + dy, nz));
-                    if (bId != null) {
-                        final NavArea a = areaMap.get(bId);
-                        if (a != null && Math.abs(a.y() - col.yBottom()) <= 1.25d) {
-                            bottomAreas.add(bId);
-                        }
+            // Collect ALL walkable NavAreas touching this ladder column at any height along
+            // [yBottom - 1 .. yTop + 1], supporting ceiling-capped ladders (exit at yTop - 1)
+            // as well as intermediate mid-ladder landings/platforms.
+            final Set<Integer> touchingAreas = new HashSet<>();
+            for (int ey = col.yBottom() - 1; ey <= col.yTop() + 1; ey++) {
+                for (final int[] off : offsets) {
+                    final int nx = col.x() + off[0];
+                    final int nz = col.z() + off[1];
+                    final Integer areaId = cellToArea.get(pack(nx, ey, nz));
+                    if (areaId == null) {
+                        continue;
                     }
-                    final Integer tId = cellToArea.get(pack(nx, col.yTop() + 1 + dy, nz));
-                    if (tId != null) {
-                        final NavArea a = areaMap.get(tId);
-                        if (a != null && Math.abs(a.y() - (col.yTop() + 1.0d)) <= 1.25d) {
-                            topAreas.add(tId);
-                        }
+                    final NavArea area = areaMap.get(areaId);
+                    if (area != null
+                            && area.y() >= col.yBottom() - 1.25d
+                            && area.y() <= col.yTop() + 1.50d) {
+                        touchingAreas.add(areaId);
                     }
                 }
             }
             final double lx = col.x() + 0.5d;
             final double lz = col.z() + 0.5d;
-            for (final int bId : bottomAreas) {
-                final NavArea bArea = areaMap.get(bId);
-                if (bArea == null) {
+            final List<Integer> touchedList = new ArrayList<>(touchingAreas);
+            for (int i = 0; i < touchedList.size(); i++) {
+                final int aId = touchedList.get(i);
+                final NavArea aArea = areaMap.get(aId);
+                if (aArea == null) {
                     continue;
                 }
-                for (final int tId : topAreas) {
-                    if (bId == tId) {
+                for (int j = i + 1; j < touchedList.size(); j++) {
+                    final int bId = touchedList.get(j);
+                    final NavArea bArea = areaMap.get(bId);
+                    if (bArea == null || Math.abs(aArea.y() - bArea.y()) < 0.8d) {
                         continue;
                     }
-                    final NavArea tArea = areaMap.get(tId);
-                    if (tArea == null) {
-                        continue;
+                    final var aToB = aArea.connectionTo(bId);
+                    if (aToB.isEmpty() || aToB.get().type() == NavLinkType.DROP) {
+                        aArea.putConnection(new NavConnection(
+                                bId, NavLinkType.LADDER, lx, bArea.y(), lz));
                     }
-                    if (bArea.connectionTo(tId).isEmpty()) {
+                    final var bToA = bArea.connectionTo(aId);
+                    if (bToA.isEmpty() || bToA.get().type() == NavLinkType.DROP) {
                         bArea.putConnection(new NavConnection(
-                                tId, NavLinkType.LADDER, lx, col.yTop() + 1.0d, lz));
-                    }
-                    if (tArea.connectionTo(bId).isEmpty()) {
-                        tArea.putConnection(new NavConnection(
-                                bId, NavLinkType.LADDER, lx, col.yBottom(), lz));
+                                aId, NavLinkType.LADDER, lx, aArea.y(), lz));
                     }
                 }
             }

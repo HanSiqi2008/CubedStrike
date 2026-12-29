@@ -1030,7 +1030,7 @@ public final class BotBrain {
                     .is(net.minecraft.world.item.Items.GOLDEN_APPLE);
             final double distToTargetSq = horizontalDistSq(
                     this.bot.getX(), this.bot.getZ(), site.x(), site.z());
-            if (c4ReadyToPlant && distToTargetSq <= 1.25d) {
+            if (c4ReadyToPlant && distToTargetSq <= 9.0d) {
                 this.state = State.PLANT_C4;
                 this.bot.input().resetMovement();
                 this.bot.selectHotbarSlot(7); // InventoryType.SPECIAL (C4)
@@ -1691,6 +1691,26 @@ public final class BotBrain {
             }
             return this.jitterTarget(sites.get(primarySiteIdx), 4.5d, navMesh);
         }
+        // Late-round anti-stalemate sweep: if > 24s into the round and C4 is not planted,
+        // non-carrier T bots actively rotate across alternate sites / CT spawn instead of
+        // camping the same primary site forever while the last CT anchors the other site.
+        if (this.liveTicks >= 480 && arena.c4().state() != C4BotSnapshot.State.PLANTED) {
+            final List<BotPosition> sweepTargets = new java.util.ArrayList<>(sites);
+            if (!arena.ctSpawns().isEmpty()) {
+                sweepTargets.add(computeMidPoint(arena.ctSpawns()));
+            }
+            if (sites.size() >= 2) {
+                sweepTargets.add(computeMidPoint(sites));
+            }
+            final List<BotPosition> distant = new java.util.ArrayList<>();
+            for (final BotPosition cand : sweepTargets) {
+                if (horizontalDistSq(this.bot.getX(), this.bot.getZ(), cand.x(), cand.z()) >= 144.0d) {
+                    distant.add(cand);
+                }
+            }
+            final List<BotPosition> pool = distant.isEmpty() ? sweepTargets : distant;
+            return this.jitterTarget(pool.get(this.random.nextInt(pool.size())), 4.5d, navMesh);
+        }
         // teamCall == 3 (or late-round convergence): coordinated team hit on primary site.
         final BotPosition targetSite = sites.get(primarySiteIdx);
         return this.jitterTarget(targetSite, 4.5d, navMesh);
@@ -2164,12 +2184,12 @@ public final class BotBrain {
                             navMesh == null ? null : navMesh.area(step.targetAreaId());
                     reached = stepArea != null
                             && stepArea.contains(this.bot.getX(), this.bot.getY(), this.bot.getZ());
-                } else if (step.linkType() == NavLinkType.DROP) {
+                } else if (step.linkType() == NavLinkType.DROP || step.linkType() == NavLinkType.JUMP) {
                     final org.cubedstrike.bot.nav.NavArea stepArea =
                             navMesh == null ? null : navMesh.area(step.targetAreaId());
                     if (stepArea != null) {
                         reached = stepArea.contains(this.bot.getX(), this.bot.getY(), this.bot.getZ())
-                                && this.bot.getY() <= stepArea.y() + 0.85d;
+                                && Math.abs(this.bot.getY() - stepArea.y()) <= 0.85d;
                     } else {
                         reached = horizontalDistSq(this.bot.getX(), this.bot.getZ(), step.x(), step.z()) < 0.36d
                                 && Math.abs(this.bot.getY() - step.y()) < 1.0d;
@@ -2342,7 +2362,18 @@ public final class BotBrain {
                 return;
             }
         }
-        this.applyWorldMoveInput(steerX, steerZ, input, linkType == NavLinkType.JUMP ? 0.75f : 1.0f);
+        // Detect gap/parkour JUMP links (e.g. balcony/platform gaps) vs adjacent 1-block climb jumps.
+        final ServerLevel moveLevel = this.bot.serverLevel();
+        final boolean gapAhead = !this.hasSolidFloorUnder(
+                moveLevel,
+                this.bot.getX() + steerX * 0.58d,
+                this.bot.getY(),
+                this.bot.getZ() + steerZ * 0.58d);
+        final boolean isGapJump = linkType == NavLinkType.JUMP
+                && (horizDistSq > 1.35d * 1.35d || gapAhead);
+
+        this.applyWorldMoveInput(steerX, steerZ, input,
+                (linkType == NavLinkType.JUMP && !isGapJump) ? 0.75f : 1.0f);
         if (this.bot.stuckTicks() > 8 && Math.abs(input.strafeImpulse) < 0.3f) {
             input.strafeImpulse = (float) Math.signum(this.strafeOffset) * 0.7f;
         }
@@ -2350,9 +2381,8 @@ public final class BotBrain {
         input.sneaking = (sneak && linkType != NavLinkType.DROP && linkType != NavLinkType.JUMP)
                 || linkType == NavLinkType.CROUCH;
         input.sprinting = !input.sneaking
-                && linkType != NavLinkType.JUMP
-                && horizDistSq > 9.0d
-                && input.forwardImpulse > 0.75f;
+                && (isGapJump || (linkType != NavLinkType.JUMP && horizDistSq > 9.0d))
+                && input.forwardImpulse > 0.70f;
         // High-difficulty sprint-jumping (MC bhop) on long open straightaways with clear headroom ahead.
         final boolean sprintJump;
         if (input.sprinting
@@ -2367,16 +2397,21 @@ public final class BotBrain {
                     this.bot.getX() + (dx / dist) * 1.3d,
                     this.bot.getY() + 2.1d,
                     this.bot.getZ() + (dz / dist) * 1.3d);
-            final ServerLevel lvl = this.bot.serverLevel();
-            sprintJump = lvl.getBlockState(curHead).getCollisionShape(lvl, curHead).isEmpty()
-                    && lvl.getBlockState(aheadHead).getCollisionShape(lvl, aheadHead).isEmpty();
+            sprintJump = moveLevel.getBlockState(curHead).getCollisionShape(moveLevel, curHead).isEmpty()
+                    && moveLevel.getBlockState(aheadHead).getCollisionShape(moveLevel, aheadHead).isEmpty();
         } else {
             sprintJump = false;
         }
-        input.jumping = linkType == NavLinkType.JUMP
+        // For Gap Jumps, sprint on solid ground and jump right at the ledge edge (gapAhead)
+        // instead of jumping prematurely mid-runway and falling short.
+        final boolean jumpForLink = isGapJump
+                ? (this.bot.onGround() && (gapAhead || (waypointY > this.bot.getY() + 0.35d && horizDistSq <= 2.25d)))
+                : (linkType == NavLinkType.JUMP);
+        input.jumping = jumpForLink
                 || sprintJump
                 || this.bot.isInWater()
-                || (linkType != NavLinkType.WALK && (waypointY - this.bot.getY()) > 0.65d);
+                || (linkType != NavLinkType.WALK && linkType != NavLinkType.JUMP
+                && (waypointY - this.bot.getY()) > 0.65d);
 
         // Dedicated ladder traversal physics:
         // - Climbing up: hold jumping while on ladder (never sneak), step onto ledge at top.

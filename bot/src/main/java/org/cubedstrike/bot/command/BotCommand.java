@@ -177,6 +177,12 @@ public final class BotCommand {
                         .then(Commands.argument("arena", StringArgumentType.word())
                                 .executes(ctx -> bakeNav(ctx.getSource(), manager, bridgeSupplier.get(),
                                         StringArgumentType.getString(ctx, "arena")))))
+                // /csbot nav floodfill [maxCells]
+                .then(Commands.literal("floodfill")
+                        .executes(ctx -> floodFillNav(ctx.getSource(), manager, bridgeSupplier.get(), 1500))
+                        .then(Commands.argument("maxCells", IntegerArgumentType.integer(16, 10000))
+                                .executes(ctx -> floodFillNav(ctx.getSource(), manager, bridgeSupplier.get(),
+                                        IntegerArgumentType.getInteger(ctx, "maxCells")))))
                 // /csbot nav save [arena]
                 .then(Commands.literal("save")
                         .executes(ctx -> saveNav(ctx.getSource(), manager, bridgeSupplier.get(), null))
@@ -581,6 +587,44 @@ public final class BotCommand {
         source.sendSuccess(() -> Component.literal(
                 "[CSBot] 已发放 Nav 辅助选择工具（右键选区 / Shift+右键切换多选 / 左键清空）。"), false);
         return 1;
+    }
+
+    private static int floodFillNav(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final BotHostBridge bridge,
+            final int maxCells
+    ) {
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        final Optional<String> arenaOpt = manager.navEditors().resolveArenaAtPlayer(player, bridge);
+        if (arenaOpt.isEmpty()) {
+            source.sendFailure(Component.literal("[CSBot] 当前维度不是竞技场，无法执行 floodfill。"));
+            return 0;
+        }
+        final String arena = arenaOpt.get();
+        final int sx = (int) Math.floor(player.getX());
+        final int sy = (int) Math.floor(player.getY() + 0.05d);
+        final int sz = (int) Math.floor(player.getZ());
+        final NavMeshManager.FloodFillResult result = manager.navMeshes().floodFillFrom(
+                player.serverLevel(), arena, sx, sy, sz, maxCells);
+        if (result.addedAreas().isEmpty()) {
+            source.sendFailure(Component.literal(
+                    "[CSBot] 未能从 (" + sx + ", " + sy + ", " + sz
+                            + ") 填充到新的可行走 Area（可能脚下不可站立，或该位置已被现有 NavArea 覆盖）。"));
+            return 0;
+        }
+        manager.navEditors().notifyMeshChanged(arena);
+        final int firstId = result.addedAreas().getFirst().id();
+        final int lastId = result.addedAreas().getLast().id();
+        source.sendSuccess(() -> Component.literal(
+                "[CSBot] 已从 (" + sx + ", " + sy + ", " + sz + ") FloodFill 新增 "
+                        + result.addedAreas().size() + " 个 Area (#" + firstId + "..#" + lastId
+                        + ")，自动桥接边界连接 " + result.bridgedConnections()
+                        + " 条。请用 /csbot nav conn add 连接跑酷入口，并 /csbot nav save 保存。"), false);
+        return result.addedAreas().size();
     }
 
     private static int bakeNav(
