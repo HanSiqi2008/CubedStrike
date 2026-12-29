@@ -58,8 +58,13 @@ public final class NavMeshPathfinder {
         if (start == null || goal == null) {
             return List.of();
         }
+        // Clamp final goal coordinates strictly inside the goal NavArea so out-of-bounds
+        // tactical targets (e.g. geometric midpoint in a wall) never cause bots to walk into walls.
+        final double clampedGoalX = clampToArea(goalX, goal.minX(), goal.maxX());
+        final double clampedGoalY = goal.y();
+        final double clampedGoalZ = clampToArea(goalZ, goal.minZ(), goal.maxZ());
         if (start.id() == goal.id()) {
-            return List.of(new PathStep(goal.id(), NavLinkType.WALK, goalX, goalY, goalZ));
+            return List.of(new PathStep(goal.id(), NavLinkType.WALK, clampedGoalX, clampedGoalY, clampedGoalZ));
         }
 
         final Map<Integer, Double> gScore = new HashMap<>();
@@ -70,13 +75,13 @@ public final class NavMeshPathfinder {
 
         gScore.put(start.id(), 0.0d);
         entryPoint.put(start.id(), new double[]{startX, startY, startZ});
-        open.add(new Node(start.id(), dist(startX, startY, startZ, goalX, goalY, goalZ)));
+        open.add(new Node(start.id(), dist(startX, startY, startZ, clampedGoalX, clampedGoalY, clampedGoalZ)));
 
         while (!open.isEmpty()) {
             final Node current = open.poll();
             if (current.areaId == goal.id()) {
                 return reconstruct(cameFromArea, cameFromConn, start.id(), goal.id(),
-                        goalX, goalY, goalZ);
+                        clampedGoalX, clampedGoalY, clampedGoalZ);
             }
             final NavArea area = mesh.area(current.areaId);
             if (area == null) {
@@ -170,6 +175,15 @@ public final class NavMeshPathfinder {
         }
         Collections.reverse(steps);
         return steps;
+    }
+
+    private static double clampToArea(final double coord, final int minBlock, final int maxBlock) {
+        if (minBlock == maxBlock) {
+            return minBlock + 0.5d;
+        }
+        final double lo = minBlock + 0.45d;
+        final double hi = maxBlock + 0.55d;
+        return Math.max(lo, Math.min(hi, coord));
     }
 
     private static double heuristic(final NavArea a, final NavArea b) {

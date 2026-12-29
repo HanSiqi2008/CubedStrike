@@ -74,7 +74,8 @@ public final class BallisticSolver {
         final int maxTicks = Math.max(20, Math.min(85, fuseTicks));
 
         float bestPitch = Float.NaN;
-        double bestMissSq = 2.6d * 2.6d;
+        double bestScore = Double.MAX_VALUE;
+        final double maxAcceptableMissSq = 2.6d * 2.6d;
 
         for (float pitch = 15.0f; pitch >= minLobPitch; pitch -= step) {
             final double pitchRad = Math.toRadians(pitch);
@@ -113,12 +114,28 @@ public final class BallisticSolver {
                     if (brokeOnGround && hit.ny() > 0.5d) {
                         break;
                     }
-                    final double dot = vx * hit.nx() + vy * hit.ny() + vz * hit.nz();
-                    vx = (vx - 2.0d * dot * hit.nx()) * bounceFactor;
-                    vy = (vy - 2.0d * dot * hit.ny()) * bounceFactor;
-                    vz = (vz - 2.0d * dot * hit.nz()) * bounceFactor;
+                    // Exact match to LRTactical ThrowableItemEntity#bounce(Direction, Vec3):
+                    // - X/Z wall: normal *= -bounceFactor / 1.5, tangents *= bounceFactor
+                    // - Y floor/ceiling: vy *= -bounceFactor / 2.5 (clamped to 0 if < gravity),
+                    //   horizontal *= bounceFactor
+                    if (Math.abs(hit.nx()) > 0.5d) {
+                        vx *= -bounceFactor / 1.5d;
+                        vy *= bounceFactor;
+                        vz *= bounceFactor;
+                    } else if (Math.abs(hit.ny()) > 0.5d) {
+                        vx *= bounceFactor;
+                        vy *= -bounceFactor / 2.5d;
+                        vz *= bounceFactor;
+                        if (vy < gravity) {
+                            vy = 0.0d;
+                        }
+                    } else {
+                        vx *= bounceFactor;
+                        vy *= bounceFactor;
+                        vz *= -bounceFactor / 1.5d;
+                    }
                     bounces++;
-                    if (vx * vx + vy * vy + vz * vz < 0.015d || bounces >= 8) {
+                    if (vx * vx + vy * vy + vz * vz < 0.008d || bounces >= 10) {
                         break;
                     }
                 } else {
@@ -139,8 +156,15 @@ public final class BallisticSolver {
                 continue;
             }
             final double finalMissSq = distSq(targetX, targetY, targetZ, x, y, z);
-            if (finalMissSq < bestMissSq) {
-                bestMissSq = finalMissSq;
+            if (finalMissSq >= maxAcceptableMissSq) {
+                continue;
+            }
+            // Prefer flatter trajectories with shorter flight time (less inaccuracy drift);
+            // still selects high-angle wall-clearing lobs whenever low arcs are blocked.
+            final double highLobPenalty = Math.max(0.0d, -pitch - 25.0d) * 0.05d;
+            final double score = finalMissSq + highLobPenalty;
+            if (score < bestScore) {
+                bestScore = score;
                 bestPitch = pitch;
             }
         }
@@ -148,7 +172,7 @@ public final class BallisticSolver {
         if (Float.isNaN(bestPitch)) {
             return Optional.empty();
         }
-        return Optional.of(new Solution(yaw, bestPitch, bestMissSq));
+        return Optional.of(new Solution(yaw, bestPitch, bestScore));
     }
 
     public static Optional<Solution> solveThrow(

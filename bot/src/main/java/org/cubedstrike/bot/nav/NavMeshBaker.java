@@ -81,6 +81,31 @@ public final class NavMeshBaker {
         }
 
         /**
+         * Vertical-band variant of {@link #canCrossEdge} that only considers collision sub-boxes
+         * intersecting the player's actual vertical span {@code [minWorldY, maxWorldY]}.
+         * Prevents top-slabs above a 2-block-tall bottom-slab tunnel from falsely blocking passage.
+         */
+        default boolean canCrossEdgeInBand(
+                final int cx, final int y, final int cz,
+                final int nx, final int nz,
+                final double minWorldY, final double maxWorldY
+        ) {
+            return this.canCrossEdge(cx, y, cz, nx, nz);
+        }
+
+        /**
+         * Returns {@code true} if the block at {@code (nx, ledgeBlockY, nz)} is a thin obstacle
+         * (e.g. iron bars / glass pane) resting on a solid block at {@code ledgeBlockY - 1} that
+         * leaves a >= 0.30 block step-up ledge on the side facing {@code (cx, cz)}.
+         */
+        default boolean hasThinLedgeStep(
+                final int cx, final int cz,
+                final int nx, final int ledgeBlockY, final int nz
+        ) {
+            return false;
+        }
+
+        /**
          * Returns {@code true} if the block at {@code (x, y, z)} is climbable (e.g. ladder or vine).
          */
         default boolean isClimbable(final int x, final int y, final int z) {
@@ -148,7 +173,7 @@ public final class NavMeshBaker {
         }
 
         final int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-        final int[] dyOffsets = {0, 1, -1, -2, -3, -4};
+        final int[] dyOffsets = {0, 1, 2, -1, -2, -3, -4};
 
         while (!queue.isEmpty() && visited.size() < limit) {
             final long[] cur = queue.poll();
@@ -199,7 +224,7 @@ public final class NavMeshBaker {
             final int limit
     ) {
         final int[][] offsets = {{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-        final int[] yChecks = {0, 1, -1};
+        final int[] yChecks = {0, 1, -1, -2};
         for (final int[] off : offsets) {
             final int lx = cx + off[0];
             final int lz = cz + off[1];
@@ -253,19 +278,40 @@ public final class NavMeshBaker {
             final WalkabilitySampler sampler
     ) {
         final double deltaY = dst.surfaceY() - src.surfaceY();
-        if (deltaY > MAX_JUMP_UP || deltaY < -MAX_DROP_DOWN) {
+        if (deltaY < -MAX_DROP_DOWN) {
             return false;
         }
-        // Check horizontal edge barrier at standing/head height.
-        final int checkY = Math.max(cy, ny);
-        if (!sampler.canCrossEdge(cx, checkY, cz, nx, nz)) {
+        boolean viaThinLedge = false;
+        if (deltaY > MAX_JUMP_UP) {
+            // Allow 2-step climb onto a 1-block thin obstacle (e.g. iron bars on a full block)
+            // from an adjacent bottom slab: step onto the exposed block rim (<= 0.6), then jump onto top (<= 1.25).
+            final int ledgeBlockY = ny - 1;
+            if (deltaY <= 1.65d
+                    && (ledgeBlockY - src.surfaceY()) <= MAX_STEP_UP + 1e-4d
+                    && (dst.surfaceY() - ledgeBlockY) <= MAX_JUMP_UP + 1e-4d
+                    && sampler.hasThinLedgeStep(cx, cz, nx, ledgeBlockY, nz)) {
+                viaThinLedge = true;
+            } else {
+                return false;
+            }
+        }
+        // Check horizontal edge barrier within the player's actual vertical body band.
+        // When stepping down (ny < cy) into a 2-block-tall sunken tunnel, check head edge at ny + 1.
+        final double bodyMinY = Math.max(src.surfaceY(), dst.surfaceY()) + 0.05d;
+        final double bodyMaxY = Math.max(src.surfaceY(), dst.surfaceY())
+                + (dst.type() == CellType.CROUCH ? 1.45d : 1.75d);
+        final int footCheckY = Math.max(cy, ny);
+        if (!sampler.canCrossEdgeInBand(cx, footCheckY, cz, nx, nz, bodyMinY, bodyMaxY)) {
             return false;
         }
-        if (dst.type() == CellType.WALKABLE && !sampler.canCrossEdge(cx, checkY + 1, cz, nx, nz)) {
+        final int headEdgeY = ny < cy ? (ny + 1) : (footCheckY + 1);
+        if (dst.type() == CellType.WALKABLE
+                && !sampler.canCrossEdgeInBand(cx, headEdgeY, cz, nx, nz, bodyMinY, bodyMaxY)) {
             return false;
         }
 
-        final boolean stairStep = (src.stair() || dst.stair()) && deltaY <= MAX_STAIR_STEP_UP;
+        final boolean stairStep = !viaThinLedge
+                && (src.stair() || dst.stair()) && deltaY <= MAX_STAIR_STEP_UP;
         if (deltaY > MAX_STEP_UP && !stairStep) {
             // Requires jumping: check headroom at source cell (~2.15 blocks above standing surface).
             final int headCheckY = (int) Math.floor(src.surfaceY() + 2.15d);
@@ -273,7 +319,10 @@ public final class NavMeshBaker {
                     && sampler.isPassable(cx, cy + 2, cz);
         }
         if (deltaY < -0.5d) {
-            final int topCheckY = Math.max(cy + 1, (int) Math.floor(src.surfaceY() + 1.8d));
+            // Check destination drop shaft from ny up to max(ny + 1, cy) so 2-block-tall sunken
+            // tunnel entrances are not falsely blocked by their ceiling at cy + 1.
+            final int minHeadY = dst.type() == CellType.CROUCH ? ny : (ny + 1);
+            final int topCheckY = Math.max(minHeadY, cy);
             for (int y = ny; y <= topCheckY; y++) {
                 if (!sampler.isPassable(nx, y, nz)) {
                     return false;
@@ -303,7 +352,7 @@ public final class NavMeshBaker {
             final List<BombSiteZone> bombSites
     ) {
         final int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-        final int[] dyOffsets = {0, 1, -1, -2, -3, -4};
+        final int[] dyOffsets = {0, 1, 2, -1, -2, -3, -4};
         final List<BombSiteZone> sites = bombSites == null ? List.of() : bombSites;
 
         // Group cells by (quantized surfaceY, cellType, stair, door, bombSiteIndex) so
@@ -351,11 +400,13 @@ public final class NavMeshBaker {
                 xzSet.add(xz);
             }
             final int checkY = groupCellY;
+            final double bodyMinY = surfaceY + 0.05d;
+            final double bodyMaxY = surfaceY + (rep.type() == CellType.CROUCH ? 1.45d : 1.75d);
             final RectilinearPartitioner.EdgePassableCheck edgeCheck = sampler == null
                     ? null
-                    : (x1, z1, x2, z2) -> sampler.canCrossEdge(x1, checkY, z1, x2, z2)
+                    : (x1, z1, x2, z2) -> sampler.canCrossEdgeInBand(x1, checkY, z1, x2, z2, bodyMinY, bodyMaxY)
                     && (rep.type() != CellType.WALKABLE
-                    || sampler.canCrossEdge(x1, checkY + 1, z1, x2, z2));
+                    || sampler.canCrossEdgeInBand(x1, checkY + 1, z1, x2, z2, bodyMinY, bodyMaxY));
 
             // 1. Connected components -> 2. Polynomial-time minimum rectilinear rectangle partition.
             final List<RectilinearPartitioner.Rect> rects =
@@ -489,7 +540,7 @@ public final class NavMeshBaker {
             final WalkabilitySampler sampler
     ) {
         final int[][] offsets = {{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-        final int[] yChecks = {0, 1, -1};
+        final int[] yChecks = {0, 1, -1, -2};
         final Set<Long> seenColumns = new HashSet<>();
         final List<LadderColumn> columns = new ArrayList<>();
 

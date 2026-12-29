@@ -105,6 +105,23 @@ public final class NavMeshManager {
             }
 
             @Override
+            public boolean canCrossEdgeInBand(
+                    final int cx, final int y, final int cz,
+                    final int nx, final int nz,
+                    final double minWorldY, final double maxWorldY
+            ) {
+                return canCrossBlockEdgeInBand(level, cursor, cx, y, cz, nx, nz, minWorldY, maxWorldY);
+            }
+
+            @Override
+            public boolean hasThinLedgeStep(
+                    final int cx, final int cz,
+                    final int nx, final int ledgeBlockY, final int nz
+            ) {
+                return canStepOntoThinLedge(level, cursor, cx, cz, nx, ledgeBlockY, nz);
+            }
+
+            @Override
             public boolean isClimbable(final int x, final int y, final int z) {
                 cursor.set(x, y, z);
                 return level.getBlockState(cursor).is(net.minecraft.tags.BlockTags.CLIMBABLE);
@@ -232,7 +249,7 @@ public final class NavMeshManager {
         }
         pos.set(x, y, z);
         final BlockState state = level.getBlockState(pos);
-        if (!state.getFluidState().isEmpty()) {
+        if (state.getFluidState().is(net.minecraft.tags.FluidTags.LAVA)) {
             return false;
         }
         if (isHandOpenableDoor(state)) {
@@ -255,13 +272,37 @@ public final class NavMeshManager {
             final int nx,
             final int nz
     ) {
+        return canCrossBlockEdgeInBand(level, pos, cx, y, cz, nx, nz, y, y + 1.0d);
+    }
+
+    /**
+     * Vertical-band variant of {@link #canCrossBlockEdge} that ignores collision sub-boxes
+     * strictly above {@code maxWorldY} or strictly below {@code minWorldY} (e.g. a top-slab
+     * ceiling at y+0.5 when the player's head tops out at y+0.25 on a bottom-slab floor).
+     */
+    public static boolean canCrossBlockEdgeInBand(
+            final ServerLevel level,
+            final BlockPos.MutableBlockPos pos,
+            final int cx,
+            final int y,
+            final int cz,
+            final int nx,
+            final int nz,
+            final double minWorldY,
+            final double maxWorldY
+    ) {
+        final double localMinY = Math.max(0.0d, minWorldY - y);
+        final double localMaxY = Math.min(1.0d, maxWorldY - y);
+        if (localMinY >= localMaxY - 1e-4d) {
+            return true;
+        }
         final int dx = nx - cx;
         final int dz = nz - cz;
         pos.set(cx, y, cz);
         final BlockState srcState = level.getBlockState(pos);
         if (!isHandOpenableDoor(srcState)) {
             final VoxelShape srcShape = srcState.getCollisionShape(level, pos);
-            if (!srcShape.isEmpty() && isEdgeBlocked(srcShape, dx, dz)) {
+            if (!srcShape.isEmpty() && isEdgeBlockedInBand(srcShape, dx, dz, localMinY, localMaxY)) {
                 return false;
             }
         }
@@ -269,11 +310,58 @@ public final class NavMeshManager {
         final BlockState dstState = level.getBlockState(pos);
         if (!isHandOpenableDoor(dstState)) {
             final VoxelShape dstShape = dstState.getCollisionShape(level, pos);
-            if (!dstShape.isEmpty() && isEdgeBlocked(dstShape, -dx, -dz)) {
+            if (!dstShape.isEmpty() && isEdgeBlockedInBand(dstShape, -dx, -dz, localMinY, localMaxY)) {
                 return false;
             }
         }
         return true;
+    }
+
+    /**
+     * Checks if {@code (nx, ledgeBlockY, nz)} holds a thin obstacle (such as iron bars or a glass
+     * pane) standing on top of a solid full block at {@code ledgeBlockY - 1}, leaving at least
+     * 0.30 blocks of exposed horizontal rim on the side facing {@code (cx, cz)} so a player can
+     * step onto the rim and then jump onto the top of the thin obstacle.
+     */
+    public static boolean canStepOntoThinLedge(
+            final ServerLevel level,
+            final BlockPos.MutableBlockPos pos,
+            final int cx,
+            final int cz,
+            final int nx,
+            final int ledgeBlockY,
+            final int nz
+    ) {
+        if (ledgeBlockY <= level.getMinBuildHeight() + 1 || ledgeBlockY >= level.getMaxBuildHeight() - 2) {
+            return false;
+        }
+        // Require solid full-height support block B directly beneath the thin obstacle F.
+        pos.set(nx, ledgeBlockY - 1, nz);
+        final VoxelShape baseShape = level.getBlockState(pos).getCollisionShape(level, pos);
+        if (baseShape.isEmpty() || baseShape.max(Direction.Axis.Y) < 0.95d) {
+            return false;
+        }
+        pos.set(nx, ledgeBlockY, nz);
+        final BlockState obsState = level.getBlockState(pos);
+        final VoxelShape obsShape = obsState.getCollisionShape(level, pos);
+        if (obsShape.isEmpty() || obsShape.max(Direction.Axis.Y) > 1.05d) {
+            return false;
+        }
+        final int dx = nx - cx;
+        final int dz = nz - cz;
+        final double exposedRim;
+        if (dx > 0) {
+            exposedRim = obsShape.min(Direction.Axis.X);
+        } else if (dx < 0) {
+            exposedRim = 1.0d - obsShape.max(Direction.Axis.X);
+        } else if (dz > 0) {
+            exposedRim = obsShape.min(Direction.Axis.Z);
+        } else if (dz < 0) {
+            exposedRim = 1.0d - obsShape.max(Direction.Axis.Z);
+        } else {
+            return false;
+        }
+        return exposedRim >= 0.30d;
     }
 
     public static boolean isHandOpenableDoor(final BlockState state) {
@@ -300,12 +388,25 @@ public final class NavMeshManager {
      * (leaving < 0.62 horizontal passage width along that face).
      */
     public static boolean isEdgeBlocked(final VoxelShape shape, final int dx, final int dz) {
+        return isEdgeBlockedInBand(shape, dx, dz, 0.0d, 1.0d);
+    }
+
+    public static boolean isEdgeBlockedInBand(
+            final VoxelShape shape,
+            final int dx,
+            final int dz,
+            final double localMinY,
+            final double localMaxY
+    ) {
         final List<AABB> boxes = shape.toAabbs();
         if (boxes.isEmpty()) {
             return false;
         }
         final List<AABB> onFace = new ArrayList<>();
         for (final AABB box : boxes) {
+            if (box.maxY <= localMinY + 1e-4d || box.minY >= localMaxY - 1e-4d) {
+                continue;
+            }
             if (dx > 0 && box.maxX > 0.78d) {
                 onFace.add(box);
             } else if (dx < 0 && box.minX < 0.22d) {
@@ -368,7 +469,7 @@ public final class NavMeshManager {
         pos.set(x, y - 1, z);
         final BlockState floor = level.getBlockState(pos);
         final VoxelShape floorShape = floor.getCollisionShape(level, pos);
-        if (floorShape.isEmpty() || !floor.getFluidState().isEmpty()) {
+        if (floorShape.isEmpty() || floor.getFluidState().is(net.minecraft.tags.FluidTags.LAVA)) {
             return NavMeshBaker.SampledCell.BLOCKED;
         }
         final double floorMaxY = floorShape.max(Direction.Axis.Y);
@@ -383,8 +484,17 @@ public final class NavMeshManager {
 
         pos.set(x, y, z);
         final BlockState feet = level.getBlockState(pos);
-        if (!feet.getFluidState().isEmpty()) {
+        if (feet.getFluidState().is(net.minecraft.tags.FluidTags.LAVA)) {
             return NavMeshBaker.SampledCell.BLOCKED;
+        }
+        // Allow wading through 1-block-deep shallow water (e.g. fountains/puddles),
+        // but reject deep water (>= 2 blocks deep) where the head block is also submerged.
+        if (!feet.getFluidState().isEmpty()) {
+            pos.set(x, y + 1, z);
+            if (!level.getBlockState(pos).getFluidState().isEmpty()) {
+                return NavMeshBaker.SampledCell.BLOCKED;
+            }
+            pos.set(x, y, z);
         }
         final boolean isDoor = isHandOpenableDoor(feet);
         if (!isDoor) {

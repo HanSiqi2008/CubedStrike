@@ -282,9 +282,9 @@ public final class CsBotPlayer extends ServerPlayer {
         if (this.jumpCooldownTicks > 0) {
             this.jumpCooldownTicks--;
         }
-        // While on a ladder/vine, vanilla LivingEntity climbs upward whenever jumping is held,
-        // even while airborne (not onGround).
-        if (this.input.jumping && this.onClimbable()) {
+        // While on a ladder/vine or in water, vanilla LivingEntity climbs/swims upward whenever
+        // jumping is held, even while airborne (not onGround).
+        if (this.input.jumping && (this.onClimbable() || this.isInWater() || this.isInLava())) {
             this.jumping = true;
         } else if (this.input.jumping && this.onGround() && this.jumpCooldownTicks == 0) {
             this.jumping = true;

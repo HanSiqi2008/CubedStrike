@@ -139,11 +139,66 @@ public final class BotManager {
         bot.getAbilities().mayfly = false;
         bot.getAbilities().flying = false;
 
-        final BotBrain brain = new BotBrain(bot, this.weapons, difficulty);
+        final org.cubedstrike.bot.ai.BotPersonality balancedPersonality =
+                this.pickBalancedPersonality(bridge, arenaName, botId);
+        final BotBrain brain = new BotBrain(bot, this.weapons, difficulty, balancedPersonality);
         this.bots.put(botId, new ManagedBot(bot, connection, brain, arenaName));
-        LOGGER.info("Spawned CubedStrike Bot '{}' ({}) in arena '{}' [{}]",
-                botName, botId, arenaName, difficulty);
+        LOGGER.info("Spawned CubedStrike Bot '{}' ({}) in arena '{}' [{}/{}]",
+                botName, botId, arenaName, difficulty, balancedPersonality.displayName());
         return BotActionResult.ok(botName);
+    }
+
+    /**
+     * Picks a personality from the least-represented roles on the same team in this arena so
+     * 5v5 teams stay balanced instead of one side randomly rolling 3 SNIPERs vs 3 BREACHERs.
+     */
+    private org.cubedstrike.bot.ai.BotPersonality pickBalancedPersonality(
+            final BotHostBridge bridge,
+            final String arenaName,
+            final UUID newBotId
+    ) {
+        String myTeam = "";
+        final Optional<ArenaBotSnapshot> snapOpt = bridge.arenaSnapshot(arenaName);
+        if (snapOpt.isPresent()) {
+            for (final org.cubedstrike.api.bot.BotPlayerSnapshot p : snapOpt.get().players()) {
+                if (p.uuid().equals(newBotId)) {
+                    myTeam = p.team();
+                    break;
+                }
+            }
+        }
+        final Map<org.cubedstrike.bot.ai.BotPersonality, Integer> counts =
+                new java.util.EnumMap<>(org.cubedstrike.bot.ai.BotPersonality.class);
+        for (final org.cubedstrike.bot.ai.BotPersonality p : org.cubedstrike.bot.ai.BotPersonality.values()) {
+            counts.put(p, 0);
+        }
+        if (snapOpt.isPresent() && !myTeam.isEmpty()) {
+            final Map<UUID, String> teams = new HashMap<>();
+            for (final org.cubedstrike.api.bot.BotPlayerSnapshot p : snapOpt.get().players()) {
+                teams.put(p.uuid(), p.team());
+            }
+            for (final ManagedBot existing : this.bots.values()) {
+                if (existing.arenaName().equalsIgnoreCase(arenaName)
+                        && myTeam.equals(teams.get(existing.player().getUUID()))) {
+                    counts.merge(existing.brain().personality(), 1, Integer::sum);
+                }
+            }
+        }
+        int minCount = Integer.MAX_VALUE;
+        for (final int c : counts.values()) {
+            if (c < minCount) {
+                minCount = c;
+            }
+        }
+        final List<org.cubedstrike.bot.ai.BotPersonality> least = new ArrayList<>();
+        for (final Map.Entry<org.cubedstrike.bot.ai.BotPersonality, Integer> e : counts.entrySet()) {
+            if (e.getValue() == minCount) {
+                least.add(e.getKey());
+            }
+        }
+        final java.util.Random rng = new java.util.Random(
+                newBotId.getLeastSignificantBits() ^ System.nanoTime());
+        return least.get(rng.nextInt(least.size()));
     }
 
     public boolean removeBot(
