@@ -204,7 +204,8 @@ public final class BotManager {
     }
 
     public void onServerTick(final MinecraftServer server, final BotHostBridge bridge) {
-        if (!this.bots.isEmpty() && bridge != null) {
+        final boolean runsNormally = server.tickRateManager().runsNormally();
+        if (runsNormally && !this.bots.isEmpty() && bridge != null) {
             final Map<String, ArenaBotSnapshot> snapshotCache = new HashMap<>();
             final List<UUID> staleBots = new ArrayList<>();
             final Map<UUID, ManagedBot> reboundBots = new HashMap<>();
@@ -267,8 +268,8 @@ public final class BotManager {
             }
         }
 
-        // Update interactive NavMesh editor displays and connection particles.
-        this.navEditors.tick(server, bridge);
+        // Update interactive NavMesh editor displays, connection particles, and bot path debug view.
+        this.navEditors.tick(server, bridge, this.bots.values());
     }
 
     public Optional<ServerLevel> resolveArenaLevel(

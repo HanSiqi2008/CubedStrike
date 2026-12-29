@@ -209,6 +209,9 @@ public final class CsBotPlayer extends ServerPlayer {
 
     @Override
     public void tick() {
+        if (this.server != null && !this.server.tickRateManager().runsNormally()) {
+            return;
+        }
         super.tick();
         if (this.isRemoved()) {
             return;

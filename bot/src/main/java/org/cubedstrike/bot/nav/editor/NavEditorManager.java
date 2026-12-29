@@ -93,6 +93,18 @@ public final class NavEditorManager {
         return enabled;
     }
 
+    public boolean setDebug(
+            final ServerPlayer player,
+            final boolean enabled
+    ) {
+        final NavEditorSession session = this.session(player.getUUID());
+        session.setDebugEnabled(enabled);
+        if (!enabled) {
+            NavPacketRenderer.clearDebug(player, session);
+        }
+        return enabled;
+    }
+
     public void notifyMeshChanged(final String arenaName) {
         for (final NavEditorSession session : this.sessions.values()) {
             if (arenaName.equals(session.currentArena())) {
@@ -159,15 +171,20 @@ public final class NavEditorManager {
         this.sessions.remove(playerId);
     }
 
-    public void tick(final MinecraftServer server, final BotHostBridge bridge) {
+    public void tick(
+            final MinecraftServer server,
+            final BotHostBridge bridge,
+            final java.util.Collection<org.cubedstrike.bot.BotManager.ManagedBot> bots
+    ) {
         this.tickCounter++;
         if (this.sessions.isEmpty() || bridge == null) {
             return;
         }
         final boolean emitParticles = (this.tickCounter % 5 == 0);
+        final boolean refreshDebug = (this.tickCounter % 4 == 0);
         for (final Map.Entry<UUID, NavEditorSession> entry : this.sessions.entrySet()) {
             final NavEditorSession session = entry.getValue();
-            if (!session.showEnabled()) {
+            if (!session.showEnabled() && !session.debugEnabled()) {
                 continue;
             }
             final ServerPlayer viewer = server.getPlayerList().getPlayer(entry.getKey());
@@ -178,22 +195,30 @@ public final class NavEditorManager {
             final Optional<String> arenaOpt = this.resolveArenaAtPlayer(viewer, bridge);
             if (arenaOpt.isEmpty()) {
                 NavPacketRenderer.clear(viewer, session);
+                NavPacketRenderer.clearDebug(viewer, session);
                 session.setCurrentArena("");
                 continue;
             }
             final String arenaName = arenaOpt.get();
             if (!arenaName.equals(session.currentArena())) {
                 NavPacketRenderer.clear(viewer, session);
+                NavPacketRenderer.clearDebug(viewer, session);
                 session.setCurrentArena(arenaName);
             }
-            final Optional<NavMesh> meshOpt = this.navMeshes.get(arenaName);
-            if (meshOpt.isEmpty()) {
-                NavPacketRenderer.clear(viewer, session);
-                continue;
+            if (session.showEnabled()) {
+                final Optional<NavMesh> meshOpt = this.navMeshes.get(arenaName);
+                if (meshOpt.isEmpty()) {
+                    NavPacketRenderer.clear(viewer, session);
+                } else {
+                    final NavMesh mesh = meshOpt.get();
+                    session.pruneMissingAreas(id -> mesh.area(id) != null);
+                    NavPacketRenderer.renderTick(viewer, mesh, session, emitParticles);
+                }
             }
-            final NavMesh mesh = meshOpt.get();
-            session.pruneMissingAreas(id -> mesh.area(id) != null);
-            NavPacketRenderer.renderTick(viewer, mesh, session, emitParticles);
+            if (session.debugEnabled() && refreshDebug) {
+                final ArenaBotSnapshot snapshot = bridge.arenaSnapshot(arenaName).orElse(null);
+                NavPacketRenderer.renderBotDebugTick(viewer, arenaName, snapshot, bots, session);
+            }
         }
     }
 
@@ -202,6 +227,7 @@ public final class NavEditorManager {
             final ServerPlayer viewer = server == null
                     ? null : server.getPlayerList().getPlayer(entry.getKey());
             NavPacketRenderer.clear(viewer, entry.getValue());
+            NavPacketRenderer.clearDebug(viewer, entry.getValue());
         }
         this.sessions.clear();
     }

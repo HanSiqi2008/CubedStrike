@@ -125,6 +125,13 @@ public final class BotCommand {
                                 .then(Commands.argument("depth", IntegerArgumentType.integer(0, 4))
                                         .executes(ctx -> setNavShowMaxDepth(ctx.getSource(), manager,
                                                 IntegerArgumentType.getInteger(ctx, "depth"))))))
+                // /csbot nav debug [on|off]
+                .then(Commands.literal("debug")
+                        .executes(ctx -> toggleNavDebug(ctx.getSource(), manager, null))
+                        .then(Commands.literal("on")
+                                .executes(ctx -> toggleNavDebug(ctx.getSource(), manager, Boolean.TRUE)))
+                        .then(Commands.literal("off")
+                                .executes(ctx -> toggleNavDebug(ctx.getSource(), manager, Boolean.FALSE))))
                 // /csbot nav tool
                 .then(Commands.literal("tool")
                         .executes(ctx -> giveNavTool(ctx.getSource(), manager)))
@@ -470,6 +477,24 @@ public final class BotCommand {
         source.sendSuccess(() -> Component.literal(
                 "[CSBot] 交互式 Nav 显示已" + (next ? "开启" : "关闭")
                         + "（仅对你可见，当前递归深度 maxdepth=" + session.showMaxDepth() + "）。"), false);
+        return 1;
+    }
+
+    private static int toggleNavDebug(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final Boolean explicit
+    ) {
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        final NavEditorSession session = manager.navEditors().session(player.getUUID());
+        final boolean next = explicit != null ? explicit : !session.debugEnabled();
+        manager.navEditors().setDebug(player, next);
+        source.sendSuccess(() -> Component.literal(
+                "[CSBot] 寻路 DebugView 已" + (next ? "开启" : "关闭")
+                        + "（仅对你可见：Bot 头顶状态 + 期望路径折线 + 目标标记）。"), false);
         return 1;
     }
 

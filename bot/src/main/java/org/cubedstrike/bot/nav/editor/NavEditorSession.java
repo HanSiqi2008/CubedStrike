@@ -15,6 +15,7 @@ import java.util.Set;
  */
 public final class NavEditorSession {
     private boolean showEnabled;
+    private boolean debugEnabled;
     private int showMaxDepth;
     private boolean multiSelectMode;
     private final LinkedHashSet<Integer> selectedAreaIds = new LinkedHashSet<>();
@@ -23,6 +24,9 @@ public final class NavEditorSession {
     private BlockPos pos1;
     private BlockPos pos2;
     private final List<Integer> spawnedEntityIds = new ArrayList<>();
+    private final List<Integer> debugSegmentIds = new ArrayList<>();
+    private final List<Integer> debugCubeIds = new ArrayList<>();
+    private final List<Integer> debugTextIds = new ArrayList<>();
     private String lastRenderSignature = "";
     private long lastEditRevision;
 
@@ -32,6 +36,14 @@ public final class NavEditorSession {
 
     public void setShowEnabled(final boolean showEnabled) {
         this.showEnabled = showEnabled;
+    }
+
+    public boolean debugEnabled() {
+        return this.debugEnabled;
+    }
+
+    public void setDebugEnabled(final boolean debugEnabled) {
+        this.debugEnabled = debugEnabled;
     }
 
     public int showMaxDepth() {
@@ -131,6 +143,18 @@ public final class NavEditorSession {
 
     public List<Integer> spawnedEntityIds() {
         return this.spawnedEntityIds;
+    }
+
+    public List<Integer> debugSegmentIds() {
+        return this.debugSegmentIds;
+    }
+
+    public List<Integer> debugCubeIds() {
+        return this.debugCubeIds;
+    }
+
+    public List<Integer> debugTextIds() {
+        return this.debugTextIds;
     }
 
     public String lastRenderSignature() {

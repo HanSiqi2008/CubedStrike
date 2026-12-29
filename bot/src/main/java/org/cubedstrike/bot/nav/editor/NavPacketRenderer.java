@@ -10,16 +10,24 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
+import net.minecraft.network.protocol.game.ClientboundTeleportEntityPacket;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.phys.Vec3;
+import org.cubedstrike.api.bot.ArenaBotSnapshot;
+import org.cubedstrike.api.bot.BotPlayerSnapshot;
+import org.cubedstrike.api.bot.BotPosition;
+import org.cubedstrike.bot.BotManager;
+import org.cubedstrike.bot.ai.BotBrain;
+import org.cubedstrike.bot.nav.FunnelSmoother;
 import org.cubedstrike.bot.nav.NavArea;
 import org.cubedstrike.bot.nav.NavConnection;
 import org.cubedstrike.bot.nav.NavLinkType;
 import org.cubedstrike.bot.nav.NavMesh;
+import org.joml.Quaternionf;
 import org.joml.Vector3f;
 
 import java.util.ArrayDeque;
@@ -65,6 +73,409 @@ public final class NavPacketRenderer {
         session.setLastRenderSignature("");
         if (viewer != null && viewer.connection != null) {
             viewer.connection.send(new ClientboundRemoveEntitiesPacket(ids));
+        }
+    }
+
+    public static void clearDebug(final ServerPlayer viewer, final NavEditorSession session) {
+        final List<Integer> segIds = session.debugSegmentIds();
+        final List<Integer> cubeIds = session.debugCubeIds();
+        final List<Integer> textIds = session.debugTextIds();
+        if (segIds.isEmpty() && cubeIds.isEmpty() && textIds.isEmpty()) {
+            return;
+        }
+        final int[] ids = new int[segIds.size() + cubeIds.size() + textIds.size()];
+        int k = 0;
+        for (final int id : segIds) {
+            ids[k++] = id;
+        }
+        for (final int id : cubeIds) {
+            ids[k++] = id;
+        }
+        for (final int id : textIds) {
+            ids[k++] = id;
+        }
+        segIds.clear();
+        cubeIds.clear();
+        textIds.clear();
+        if (viewer != null && viewer.connection != null) {
+            viewer.connection.send(new ClientboundRemoveEntitiesPacket(ids));
+        }
+    }
+
+    /**
+     * Renders live per-bot pathfinding debug view (overhead TextDisplay + BlockDisplay path segments
+     * + goal BlockDisplay marker and TextDisplay) strictly to the viewing admin via packets.
+     *
+     * <p>Reuses pooled virtual entity IDs in-place via teleport + entity data updates instead of
+     * destroying and recreating entities every refresh, eliminating client-side flicker.</p>
+     */
+    public static void renderBotDebugTick(
+            final ServerPlayer viewer,
+            final String arenaName,
+            final ArenaBotSnapshot snapshot,
+            final java.util.Collection<BotManager.ManagedBot> bots,
+            final NavEditorSession session
+    ) {
+        if (viewer == null || viewer.connection == null) {
+            return;
+        }
+        if (bots == null || bots.isEmpty()) {
+            clearDebug(viewer, session);
+            return;
+        }
+        final ServerLevel level = viewer.serverLevel();
+        final List<Integer> segPool = session.debugSegmentIds();
+        final List<Integer> cubePool = session.debugCubeIds();
+        final List<Integer> textPool = session.debugTextIds();
+        final int[] cursors = new int[]{0, 0, 0}; // [0]=segCursor, [1]=cubeCursor, [2]=textCursor
+
+        for (final BotManager.ManagedBot entry : bots) {
+            if (!arenaName.equalsIgnoreCase(entry.arenaName())) {
+                continue;
+            }
+            final var bot = entry.player();
+            if (bot.isRemoved() || bot.serverLevel() != level) {
+                continue;
+            }
+            final BotBrain brain = entry.brain();
+            if (brain.state() == BotBrain.State.DEAD) {
+                continue;
+            }
+            final String botName = bot.getGameProfile().getName();
+            String team = "?";
+            if (snapshot != null) {
+                for (final BotPlayerSnapshot p : snapshot.players()) {
+                    if (p.uuid().equals(bot.getUUID())) {
+                        team = p.team();
+                        break;
+                    }
+                }
+            }
+            final boolean isCt = "CT".equals(team);
+            final boolean isT = "T".equals(team);
+            final ChatFormatting teamColor = isCt ? ChatFormatting.AQUA
+                    : (isT ? ChatFormatting.GOLD : ChatFormatting.WHITE);
+            final String pathBlock = isCt ? "minecraft:light_blue_concrete"
+                    : (isT ? "minecraft:orange_concrete" : "minecraft:white_concrete");
+            final int glowColor = isCt ? 0x55CCFF : (isT ? 0xFF9933 : 0xFFFFFF);
+
+            final BotPosition goal = brain.currentGoal();
+            final List<FunnelSmoother.SmoothWaypoint> path = brain.currentPath();
+            final int pathIdx = Math.max(0, Math.min(brain.pathIndex(), path.size()));
+
+            // 1. Overhead TextDisplay above the bot's head.
+            final StringBuilder head = new StringBuilder();
+            head.append("[").append(team).append("] ").append(botName)
+                    .append(" (").append(brain.difficulty().name())
+                    .append("/").append(brain.personality().displayName()).append(")");
+            head.append("\n").append(brain.state().name())
+                    .append(" | step ").append(pathIdx).append("/").append(path.size())
+                    .append(" | stuck=").append(bot.stuckTicks());
+            if (goal != null) {
+                final double dist = Math.sqrt(
+                        Math.pow(goal.x() - bot.getX(), 2)
+                                + Math.pow(goal.y() - bot.getY(), 2)
+                                + Math.pow(goal.z() - bot.getZ(), 2));
+                head.append(String.format(java.util.Locale.ROOT,
+                        "\nGoal: (%.1f, %.1f, %.1f) [%.1fm]",
+                        goal.x(), goal.y(), goal.z(), dist));
+            } else {
+                head.append("\nGoal: none");
+            }
+            final String spotKey = brain.reservedSpotKey();
+            if (spotKey != null && !spotKey.isEmpty()) {
+                final String[] parts = spotKey.split("\\|");
+                if (parts.length >= 4) {
+                    head.append("\nSpot: ").append(parts[2]).append(" #").append(parts[3]);
+                }
+            }
+            if (brain.stuckEscapeTarget() != null) {
+                head.append("\n[ESCAPING]");
+            }
+            upsertStyledTextDisplay(
+                    viewer, level,
+                    bot.getX(), bot.getY() + 2.45d, bot.getZ(),
+                    head.toString(), teamColor, 0.55f, true, textPool, cursors
+            );
+
+            // 2. BlockDisplay polyline along remaining planned path waypoints.
+            double prevX = bot.getX();
+            double prevY = bot.getY() + 0.18d;
+            double prevZ = bot.getZ();
+            int segmentsEmitted = 0;
+
+            if (brain.stuckEscapeTarget() != null) {
+                final BotPosition esc = brain.stuckEscapeTarget();
+                upsertSegment(viewer, level,
+                        prevX, prevY, prevZ,
+                        esc.x(), esc.y() + 0.18d, esc.z(),
+                        0.07f, "minecraft:red_concrete", 0xFF3333, segPool, cursors);
+            }
+
+            for (int i = pathIdx; i < path.size() && segmentsEmitted < 24; i++) {
+                final FunnelSmoother.SmoothWaypoint wp = path.get(i);
+                final double nx = wp.x();
+                final double ny = wp.y() + 0.18d;
+                final double nz = wp.z();
+                final String segBlock = segmentBlockFor(wp.linkType(), pathBlock);
+                final int segGlow = segmentGlowFor(wp.linkType(), glowColor);
+                upsertSegment(viewer, level, prevX, prevY, prevZ, nx, ny, nz,
+                        0.06f, segBlock, segGlow, segPool, cursors);
+                if (i < path.size() - 1) {
+                    upsertCube(viewer, level, nx, ny, nz, 0.14f, segBlock, segGlow, cubePool, cursors);
+                }
+                prevX = nx;
+                prevY = ny;
+                prevZ = nz;
+                segmentsEmitted++;
+            }
+
+            // 3. Goal BlockDisplay marker + goal TextDisplay.
+            final BotPosition markerPos = goal != null
+                    ? goal
+                    : (!path.isEmpty()
+                    ? new BotPosition(path.get(path.size() - 1).x(),
+                    path.get(path.size() - 1).y(),
+                    path.get(path.size() - 1).z())
+                    : null);
+            if (markerPos != null) {
+                if (segmentsEmitted == 0) {
+                    upsertSegment(viewer, level,
+                            prevX, prevY, prevZ,
+                            markerPos.x(), markerPos.y() + 0.18d, markerPos.z(),
+                            0.06f, pathBlock, glowColor, segPool, cursors);
+                }
+                upsertCube(viewer, level,
+                        markerPos.x(), markerPos.y() + 0.20d, markerPos.z(),
+                        0.28f, pathBlock, glowColor, cubePool, cursors);
+                final String goalText = String.format(java.util.Locale.ROOT,
+                        "◎ %s\n(%.1f, %.1f, %.1f) [%s]",
+                        botName, markerPos.x(), markerPos.y(), markerPos.z(), brain.state().name());
+                upsertStyledTextDisplay(
+                        viewer, level,
+                        markerPos.x(), markerPos.y() + 0.85d, markerPos.z(),
+                        goalText, teamColor, 0.50f, true, textPool, cursors
+                );
+            }
+        }
+
+        // Remove only surplus pooled entities if the active count shrank.
+        trimPool(viewer, segPool, cursors[0]);
+        trimPool(viewer, cubePool, cursors[1]);
+        trimPool(viewer, textPool, cursors[2]);
+    }
+
+    private static void trimPool(
+            final ServerPlayer viewer,
+            final List<Integer> pool,
+            final int usedCount
+    ) {
+        if (pool.size() <= usedCount) {
+            return;
+        }
+        final int surplus = pool.size() - usedCount;
+        final int[] removeIds = new int[surplus];
+        for (int i = 0; i < surplus; i++) {
+            removeIds[i] = pool.remove(pool.size() - 1);
+        }
+        viewer.connection.send(new ClientboundRemoveEntitiesPacket(removeIds));
+    }
+
+    private static String segmentBlockFor(final NavLinkType type, final String defaultWalkBlock) {
+        return switch (type) {
+            case WALK -> defaultWalkBlock;
+            case JUMP -> "minecraft:yellow_concrete";
+            case DROP -> "minecraft:cyan_concrete";
+            case CROUCH -> "minecraft:purple_concrete";
+            case LADDER -> "minecraft:white_concrete";
+        };
+    }
+
+    private static int segmentGlowFor(final NavLinkType type, final int defaultWalkGlow) {
+        return switch (type) {
+            case WALK -> defaultWalkGlow;
+            case JUMP -> 0xFFFF55;
+            case DROP -> 0x55FFFF;
+            case CROUCH -> 0xCC55FF;
+            case LADDER -> 0xFFFFFF;
+        };
+    }
+
+    private static void upsertSegment(
+            final ServerPlayer viewer,
+            final ServerLevel level,
+            final double x1, final double y1, final double z1,
+            final double x2, final double y2, final double z2,
+            final float thickness,
+            final String blockId,
+            final int glowColor,
+            final List<Integer> pool,
+            final int[] cursors
+    ) {
+        final double dx = x2 - x1;
+        final double dy = y2 - y1;
+        final double dz = z2 - z1;
+        final double len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (len < 0.05d) {
+            return;
+        }
+        final Vector3f dir = new Vector3f((float) (dx / len), (float) (dy / len), (float) (dz / len));
+        final Quaternionf rot = new Quaternionf().rotationTo(new Vector3f(0.0f, 0.0f, 1.0f), dir);
+        // Avoid exact identity quaternion (0,0,0,1) so SynchedEntityData#getNonDefaultValues()
+        // always emits left_rotation when reusing a previously rotated segment entity.
+        if (Math.abs(rot.w) > 0.99999f) {
+            rot.rotateY(0.0005f);
+        }
+        final Vector3f offset = new Vector3f(-thickness * 0.5f, -thickness * 0.5f, 0.0f).rotate(rot);
+
+        final int idx = cursors[0]++;
+        final boolean reuse = idx < pool.size();
+        final int entityId = reuse ? pool.get(idx) : nextVirtualId();
+        if (!reuse) {
+            pool.add(entityId);
+        }
+        final Display.BlockDisplay display = new Display.BlockDisplay(EntityType.BLOCK_DISPLAY, level);
+        display.setId(entityId);
+        display.setUUID(UUID.randomUUID());
+        display.setPos(x1, y1, z1);
+
+        final CompoundTag tag = new CompoundTag();
+        final CompoundTag blockState = new CompoundTag();
+        blockState.putString("Name", blockId);
+        tag.put("block_state", blockState);
+        final CompoundTag t = new CompoundTag();
+        t.put("translation", floatList(offset.x, offset.y, offset.z));
+        t.put("left_rotation", floatList(rot.x, rot.y, rot.z, rot.w));
+        t.put("scale", floatList(thickness, thickness, (float) len));
+        t.put("right_rotation", floatList(0.0f, 0.0f, 0.0f, 1.0f));
+        tag.put("transformation", t);
+        tag.putBoolean("Glowing", true);
+        tag.putInt("glow_color_override", glowColor);
+        tag.putFloat("view_range", 2.5f);
+        final CompoundTag brightness = new CompoundTag();
+        brightness.putInt("block", 15);
+        brightness.putInt("sky", 15);
+        tag.put("brightness", brightness);
+        display.load(tag);
+        display.setPos(x1, y1, z1);
+
+        sendUpsertDisplayPackets(viewer, display, reuse);
+    }
+
+    private static void upsertCube(
+            final ServerPlayer viewer,
+            final ServerLevel level,
+            final double cx, final double cy, final double cz,
+            final float size,
+            final String blockId,
+            final int glowColor,
+            final List<Integer> pool,
+            final int[] cursors
+    ) {
+        final float half = size * 0.5f;
+        final int idx = cursors[1]++;
+        final boolean reuse = idx < pool.size();
+        final int entityId = reuse ? pool.get(idx) : nextVirtualId();
+        if (!reuse) {
+            pool.add(entityId);
+        }
+        final Display.BlockDisplay display = new Display.BlockDisplay(EntityType.BLOCK_DISPLAY, level);
+        display.setId(entityId);
+        display.setUUID(UUID.randomUUID());
+        display.setPos(cx - half, cy - half, cz - half);
+
+        final CompoundTag tag = new CompoundTag();
+        final CompoundTag blockState = new CompoundTag();
+        blockState.putString("Name", blockId);
+        tag.put("block_state", blockState);
+        tag.put("transformation", buildScaleTransformation(size, size, size));
+        tag.putBoolean("Glowing", true);
+        tag.putInt("glow_color_override", glowColor);
+        tag.putFloat("view_range", 2.5f);
+        final CompoundTag brightness = new CompoundTag();
+        brightness.putInt("block", 15);
+        brightness.putInt("sky", 15);
+        tag.put("brightness", brightness);
+        display.load(tag);
+        display.setPos(cx - half, cy - half, cz - half);
+
+        sendUpsertDisplayPackets(viewer, display, reuse);
+    }
+
+    private static void upsertStyledTextDisplay(
+            final ServerPlayer viewer,
+            final ServerLevel level,
+            final double x,
+            final double y,
+            final double z,
+            final String text,
+            final ChatFormatting color,
+            final float scale,
+            final boolean seeThrough,
+            final List<Integer> pool,
+            final int[] cursors
+    ) {
+        final int idx = cursors[2]++;
+        final boolean reuse = idx < pool.size();
+        final int entityId = reuse ? pool.get(idx) : nextVirtualId();
+        if (!reuse) {
+            pool.add(entityId);
+        }
+        final Display.TextDisplay display = new Display.TextDisplay(EntityType.TEXT_DISPLAY, level);
+        display.setId(entityId);
+        display.setUUID(UUID.randomUUID());
+        display.setPos(x, y, z);
+
+        final CompoundTag tag = new CompoundTag();
+        tag.putString("text", Component.Serializer.toJson(
+                Component.literal(text).withStyle(color),
+                level.registryAccess()));
+        tag.putString("billboard", "center");
+        tag.putString("alignment", "center");
+        tag.putBoolean("see_through", seeThrough);
+        tag.putBoolean("shadow", false);
+        tag.putBoolean("default_background", false);
+        tag.putByte("text_opacity", (byte) -1);
+        tag.putInt("background", 0x90000000);
+        tag.putInt("line_width", 280);
+        tag.putFloat("view_range", 2.5f);
+        tag.put("transformation", buildScaleTransformation(scale, scale, scale));
+        final CompoundTag brightness = new CompoundTag();
+        brightness.putInt("block", 15);
+        brightness.putInt("sky", 15);
+        tag.put("brightness", brightness);
+        display.load(tag);
+        display.setPos(x, y, z);
+
+        sendUpsertDisplayPackets(viewer, display, reuse);
+    }
+
+    private static void sendUpsertDisplayPackets(
+            final ServerPlayer viewer,
+            final Display entity,
+            final boolean reuse
+    ) {
+        if (!reuse) {
+            viewer.connection.send(new ClientboundAddEntityPacket(
+                    entity.getId(),
+                    entity.getUUID(),
+                    entity.getX(),
+                    entity.getY(),
+                    entity.getZ(),
+                    0.0f,
+                    0.0f,
+                    entity.getType(),
+                    0,
+                    Vec3.ZERO,
+                    0.0d
+            ));
+        } else {
+            viewer.connection.send(new ClientboundTeleportEntityPacket(entity));
+        }
+        final List<SynchedEntityData.DataValue<?>> values =
+                entity.getEntityData().getNonDefaultValues();
+        if (values != null && !values.isEmpty()) {
+            viewer.connection.send(new ClientboundSetEntityDataPacket(entity.getId(), values));
         }
     }
 

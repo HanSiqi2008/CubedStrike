@@ -52,6 +52,11 @@ public final class BotBrain {
     private static final long SESSION_TACTIC_SALT = System.nanoTime();
     private static final java.util.concurrent.ConcurrentHashMap<String, UUID> RESERVED_SPOTS =
             new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<String, TeamIntel> TEAM_INTEL =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private record TeamIntel(BotPosition pos, long timestampMs, UUID reporterId) {
+    }
     private CsBotPlayer bot;
     private final WeaponAdapter weapons;
     private final AimController aim;
@@ -78,12 +83,16 @@ public final class BotBrain {
     private BotPosition roundPlantSite;
     private BotPosition roundGuardPos;
     private String reservedSpotKey;
+    private final java.util.Set<String> visitedSpotKeys = new java.util.HashSet<>();
+    private int lastContactTick = -1000;
+    private boolean hadContactAtCurrentSpot;
     private long roundRouteSeed;
     private boolean retakeRoutePicked;
     private int patrolHoldUntilTick;
     private final Map<Integer, Double> localAreaPenalties = new HashMap<>();
     private final Map<Integer, Integer> ladderVisitTick = new HashMap<>();
     private int pathReplanCooldown;
+    private int conservativeNavTicks;
     private int stuckEscapeTicks;
     private float stuckEscapeStrafe = 1.0f;
     private BotPosition stuckEscapeTarget;
@@ -147,6 +156,26 @@ public final class BotBrain {
         return this.state;
     }
 
+    public BotPosition currentGoal() {
+        return this.currentGoal;
+    }
+
+    public List<FunnelSmoother.SmoothWaypoint> currentPath() {
+        return this.currentPath;
+    }
+
+    public int pathIndex() {
+        return this.pathIndex;
+    }
+
+    public BotPosition stuckEscapeTarget() {
+        return this.stuckEscapeTarget;
+    }
+
+    public String reservedSpotKey() {
+        return this.reservedSpotKey;
+    }
+
     public String debugSummary() {
         final ItemStack held = this.bot.getMainHandItem();
         final int ammo = this.weapons.currentMagazineAmmo(held);
@@ -179,6 +208,11 @@ public final class BotBrain {
 
         final BotPlayerSnapshot self = findPlayer(arena, this.bot.getUUID());
         if (self == null || !self.alive() || self.spectator()) {
+            if (this.state != State.DEAD && self != null && !"NONE".equals(self.team())) {
+                final BotPosition deathCallout = this.lastKnownEnemyPos != null
+                        ? this.lastKnownEnemyPos : self.position();
+                reportTeamIntel(arena, self.team(), deathCallout, self.uuid());
+            }
             this.state = State.DEAD;
             this.releaseReservedSpot();
             this.bot.abortMining();
@@ -221,6 +255,12 @@ public final class BotBrain {
             if (this.lastRoundNumber != arena.roundNumber()) {
                 this.lastRoundNumber = arena.roundNumber();
                 this.releaseReservedSpot();
+                this.visitedSpotKeys.clear();
+                this.lastContactTick = -1000;
+                this.hadContactAtCurrentSpot = false;
+                if (self != null && !"NONE".equals(self.team())) {
+                    TEAM_INTEL.remove(arena.arenaName() + "|" + self.team());
+                }
                 this.prepareTicks = 0;
                 this.liveTicks = 0;
                 this.buyRetryCooldown = 0;
@@ -237,6 +277,7 @@ public final class BotBrain {
                 this.ladderVisitTick.clear();
                 this.stuckEscapeTicks = 0;
                 this.stuckEscapeTarget = null;
+                this.conservativeNavTicks = 0;
                 this.preAimYaw = null;
                 this.nextPreAimScanTick = 0;
                 this.reloadCoverPos = null;
@@ -311,6 +352,11 @@ public final class BotBrain {
             }
             this.targetLastSeenMs = nowMs;
             this.lastKnownEnemyPos = visibleEnemy.position();
+            this.lastContactTick = this.tickCounter;
+            if (this.reservedSpotKey != null) {
+                this.hadContactAtCurrentSpot = true;
+            }
+            reportTeamIntel(arena, self.team(), visibleEnemy.position(), self.uuid());
         } else if (this.targetEnemyId != null && (nowMs - this.targetLastSeenMs) > 3_500L) {
             this.clearCombatTarget();
         }
@@ -699,16 +745,71 @@ public final class BotBrain {
             }
             return this.roundGuardPos;
         }
-        // Hold current site for a randomized duration before rotating to another site.
+        // Proactive initiative for static camp/sniper spots (SNIPER_SPOT / RAT_SPOT):
+        // don't camp an empty angle all round—rotate on team callouts, relocate after contact,
+        // or push with the team once the early-pick window passes.
+        final boolean holdingCampSpot = this.reservedSpotKey != null
+                && (this.reservedSpotKey.contains("|SNIPER_SPOT|")
+                || this.reservedSpotKey.contains("|RAT_SPOT|"));
+        if (holdingCampSpot) {
+            final int ticksSinceContact = this.tickCounter - this.lastContactTick;
+            // 1. Rotate toward a recent teammate callout (>14 blocks away) if our angle is dry for >= 5s.
+            if (ticksSinceContact >= 100) {
+                final TeamIntel intel = TEAM_INTEL.get(arena.arenaName() + "|" + self.team());
+                if (intel != null
+                        && !intel.reporterId().equals(self.uuid())
+                        && (System.currentTimeMillis() - intel.timestampMs()) <= 10_000L
+                        && horizontalDistSq(this.bot.getX(), this.bot.getZ(),
+                        intel.pos().x(), intel.pos().z()) > 14.0d * 14.0d) {
+                    this.visitedSpotKeys.add(this.reservedSpotKey);
+                    this.releaseReservedSpot();
+                    this.patrolHoldUntilTick = 0;
+                    final double radius = this.personality == BotPersonality.SNIPER ? 9.0d : 5.0d;
+                    this.roundAssignedGoal = this.jitterTarget(intel.pos(), radius, navMesh);
+                    return this.roundAssignedGoal;
+                }
+            }
+            // 2. Relocate after firing/contact at this spot once the enemy breaks LOS for 3s.
+            if (this.hadContactAtCurrentSpot && ticksSinceContact >= 60) {
+                this.hadContactAtCurrentSpot = false;
+                if (this.random.nextDouble() < 0.65d) {
+                    this.visitedSpotKeys.add(this.reservedSpotKey);
+                    this.releaseReservedSpot();
+                    this.roundAssignedGoal = null;
+                    this.patrolHoldUntilTick = 0;
+                }
+            }
+            // 3. T-side snipers/lurkers abandon early-pick spots after 18s if C4 isn't planted yet.
+            if ("T".equals(self.team())
+                    && this.liveTicks > 360
+                    && arena.c4().state() != C4BotSnapshot.State.PLANTED
+                    && ticksSinceContact >= 80) {
+                this.visitedSpotKeys.add(this.reservedSpotKey);
+                this.releaseReservedSpot();
+                this.roundAssignedGoal = null;
+                this.patrolHoldUntilTick = 0;
+            }
+        }
+
+        // Hold current site/spot for a randomized duration before rotating to another angle/site.
         if (this.roundAssignedGoal != null
                 && horizontalDistSq(this.bot.getX(), this.bot.getZ(),
                 this.roundAssignedGoal.x(), this.roundAssignedGoal.z()) < 6.25d) {
             if (this.patrolHoldUntilTick == 0) {
-                final int baseHold = 150 + this.random.nextInt(170);
-                this.patrolHoldUntilTick = this.tickCounter
-                        + (int) Math.round(baseHold * this.personality.holdTimeMultiplier());
+                if (holdingCampSpot) {
+                    // Shorter, snappier dry-hold window (7-12s) for sniper/rat spots so bots
+                    // stay proactive when nobody peeks their angle.
+                    this.patrolHoldUntilTick = this.tickCounter + 140 + this.random.nextInt(100);
+                } else {
+                    final int baseHold = 150 + this.random.nextInt(170);
+                    this.patrolHoldUntilTick = this.tickCounter
+                            + (int) Math.round(baseHold * this.personality.holdTimeMultiplier());
+                }
             }
             if (this.tickCounter >= this.patrolHoldUntilTick) {
+                if (this.reservedSpotKey != null) {
+                    this.visitedSpotKeys.add(this.reservedSpotKey);
+                }
                 this.releaseReservedSpot();
                 this.roundAssignedGoal = null;
                 this.patrolHoldUntilTick = 0;
@@ -741,23 +842,38 @@ public final class BotBrain {
         final int teamSize = Math.max(1, slotInfo[1]);
         final int siteCount = sites.size();
 
-        // Personality-specific hand-authored tactical spots in NavMesh:
-        // - SNIPER prefers SNIPER_SPOT
-        // - LURKER / BREACHER prefer RAT_SPOT (nasty off-angles / camp spots)
+        // Personality-specific hand-authored tactical spots in NavMesh, scaled by round phase:
+        // - Early-pick window (<16s): SNIPER / LURKER / BREACHER strongly contest SNIPER_SPOT / RAT_SPOT.
+        // - Mid-round (16-28s): reduced camp probability (T side shifts toward active site push).
+        // - Late-round (>28s or <=4 alive): abandon static early-pick spots and play active objectives/rotations.
         if (navMesh != null) {
-            if (this.personality == BotPersonality.SNIPER && this.random.nextDouble() < 0.80d) {
-                final BotPosition sniperSpot = this.pickTaggedAreaPoint(
-                        arena, self, navMesh, "SNIPER_SPOT", null, true);
-                if (sniperSpot != null) {
-                    return sniperSpot;
+            int aliveTotal = 0;
+            for (final BotPlayerSnapshot p : arena.players()) {
+                if (p.alive() && !p.spectator()) {
+                    aliveTotal++;
                 }
             }
-            if ((this.personality == BotPersonality.LURKER || this.personality == BotPersonality.BREACHER)
-                    && this.random.nextDouble() < 0.75d) {
-                final BotPosition ratSpot = this.pickTaggedAreaPoint(
-                        arena, self, navMesh, "RAT_SPOT", null, true);
-                if (ratSpot != null) {
-                    return ratSpot;
+            final boolean isCt = "CT".equals(self.team());
+            final boolean lateOrClutch = this.liveTicks >= 560 || aliveTotal <= 4;
+            if (!lateOrClutch) {
+                final double sniperChance = this.liveTicks < 320
+                        ? 0.80d : (isCt ? 0.40d : 0.15d);
+                final double ratChance = this.liveTicks < 320
+                        ? 0.70d : (isCt ? 0.35d : 0.20d);
+                if (this.personality == BotPersonality.SNIPER && this.random.nextDouble() < sniperChance) {
+                    final BotPosition sniperSpot = this.pickTaggedAreaPoint(
+                            arena, self, navMesh, "SNIPER_SPOT", null, true);
+                    if (sniperSpot != null) {
+                        return sniperSpot;
+                    }
+                }
+                if ((this.personality == BotPersonality.LURKER || this.personality == BotPersonality.BREACHER)
+                        && this.random.nextDouble() < ratChance) {
+                    final BotPosition ratSpot = this.pickTaggedAreaPoint(
+                            arena, self, navMesh, "RAT_SPOT", null, true);
+                    if (ratSpot != null) {
+                        return ratSpot;
+                    }
                 }
             }
         }
@@ -946,6 +1062,9 @@ public final class BotBrain {
             if (exclusivePerTeam && this.isSpotReservedByLivingTeammate(arena, self, flag, cluster.colorId())) {
                 continue;
             }
+            if (exclusivePerTeam && this.visitedSpotKeys.contains(spotKey(arena, self, flag, cluster.colorId()))) {
+                continue;
+            }
             clusters.add(cluster);
         }
         if (clusters.isEmpty()) {
@@ -1014,7 +1133,21 @@ public final class BotBrain {
         if (this.reservedSpotKey != null) {
             RESERVED_SPOTS.remove(this.reservedSpotKey, this.bot.getUUID());
             this.reservedSpotKey = null;
+            this.hadContactAtCurrentSpot = false;
         }
+    }
+
+    private static void reportTeamIntel(
+            final ArenaBotSnapshot arena,
+            final String team,
+            final BotPosition pos,
+            final UUID reporterId
+    ) {
+        if (arena == null || team == null || pos == null || reporterId == null || "NONE".equals(team)) {
+            return;
+        }
+        TEAM_INTEL.put(arena.arenaName() + "|" + team,
+                new TeamIntel(pos, System.currentTimeMillis(), reporterId));
     }
 
     private static String spotKey(
@@ -1127,6 +1260,9 @@ public final class BotBrain {
         if (this.pathReplanCooldown > 0) {
             this.pathReplanCooldown--;
         }
+        if (this.conservativeNavTicks > 0) {
+            this.conservativeNavTicks--;
+        }
 
         // Escape from a wall corner or wall recess by steering directly toward the nearest safe NavArea center.
         if (this.stuckEscapeTicks > 0) {
@@ -1162,8 +1298,9 @@ public final class BotBrain {
 
         if (stuckReplan && !this.currentPath.isEmpty() && this.pathIndex < this.currentPath.size()) {
             final int stuckAreaId = this.currentPath.get(this.pathIndex).targetAreaId();
-            this.localAreaPenalties.merge(stuckAreaId, 30.0d, Double::sum);
+            this.localAreaPenalties.merge(stuckAreaId, 85.0d, Double::sum);
             this.stuckEscapeTicks = 8;
+            this.conservativeNavTicks = 100;
             this.stuckEscapeStrafe = this.random.nextBoolean() ? 1.0f : -1.0f;
             this.stuckEscapeTarget = this.pickSafeEscapeTarget(navMesh, stuckAreaId);
             this.bot.resetStuckTicks();
@@ -1192,7 +1329,7 @@ public final class BotBrain {
             );
             this.currentPath = this.buildSmoothedPath(navMesh, rawCorridor, goal);
             this.pathIndex = 0;
-            this.pathReplanCooldown = 80;
+            this.pathReplanCooldown = this.conservativeNavTicks > 0 ? 120 : 80;
             if (this.currentPath.isEmpty()) {
                 // Unreachable goal in NavMesh: never walk blindly into an intervening wall.
                 this.roundAssignedGoal = null;
@@ -1216,6 +1353,16 @@ public final class BotBrain {
                             navMesh == null ? null : navMesh.area(step.targetAreaId());
                     reached = stepArea != null
                             && stepArea.contains(this.bot.getX(), this.bot.getY(), this.bot.getZ());
+                } else if (step.linkType() == NavLinkType.DROP) {
+                    final org.cubedstrike.bot.nav.NavArea stepArea =
+                            navMesh == null ? null : navMesh.area(step.targetAreaId());
+                    if (stepArea != null) {
+                        reached = stepArea.contains(this.bot.getX(), this.bot.getY(), this.bot.getZ())
+                                && this.bot.getY() <= stepArea.y() + 0.85d;
+                    } else {
+                        reached = horizontalDistSq(this.bot.getX(), this.bot.getZ(), step.x(), step.z()) < 0.36d
+                                && Math.abs(this.bot.getY() - step.y()) < 1.0d;
+                    }
                 } else {
                     // Tighten reach radius on sharp turns (> ~41 deg) so bots clear the corner
                     // completely before pivoting into the next segment.
@@ -1282,6 +1429,16 @@ public final class BotBrain {
                     waypointY = step.y();
                     waypointZ = step.z();
                 }
+            } else if ((linkType == NavLinkType.DROP || linkType == NavLinkType.JUMP) && targetArea != null) {
+                // Pull DROP/JUMP waypoints slightly inside targetArea so bots walk cleanly off ledges
+                // or jump solidly onto raised platforms instead of stalling on the shared portal edge.
+                final double innerMinX = targetArea.minX() + 0.5d;
+                final double innerMaxX = targetArea.maxX() + 0.5d;
+                final double innerMinZ = targetArea.minZ() + 0.5d;
+                final double innerMaxZ = targetArea.maxZ() + 0.5d;
+                waypointX = Mth.clamp(step.x(), innerMinX, innerMaxX);
+                waypointY = targetArea.y();
+                waypointZ = Mth.clamp(step.z(), innerMinZ, innerMaxZ);
             } else {
                 waypointX = step.x();
                 waypointY = step.y();
@@ -1350,7 +1507,9 @@ public final class BotBrain {
         if (this.bot.stuckTicks() > 8 && Math.abs(input.strafeImpulse) < 0.3f) {
             input.strafeImpulse = (float) Math.signum(this.strafeOffset) * 0.7f;
         }
-        input.sneaking = sneak || linkType == NavLinkType.CROUCH;
+        // Never sneak on DROP/JUMP links (vanilla sneak edge-clamp prevents stepping off ledges).
+        input.sneaking = (sneak && linkType != NavLinkType.DROP && linkType != NavLinkType.JUMP)
+                || linkType == NavLinkType.CROUCH;
         input.sprinting = !input.sneaking
                 && linkType != NavLinkType.JUMP
                 && horizDistSq > 9.0d
@@ -1462,12 +1621,229 @@ public final class BotBrain {
             prevArea = nextArea;
         }
 
-        return FunnelSmoother.smooth(
+        final List<FunnelSmoother.SmoothWaypoint> smoothed = FunnelSmoother.smooth(
                 this.bot.getX(), this.bot.getY(), this.bot.getZ(),
                 portals,
                 goal.x(), goal.y(), goal.z(),
                 goalAreaId
         );
+        if (this.conservativeNavTicks > 0) {
+            return this.shortcutWalkPath(this.unclipWalkPath(this.buildSafeCorridorPath(corridor, goal)));
+        }
+        return this.shortcutWalkPath(this.verifyOrFallbackSmoothedPath(corridor, goal, smoothed));
+    }
+
+    /**
+     * Validates every WALK segment of a Funnel-smoothed path against live voxel clearance
+     * (player half-width 0.32). If string-pulling clipped a diagonal corner or solid block,
+     * inserts an orthogonal corner bend or falls back to the portal-only corridor polyline
+     * (never detouring through distant large-area centers).
+     */
+    private List<FunnelSmoother.SmoothWaypoint> verifyOrFallbackSmoothedPath(
+            final List<NavMeshPathfinder.PathStep> corridor,
+            final BotPosition goal,
+            final List<FunnelSmoother.SmoothWaypoint> smoothed
+    ) {
+        final List<FunnelSmoother.SmoothWaypoint> out = new java.util.ArrayList<>(smoothed.size() + 4);
+        double prevX = this.bot.getX();
+        double prevY = this.bot.getY();
+        double prevZ = this.bot.getZ();
+
+        for (final FunnelSmoother.SmoothWaypoint wp : smoothed) {
+            if (wp.linkType() == NavLinkType.WALK
+                    && !this.isWalkSegmentClear(prevX, prevY, prevZ, wp.x(), wp.y(), wp.z(), false)) {
+                final FunnelSmoother.SmoothWaypoint ortho = this.findClearOrthogonalBend(
+                        prevX, prevY, prevZ, wp.x(), wp.y(), wp.z(), wp.targetAreaId());
+                if (ortho != null) {
+                    out.add(ortho);
+                } else {
+                    // Multi-corner clip: fall back to portal-only corridor waypoints and unclip each hop.
+                    return this.unclipWalkPath(this.buildSafeCorridorPath(corridor, goal));
+                }
+            }
+            out.add(wp);
+            prevX = wp.x();
+            prevY = wp.y();
+            prevZ = wp.z();
+        }
+        return out;
+    }
+
+    /**
+     * Portal-only fallback polyline (strictly avoids pulling bots into distant merged Area centers
+     * at T-junctions).
+     */
+    private List<FunnelSmoother.SmoothWaypoint> buildSafeCorridorPath(
+            final List<NavMeshPathfinder.PathStep> corridor,
+            final BotPosition goal
+    ) {
+        final List<FunnelSmoother.SmoothWaypoint> safe = new java.util.ArrayList<>(corridor.size());
+        for (final NavMeshPathfinder.PathStep step : corridor) {
+            safe.add(new FunnelSmoother.SmoothWaypoint(
+                    step.x(), step.y(), step.z(), step.linkType(), step.areaId()));
+        }
+        if (safe.isEmpty()) {
+            safe.add(new FunnelSmoother.SmoothWaypoint(goal.x(), goal.y(), goal.z(),
+                    NavLinkType.WALK, corridor.get(corridor.size() - 1).areaId()));
+        }
+        return safe;
+    }
+
+    private List<FunnelSmoother.SmoothWaypoint> unclipWalkPath(
+            final List<FunnelSmoother.SmoothWaypoint> path
+    ) {
+        final List<FunnelSmoother.SmoothWaypoint> out = new java.util.ArrayList<>(path.size() + 4);
+        double prevX = this.bot.getX();
+        double prevY = this.bot.getY();
+        double prevZ = this.bot.getZ();
+        for (final FunnelSmoother.SmoothWaypoint wp : path) {
+            if (wp.linkType() == NavLinkType.WALK
+                    && !this.isWalkSegmentClear(prevX, prevY, prevZ, wp.x(), wp.y(), wp.z(), false)) {
+                final FunnelSmoother.SmoothWaypoint ortho = this.findClearOrthogonalBend(
+                        prevX, prevY, prevZ, wp.x(), wp.y(), wp.z(), wp.targetAreaId());
+                if (ortho != null) {
+                    out.add(ortho);
+                }
+            }
+            out.add(wp);
+            prevX = wp.x();
+            prevY = wp.y();
+            prevZ = wp.z();
+        }
+        return out;
+    }
+
+    /**
+     * Greedy voxel line-of-sight string-pulling: collapses any redundant intermediate WALK
+     * waypoints on the same elevation plane whenever the direct player-width corridor has
+     * both clear walls and solid floor support.
+     */
+    private List<FunnelSmoother.SmoothWaypoint> shortcutWalkPath(
+            final List<FunnelSmoother.SmoothWaypoint> path
+    ) {
+        if (path.size() <= 1) {
+            return path;
+        }
+        final List<FunnelSmoother.SmoothWaypoint> out = new java.util.ArrayList<>(path.size());
+        double curX = this.bot.getX();
+        double curY = this.bot.getY();
+        double curZ = this.bot.getZ();
+        int i = 0;
+
+        while (i < path.size()) {
+            final FunnelSmoother.SmoothWaypoint first = path.get(i);
+            if (first.linkType() != NavLinkType.WALK) {
+                out.add(first);
+                curX = first.x();
+                curY = first.y();
+                curZ = first.z();
+                i++;
+                continue;
+            }
+            // Find the end of the contiguous same-plane WALK run starting at i.
+            int runEnd = i;
+            while (runEnd + 1 < path.size()) {
+                final FunnelSmoother.SmoothWaypoint next = path.get(runEnd + 1);
+                if (next.linkType() != NavLinkType.WALK
+                        || Math.abs(next.y() - curY) > 0.55d) {
+                    break;
+                }
+                runEnd++;
+            }
+            // Greedily pick the farthest point j in [i..runEnd] reachable in a clean straight line.
+            int chosen = i;
+            if (Math.abs(first.y() - curY) <= 0.55d) {
+                for (int j = runEnd; j > i; j--) {
+                    final FunnelSmoother.SmoothWaypoint cand = path.get(j);
+                    if (this.isWalkSegmentClear(curX, curY, curZ, cand.x(), cand.y(), cand.z(), true)) {
+                        chosen = j;
+                        break;
+                    }
+                }
+            }
+            final FunnelSmoother.SmoothWaypoint nextWp = path.get(chosen);
+            out.add(nextWp);
+            curX = nextWp.x();
+            curY = nextWp.y();
+            curZ = nextWp.z();
+            i = chosen + 1;
+        }
+        return out;
+    }
+
+    private FunnelSmoother.SmoothWaypoint findClearOrthogonalBend(
+            final double x1, final double y1, final double z1,
+            final double x2, final double y2, final double z2,
+            final int areaId
+    ) {
+        final double midY = Math.max(y1, y2);
+        // Option A: move along X first, then Z.
+        if (this.isWalkSegmentClear(x1, y1, z1, x2, midY, z1, true)
+                && this.isWalkSegmentClear(x2, midY, z1, x2, y2, z2, true)) {
+            return new FunnelSmoother.SmoothWaypoint(x2, midY, z1, NavLinkType.WALK, areaId);
+        }
+        // Option B: move along Z first, then X.
+        if (this.isWalkSegmentClear(x1, y1, z1, x1, midY, z2, true)
+                && this.isWalkSegmentClear(x1, midY, z2, x2, y2, z2, true)) {
+            return new FunnelSmoother.SmoothWaypoint(x1, midY, z2, NavLinkType.WALK, areaId);
+        }
+        return null;
+    }
+
+    /**
+     * Sweeps a player-width corridor (half-width 0.32) along a horizontal WALK segment and
+     * returns false if center or either shoulder intersects a solid non-door wall block
+     * (or lacks floor support when {@code requireFloor} is true).
+     */
+    private boolean isWalkSegmentClear(
+            final double x1, final double y1, final double z1,
+            final double x2, final double y2, final double z2,
+            final boolean requireFloor
+    ) {
+        final double dx = x2 - x1;
+        final double dz = z2 - z1;
+        final double dist = Math.sqrt(dx * dx + dz * dz);
+        if (dist < 0.25d) {
+            return true;
+        }
+        final ServerLevel level = this.bot.serverLevel();
+        final double ux = dx / dist;
+        final double uz = dz / dist;
+        final double lx = uz;
+        final double lz = -ux;
+        final double shoulder = 0.32d;
+        final double stepSize = 0.30d;
+        final int steps = Math.max(1, (int) Math.ceil(dist / stepSize));
+        for (int i = 1; i < steps; i++) {
+            final double t = (double) i / steps;
+            final double px = x1 + dx * t;
+            final double py = y1 + (y2 - y1) * t;
+            final double pz = z1 + dz * t;
+            if (this.isSolidWallAt(level, px, py, pz)
+                    || this.isSolidWallAt(level, px + lx * shoulder, py, pz + lz * shoulder)
+                    || this.isSolidWallAt(level, px - lx * shoulder, py, pz - lz * shoulder)) {
+                return false;
+            }
+            if (requireFloor && !this.hasSolidFloorUnder(level, px, py, pz)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean hasSolidFloorUnder(
+            final ServerLevel level,
+            final double x,
+            final double surfaceY,
+            final double z
+    ) {
+        for (final double yOff : new double[]{-0.15d, -0.65d}) {
+            final BlockPos pos = BlockPos.containing(x, surfaceY + yOff, z);
+            if (!level.getBlockState(pos).getCollisionShape(level, pos).isEmpty()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -1921,7 +2297,7 @@ public final class BotBrain {
             final double baseY,
             final double z
     ) {
-        for (final double yOff : new double[]{0.58d, 1.45d}) {
+        for (final double yOff : new double[]{0.65d, 1.45d}) {
             final double py = baseY + yOff;
             final BlockPos pos = BlockPos.containing(x, py, z);
             final BlockState state = level.getBlockState(pos);
@@ -1956,6 +2332,19 @@ public final class BotBrain {
                     this.bot.getX(), this.bot.getZ(), nearest.centerX(), nearest.centerZ());
             if (d2 > 0.30d) {
                 return new BotPosition(nearest.centerX(), nearest.y(), nearest.centerZ());
+            }
+            // Already near center of current area: pull toward an unobstructed WALK neighbor
+            // other than the area we just got stuck trying to enter.
+            for (final org.cubedstrike.bot.nav.NavConnection conn : nearest.connections()) {
+                if (conn.type() != NavLinkType.WALK || conn.targetAreaId() == fallbackAreaId) {
+                    continue;
+                }
+                final org.cubedstrike.bot.nav.NavArea neighbor = navMesh.area(conn.targetAreaId());
+                if (neighbor != null && this.isWalkSegmentClear(
+                        this.bot.getX(), this.bot.getY(), this.bot.getZ(),
+                        neighbor.centerX(), neighbor.y(), neighbor.centerZ(), true)) {
+                    return new BotPosition(neighbor.centerX(), neighbor.y(), neighbor.centerZ());
+                }
             }
         }
         final org.cubedstrike.bot.nav.NavArea target = navMesh.area(fallbackAreaId);
