@@ -63,16 +63,33 @@ public final class CommandPermissionGate {
             return;
         }
         final ServerPlayer player = sender.get();
-        final boolean opLevelThree = player
+        if (!hasOpLevelThree(player)) {
+            throw denied();
+        }
+    }
+
+    /**
+     * Checks whether an online player holds an administrative permission node, using the active
+     * external permission provider (e.g. LuckPerms) when installed or vanilla OP level 3+ otherwise.
+     */
+    public static boolean hasAdminPermission(final ServerPlayer player, final String node) {
+        if (player == null || node == null || node.isBlank()) {
+            return false;
+        }
+        if (usesExternalPermissionProvider()) {
+            return player.hasPermission(node);
+        }
+        return hasOpLevelThree(player);
+    }
+
+    private static boolean hasOpLevelThree(final ServerPlayer player) {
+        return player
                 .subjectData()
                 .parents(SubjectData.GLOBAL_CONTEXT)
                 .stream()
                 .map(parent -> parent.subjectIdentifier())
                 .anyMatch(identifier -> identifier.equals("op_3")
                         || identifier.equals("op_4"));
-        if (!opLevelThree) {
-            throw denied();
-        }
     }
 
     static boolean usesExternalPermissionProvider() {

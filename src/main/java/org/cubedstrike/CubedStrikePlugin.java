@@ -186,7 +186,8 @@ public final class CubedStrikePlugin {
         for (final String node : java.util.List.of(
                 "cs.join", "cs.spectate", "cs.leave", "cs.gui", "cs.shout",
                 "cs.setuparena", "cs.enablearena", "cs.disablearena",
-                "cs.rmarena", "cs.forcestart", "cs.reload")) {
+                "cs.rmarena", "cs.forcestart", "cs.reload",
+                "csbot.bot_manage", "csbot.management")) {
             permissions.newDescriptionBuilder(this.plugin)
                     .id(node)
                     .description(net.kyori.adventure.text.Component.text(

@@ -206,6 +206,17 @@ public final class SpongeBotHostBridge implements BotHostBridge {
     }
 
     @Override
+    public boolean hasPermission(final UUID playerId, final String permissionNode) {
+        if (playerId == null || permissionNode == null || permissionNode.isBlank()) {
+            return false;
+        }
+        return Sponge.server().player(playerId)
+                .map(player -> org.cubedstrike.command.CommandPermissionGate
+                        .hasAdminPermission(player, permissionNode))
+                .orElse(false);
+    }
+
+    @Override
     public void prepareBotLogin(final UUID botId, final String botName) {
         if (botId == null || botName == null || botName.isBlank()) {
             return;

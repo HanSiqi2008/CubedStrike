@@ -37,7 +37,7 @@ public final class NavMeshManager {
     public record BakeResult(NavMesh mesh, Optional<Path> backupFile) {
     }
 
-    public record FloodFillResult(List<NavArea> addedAreas, int bridgedConnections) {
+    public record FloodFillResult(List<NavArea> addedAreas, int bridgedConnections, String diagnostic) {
     }
 
     private final Path navDirectory;
@@ -114,7 +114,7 @@ public final class NavMeshManager {
             final ServerLevel level,
             final String arenaName,
             final int seedX,
-            final int seedY,
+            final double exactPlayerY,
             final int seedZ,
             final int maxCells
     ) {
@@ -127,7 +127,7 @@ public final class NavMeshManager {
                 if (!cell.isWalkable()) {
                     return cell;
                 }
-                if (isCoveredByExistingArea(mesh, x + 0.5d, cell.surfaceY(), z + 0.5d)) {
+                if (findCoveringArea(mesh, x + 0.5d, cell.surfaceY(), z + 0.5d) != null) {
                     return NavMeshBaker.SampledCell.BLOCKED;
                 }
                 return cell;
@@ -166,15 +166,36 @@ public final class NavMeshManager {
             }
         };
 
+        // Pick the walkable cell at (seedX, y, seedZ) whose surfaceY is closest to exactPlayerY
+        // (handles bottom slabs / carpets / stairs where floor(playerY) is 1 below the cell Y).
+        final int baseY = (int) Math.floor(exactPlayerY);
+        int bestSeedY = Integer.MIN_VALUE;
+        double bestDist = Double.MAX_VALUE;
+        for (int y = baseY - 1; y <= baseY + 2; y++) {
+            final NavMeshBaker.SampledCell c = boundedSampler.sample(seedX, y, seedZ);
+            if (c.isWalkable()) {
+                final double d = Math.abs(c.surfaceY() - exactPlayerY);
+                if (d < bestDist) {
+                    bestDist = d;
+                    bestSeedY = y;
+                }
+            }
+        }
+        if (bestSeedY == Integer.MIN_VALUE) {
+            final String reason = diagnoseFloodFillFailure(level, mesh, seedX, exactPlayerY, seedZ);
+            return new FloodFillResult(List.of(), 0, reason);
+        }
+
         final int limit = Math.max(16, Math.min(10_000, maxCells));
         final NavMesh patch = NavMeshBaker.bake(
                 arenaName,
-                List.of(new NavMeshBaker.SeedPoint(seedX, seedY, seedZ)),
+                List.of(new NavMeshBaker.SeedPoint(seedX, bestSeedY, seedZ)),
                 boundedSampler,
                 limit
         );
         if (patch.areaCount() == 0) {
-            return new FloodFillResult(List.of(), 0);
+            final String reason = diagnoseFloodFillFailure(level, mesh, seedX, exactPlayerY, seedZ);
+            return new FloodFillResult(List.of(), 0, reason);
         }
 
         final List<NavArea> existingSnapshot = new ArrayList<>(mesh.areas());
@@ -241,21 +262,76 @@ public final class NavMeshManager {
                 }
             }
         }
-        return new FloodFillResult(added, bridged);
+        return new FloodFillResult(added, bridged, "");
     }
 
-    private static boolean isCoveredByExistingArea(
+    private static NavArea findCoveringArea(
             final NavMesh mesh,
             final double x,
             final double surfaceY,
             final double z
     ) {
         for (final NavArea area : mesh.areas()) {
-            if (Math.abs(area.y() - surfaceY) <= 0.75d && area.contains(x, area.y(), z)) {
-                return true;
+            if (Math.abs(area.y() - surfaceY) <= 0.40d && area.contains(x, area.y(), z)) {
+                return area;
             }
         }
-        return false;
+        return null;
+    }
+
+    private static String diagnoseFloodFillFailure(
+            final ServerLevel level,
+            final NavMesh mesh,
+            final int x,
+            final double exactPlayerY,
+            final int z
+    ) {
+        final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        final int baseY = (int) Math.floor(exactPlayerY);
+        // First check if a walkable cell exists here but is already covered by an existing NavArea.
+        for (int y = baseY - 1; y <= baseY + 2; y++) {
+            final NavMeshBaker.SampledCell cell = sampleWalkability(level, cursor, x, y, z);
+            if (cell.isWalkable()) {
+                final NavArea covering = findCoveringArea(mesh, x + 0.5d, cell.surfaceY(), z + 0.5d);
+                if (covering != null) {
+                    return "已被现有 Area #" + covering.id()
+                            + " (y=" + String.format(java.util.Locale.ROOT, "%.2f", covering.y())
+                            + ") 覆盖";
+                }
+            }
+        }
+        // Otherwise inspect the block column around exactPlayerY to explain why walkability rejected it.
+        final int y = (exactPlayerY - baseY) > 0.05d ? baseY + 1 : baseY;
+        cursor.set(x, y - 1, z);
+        final BlockState floor = level.getBlockState(cursor);
+        final VoxelShape floorShape = floor.getCollisionShape(level, cursor);
+        final String floorName = floor.getBlock().getDescriptionId().replace("block.minecraft.", "");
+        if (floorShape.isEmpty()) {
+            return "脚下(" + (y - 1) + ")方块 " + floorName + " 无碰撞箱";
+        }
+        final double floorMaxY = floorShape.max(Direction.Axis.Y);
+        if (floorMaxY > 1.05d) {
+            return "脚下(" + (y - 1) + ")方块 " + floorName
+                    + " 碰撞高度=" + String.format(java.util.Locale.ROOT, "%.2f", floorMaxY) + " > 1.05";
+        }
+        cursor.set(x, y, z);
+        final BlockState feet = level.getBlockState(cursor);
+        final VoxelShape feetShape = feet.getCollisionShape(level, cursor);
+        if (!isHandOpenableDoor(feet) && !feetShape.isEmpty() && !hasHorizontalClearance(feetShape)) {
+            final String feetName = feet.getBlock().getDescriptionId().replace("block.minecraft.", "");
+            return "脚部(" + y + ")被方块 " + feetName + " 阻挡";
+        }
+        cursor.set(x, y + 1, z);
+        final BlockState head = level.getBlockState(cursor);
+        final VoxelShape headShape = head.getCollisionShape(level, cursor);
+        if (!isHandOpenableDoor(head) && !headShape.isEmpty() && !hasHorizontalClearance(headShape)) {
+            final String headName = head.getBlock().getDescriptionId().replace("block.minecraft.", "");
+            final double surfaceY = (y - 1) + floorMaxY;
+            final double clearance = ((y + 1) + headShape.min(Direction.Axis.Y)) - surfaceY;
+            return "头部(" + (y + 1) + ")被 " + headName
+                    + " 挡住（净空=" + String.format(java.util.Locale.ROOT, "%.2f", clearance) + " < 1.50）";
+        }
+        return "脚下(" + (y - 1) + ")=" + floorName + " 不可站立";
     }
 
     private static boolean sharesHorizontalBorder(final NavArea a, final NavArea b) {
@@ -429,7 +505,7 @@ public final class NavMeshManager {
             final int y,
             final int z
     ) {
-        if (y <= level.getMinBuildHeight() || y >= level.getMaxBuildHeight()) {
+        if (y < level.getMinBuildHeight() || y >= level.getMaxBuildHeight()) {
             return false;
         }
         pos.set(x, y, z);
@@ -648,7 +724,7 @@ public final class NavMeshManager {
             final int y,
             final int z
     ) {
-        if (y <= level.getMinBuildHeight() + 1 || y >= level.getMaxBuildHeight() - 2) {
+        if (y <= level.getMinBuildHeight() || y >= level.getMaxBuildHeight() - 1) {
             return NavMeshBaker.SampledCell.BLOCKED;
         }
         pos.set(x, y - 1, z);

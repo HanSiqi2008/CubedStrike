@@ -4,6 +4,7 @@ package org.cubedstrike.bot;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
@@ -74,48 +75,66 @@ public final class BotRuntimeBridge {
         LOGGER.info("Cleaned up all CubedStrike bots on server stopping.");
     }
 
+    private static boolean hasNavToolPermission(final ServerPlayer player, final BotHostBridge bridge) {
+        if (bridge != null) {
+            return bridge.hasPermission(player.getUUID(), BotCommand.PERM_MANAGEMENT);
+        }
+        return player.hasPermissions(3);
+    }
+
     private static void onRightClickItem(final PlayerInteractEvent.RightClickItem event) {
         if (manager == null || event.getHand() != InteractionHand.MAIN_HAND) {
             return;
         }
-        if (!(event.getEntity() instanceof ServerPlayer player) || !player.hasPermissions(3)) {
-            return;
-        }
-        if (!manager.navEditors().isNavTool(event.getItemStack())) {
-            return;
-        }
-        event.setCanceled(true);
         final BotHostBridge bridge = PlatformSpecializedRegistry.botHostBridge().orElse(null);
-        manager.navEditors().onPlayerRightClickTool(player, bridge);
+        if (!(event.getEntity() instanceof ServerPlayer player) || !hasNavToolPermission(player, bridge)) {
+            return;
+        }
+        if (manager.navEditors().isNavTool(event.getItemStack())) {
+            event.setCancellationResult(InteractionResult.CONSUME);
+            event.setCanceled(true);
+            manager.navEditors().onPlayerRightClickTool(player, bridge);
+        } else if (manager.navEditors().isSplitTool(event.getItemStack())) {
+            event.setCancellationResult(InteractionResult.CONSUME);
+            event.setCanceled(true);
+            manager.navEditors().onPlayerRightClickSplitTool(player, bridge);
+        }
     }
 
     private static void onRightClickBlock(final PlayerInteractEvent.RightClickBlock event) {
         if (manager == null || event.getHand() != InteractionHand.MAIN_HAND) {
             return;
         }
-        if (!(event.getEntity() instanceof ServerPlayer player) || !player.hasPermissions(3)) {
-            return;
-        }
-        if (!manager.navEditors().isNavTool(event.getItemStack())) {
-            return;
-        }
-        event.setCanceled(true);
         final BotHostBridge bridge = PlatformSpecializedRegistry.botHostBridge().orElse(null);
-        manager.navEditors().onPlayerRightClickTool(player, bridge);
+        if (!(event.getEntity() instanceof ServerPlayer player) || !hasNavToolPermission(player, bridge)) {
+            return;
+        }
+        if (manager.navEditors().isNavTool(event.getItemStack())) {
+            event.setCancellationResult(InteractionResult.CONSUME);
+            event.setCanceled(true);
+            manager.navEditors().onPlayerRightClickTool(player, bridge);
+        } else if (manager.navEditors().isSplitTool(event.getItemStack())) {
+            event.setCancellationResult(InteractionResult.CONSUME);
+            event.setCanceled(true);
+            manager.navEditors().onPlayerRightClickSplitTool(player, bridge);
+        }
     }
 
     private static void onLeftClickBlock(final PlayerInteractEvent.LeftClickBlock event) {
         if (manager == null || event.getHand() != InteractionHand.MAIN_HAND) {
             return;
         }
-        if (!(event.getEntity() instanceof ServerPlayer player) || !player.hasPermissions(3)) {
+        final BotHostBridge bridge = PlatformSpecializedRegistry.botHostBridge().orElse(null);
+        if (!(event.getEntity() instanceof ServerPlayer player) || !hasNavToolPermission(player, bridge)) {
             return;
         }
-        if (!manager.navEditors().isNavTool(event.getItemStack())) {
-            return;
+        if (manager.navEditors().isNavTool(event.getItemStack())) {
+            event.setCanceled(true);
+            manager.navEditors().onPlayerLeftClickTool(player);
+        } else if (manager.navEditors().isSplitTool(event.getItemStack())) {
+            event.setCanceled(true);
+            manager.navEditors().onPlayerLeftClickSplitTool(player, bridge);
         }
-        event.setCanceled(true);
-        manager.navEditors().onPlayerLeftClickTool(player);
     }
 
     private static void onPlayerLogout(final PlayerEvent.PlayerLoggedOutEvent event) {

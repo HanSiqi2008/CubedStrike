@@ -49,6 +49,38 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class NavPacketRenderer {
     // High virtual ID range that never collides with real server entity IDs.
     private static final AtomicInteger VIRTUAL_ENTITY_IDS = new AtomicInteger(1_900_000_000);
+    private static final java.lang.reflect.Field SYNCHED_ITEMS_BY_ID_FIELD = resolveSynchedItemsField();
+
+    private static java.lang.reflect.Field resolveSynchedItemsField() {
+        try {
+            final java.lang.reflect.Field f = SynchedEntityData.class.getDeclaredField("itemsById");
+            f.setAccessible(true);
+            return f;
+        } catch (final Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static List<SynchedEntityData.DataValue<?>> packAllEntityData(final SynchedEntityData data) {
+        if (SYNCHED_ITEMS_BY_ID_FIELD != null) {
+            try {
+                final SynchedEntityData.DataItem<?>[] items =
+                        (SynchedEntityData.DataItem<?>[]) SYNCHED_ITEMS_BY_ID_FIELD.get(data);
+                if (items != null && items.length > 0) {
+                    final List<SynchedEntityData.DataValue<?>> all = new ArrayList<>(items.length);
+                    for (final SynchedEntityData.DataItem<?> item : items) {
+                        if (item != null) {
+                            all.add(item.value());
+                        }
+                    }
+                    return all;
+                }
+            } catch (final Throwable ignored) {
+            }
+        }
+        final List<SynchedEntityData.DataValue<?>> fallback = data.getNonDefaultValues();
+        return fallback == null ? List.of() : fallback;
+    }
 
     private static final DustParticleOptions DUST_WALK =
             new DustParticleOptions(new Vector3f(0.15f, 0.95f, 0.35f), 0.9f);
@@ -65,11 +97,21 @@ public final class NavPacketRenderer {
     }
 
     public static void clear(final ServerPlayer viewer, final NavEditorSession session) {
-        if (session.spawnedEntityIds().isEmpty()) {
+        final List<Integer> blockIds = session.spawnedEntityIds();
+        final List<Integer> textIds = session.showTextIds();
+        if (blockIds.isEmpty() && textIds.isEmpty()) {
             return;
         }
-        final int[] ids = session.spawnedEntityIds().stream().mapToInt(Integer::intValue).toArray();
-        session.spawnedEntityIds().clear();
+        final int[] ids = new int[blockIds.size() + textIds.size()];
+        int k = 0;
+        for (final int id : blockIds) {
+            ids[k++] = id;
+        }
+        for (final int id : textIds) {
+            ids[k++] = id;
+        }
+        blockIds.clear();
+        textIds.clear();
         session.setLastRenderSignature("");
         if (viewer != null && viewer.connection != null) {
             viewer.connection.send(new ClientboundRemoveEntitiesPacket(ids));
@@ -120,6 +162,87 @@ public final class NavPacketRenderer {
         if (viewer != null && viewer.connection != null) {
             viewer.connection.send(new ClientboundRemoveEntitiesPacket(ids));
         }
+    }
+
+    public static void clearSplitPreview(final ServerPlayer viewer, final NavEditorSession session) {
+        final List<Integer> ids = session.splitPreviewIds();
+        if (ids.isEmpty()) {
+            return;
+        }
+        final int[] arr = ids.stream().mapToInt(Integer::intValue).toArray();
+        ids.clear();
+        if (viewer != null && viewer.connection != null) {
+            viewer.connection.send(new ClientboundRemoveEntitiesPacket(arr));
+        }
+    }
+
+    /**
+     * Renders live temporary preview visuals while the admin holds the Split Tool:
+     * - A glowing red axial cut line across the aimed area (tracks view & position).
+     * - If corner 1 of a box-split is set, a glowing cyan preview box from corner 1 to the
+     *   current aimed cell (when still within the same area) or around corner 1 itself.
+     */
+    public static void renderSplitPreviewTick(
+            final ServerPlayer viewer,
+            final NavMesh mesh,
+            final NavEditorSession session,
+            final NavEditorManager.SplitAim aim
+    ) {
+        if (viewer == null || viewer.connection == null || mesh == null) {
+            return;
+        }
+        final ServerLevel level = viewer.serverLevel();
+        final List<Integer> pool = session.splitPreviewIds();
+        final int[] cursors = new int[]{0};
+
+        // 1. Axial cut line preview on the aimed area.
+        if (aim != null && aim.canAxisSplit()) {
+            final NavArea area = aim.area();
+            final double y = area.y() + 0.08d;
+            final float thick = 0.08f;
+            if (aim.splitAlongX()) {
+                final float lenZ = (float) (area.maxZ() - area.minZ() + 1);
+                upsertBar(viewer, level,
+                        aim.splitCoord() - thick * 0.5d, y, area.minZ(),
+                        thick, thick, lenZ,
+                        "minecraft:red_concrete", 0xFF3333, true, pool, cursors);
+            } else {
+                final float lenX = (float) (area.maxX() - area.minX() + 1);
+                upsertBar(viewer, level,
+                        area.minX(), y, aim.splitCoord() - thick * 0.5d,
+                        lenX, thick, thick,
+                        "minecraft:red_concrete", 0xFF3333, true, pool, cursors);
+            }
+        }
+
+        // 2. Box-split corner 1 / sub-rectangle preview.
+        if (session.hasSplitCorner1()) {
+            final NavArea base = mesh.area(session.splitTargetAreaId());
+            if (base != null) {
+                final int x1 = session.splitCorner1X();
+                final int z1 = session.splitCorner1Z();
+                final int x2 = (aim != null && aim.area().id() == base.id()) ? aim.cellX() : x1;
+                final int z2 = (aim != null && aim.area().id() == base.id()) ? aim.cellZ() : z1;
+                final double minX = Math.min(x1, x2);
+                final double maxX = Math.max(x1, x2) + 1.0d;
+                final double minZ = Math.min(z1, z2);
+                final double maxZ = Math.max(z1, z2) + 1.0d;
+                final double y = base.y() + 0.10d;
+                final float t = 0.07f;
+                final float lenX = (float) (maxX - minX);
+                final float lenZ = (float) (maxZ - minZ);
+                upsertBar(viewer, level, minX, y, minZ, lenX, t, t,
+                        "minecraft:light_blue_concrete", 0x33DDFF, true, pool, cursors);
+                upsertBar(viewer, level, minX, y, maxZ - t, lenX, t, t,
+                        "minecraft:light_blue_concrete", 0x33DDFF, true, pool, cursors);
+                upsertBar(viewer, level, minX, y, minZ, t, t, lenZ,
+                        "minecraft:light_blue_concrete", 0x33DDFF, true, pool, cursors);
+                upsertBar(viewer, level, maxX - t, y, minZ, t, t, lenZ,
+                        "minecraft:light_blue_concrete", 0x33DDFF, true, pool, cursors);
+            }
+        }
+
+        trimPool(viewer, pool, cursors[0]);
     }
 
     /**
@@ -794,8 +917,9 @@ public final class NavPacketRenderer {
         } else {
             viewer.connection.send(new ClientboundTeleportEntityPacket(entity));
         }
-        final List<SynchedEntityData.DataValue<?>> values =
-                entity.getEntityData().getNonDefaultValues();
+        final List<SynchedEntityData.DataValue<?>> values = reuse
+                ? packAllEntityData(entity.getEntityData())
+                : entity.getEntityData().getNonDefaultValues();
         if (values != null && !values.isEmpty()) {
             viewer.connection.send(new ClientboundSetEntityDataPacket(entity.getId(), values));
         }
@@ -822,22 +946,27 @@ public final class NavPacketRenderer {
         session.setFocusedAreaId(focusId);
 
         final int maxDepth = session.showMaxDepth();
+        final int glowMaxDepth = session.glowMaxDepth();
+        final boolean showConnections = session.showConnections();
         final String signature = mesh.arenaName()
                 + "|" + focusId
                 + "|d=" + maxDepth
+                + "|g=" + glowMaxDepth
+                + "|c=" + showConnections
                 + "|" + session.selectedAreaIds()
                 + "|" + session.multiSelectMode()
                 + "|" + session.editRevision();
 
         final Map<Integer, Integer> visibleDepths = focus == null
                 ? Map.of()
-                : collectBfsAreas(mesh, focus.id(), maxDepth, 64);
+                : collectBfsAreas(mesh, focus.id(), maxDepth, 160);
 
         if (!signature.equals(session.lastRenderSignature())) {
-            clear(viewer, session);
             session.setLastRenderSignature(signature);
             final ServerLevel level = viewer.serverLevel();
-            final List<Integer> spawned = new ArrayList<>();
+            final List<Integer> blockPool = session.spawnedEntityIds();
+            final List<Integer> textPool = session.showTextIds();
+            final int[] cursors = new int[]{0, 0}; // [0]=blockCursor, [1]=textCursor
 
             // 1. Render focused area (depth 0) + recursive neighbor areas up to maxDepth.
             for (final Map.Entry<Integer, Integer> entry : visibleDepths.entrySet()) {
@@ -850,53 +979,100 @@ public final class NavPacketRenderer {
                 final boolean alsoSelected = session.selectedAreaIds().contains(areaId);
                 final String wireBlock = alsoSelected ? "minecraft:lime_concrete" : wireBlockForDepth(depth);
                 final int glowColor = alsoSelected ? 0x55FF55 : glowColorForDepth(depth);
+                final boolean glowing = alsoSelected || depth <= glowMaxDepth;
                 final float thickness = depth == 0 ? 0.06f : 0.045f;
-                spawnWireframe(viewer, level, area, wireBlock, glowColor, thickness, spawned);
+                upsertWireframe(viewer, level, area, wireBlock, glowColor, glowing, thickness, blockPool, cursors);
+
+                final ChatFormatting areaColor = alsoSelected
+                        ? ChatFormatting.GREEN
+                        : textColorForDepth(depth);
+
+                // Corner badges belong to the wireframe, so their see_through follows glowing.
+                upsertAreaCornerMarkers(viewer, level, area, areaColor, glowing, textPool, cursors);
+
+                final int xSize = area.maxX() - area.minX() + 1;
+                final int zSize = area.maxZ() - area.minZ() + 1;
 
                 if (depth == 0) {
-                    final String flagsText = area.flags().isEmpty()
-                            ? "-" : String.join(",", area.flags());
-                    final String placeText = area.placeName().isEmpty()
-                            ? "" : " [" + area.placeName() + "]";
                     final String yStr = Math.abs(area.y() - Math.rint(area.y())) < 1e-4d
                             ? String.valueOf((int) Math.rint(area.y()))
                             : String.format(java.util.Locale.ROOT, "%.2f", area.y());
-                    final String areaInfo = "#" + area.id() + placeText
-                            + "\n[" + area.minX() + ".." + area.maxX()
-                            + ", y=" + yStr
-                            + ", " + area.minZ() + ".." + area.maxZ() + "]"
-                            + "\nflags: " + flagsText + " | conns: " + area.connections().size();
-                    spawnTextDisplay(
+                    final net.minecraft.network.chat.MutableComponent infoComp = Component.empty()
+                            .append(Component.literal("#" + area.id())
+                                    .withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD));
+                    if (!area.placeName().isEmpty()) {
+                        infoComp.append(Component.literal(" [" + area.placeName() + "]")
+                                .withStyle(ChatFormatting.AQUA));
+                    }
+                    infoComp.append(Component.literal(
+                            "\n[" + area.minX() + ".." + area.maxX()
+                                    + ", y=" + yStr
+                                    + ", " + area.minZ() + ".." + area.maxZ() + "] (" + xSize + "x" + zSize + ")")
+                            .withStyle(ChatFormatting.GRAY));
+                    infoComp.append(Component.literal("\nflags: ").withStyle(ChatFormatting.GRAY))
+                            .append(Component.literal(area.flags().isEmpty()
+                                            ? "-" : String.join(",", area.flags()))
+                                    .withStyle(area.flags().isEmpty() ? ChatFormatting.WHITE : ChatFormatting.GOLD))
+                            .append(Component.literal(" | conns: ").withStyle(ChatFormatting.GRAY))
+                            .append(Component.literal(String.valueOf(area.connections().size()))
+                                    .withStyle(ChatFormatting.AQUA));
+
+                    upsertShowText(
                             viewer, level,
                             area.centerX(), area.y() + 1.35d, area.centerZ(),
-                            areaInfo,
-                            spawned
+                            infoComp, "center", null, 0.65f, false,
+                            textPool, cursors
                     );
+                } else {
+                    final net.minecraft.network.chat.MutableComponent labelComp = Component.empty()
+                            .append(Component.literal("#" + area.id()).withStyle(areaColor, ChatFormatting.BOLD));
+                    if (!area.placeName().isEmpty()) {
+                        labelComp.append(Component.literal(" [" + area.placeName() + "]")
+                                .withStyle(ChatFormatting.WHITE));
+                    }
+                    labelComp.append(Component.literal(" (d" + depth + ")").withStyle(ChatFormatting.GRAY))
+                            .append(Component.literal("\n" + xSize + "x" + zSize).withStyle(ChatFormatting.GRAY));
+                    // Vertical billboard: stays upright (+Y up) while facing the player horizontally.
+                    upsertShowText(
+                            viewer, level,
+                            area.centerX(), area.y() + 0.45d, area.centerZ(),
+                            labelComp, "vertical", null, 0.58f, false,
+                            textPool, cursors
+                    );
+                }
 
-                    // Connection info labels on each outgoing portal of the focused area.
+                // Connection labels: fixed face-up rotated along connection direction;
+                // focused area direct connections use see_through=true, others stay false.
+                if (showConnections && (depth == 0 || depth < maxDepth)) {
                     for (final NavConnection conn : area.connections()) {
-                        final NavArea target = mesh.area(conn.targetAreaId());
+                        final int targetId = conn.targetAreaId();
+                        if (depth > 0 && (targetId == focusId || area.id() > targetId)) {
+                            continue;
+                        }
+                        final NavArea target = mesh.area(targetId);
                         final boolean twoWay = target != null
                                 && target.connectionTo(area.id()).isPresent();
                         final String arrow = twoWay ? "↔" : "→";
-                        final String connLabel = arrow + " #" + conn.targetAreaId()
-                                + " [" + conn.type().name() + "]";
-                        spawnTextDisplay(
+                        final ChatFormatting linkColor = linkTypeColor(conn.type());
+                        final net.minecraft.network.chat.MutableComponent connComp = Component.empty()
+                                .append(Component.literal(arrow + " ").withStyle(linkColor, ChatFormatting.BOLD))
+                                .append(Component.literal("#" + targetId).withStyle(ChatFormatting.YELLOW))
+                                .append(Component.literal(" [" + conn.type().name() + "]").withStyle(linkColor));
+
+                        final double dirX = target != null
+                                ? (target.centerX() - area.centerX())
+                                : (conn.portalX() - area.centerX());
+                        final double dirZ = target != null
+                                ? (target.centerZ() - area.centerZ())
+                                : (conn.portalZ() - area.centerZ());
+                        final Quaternionf rot = buildFlatUpRotation(dirX, dirZ);
+                        upsertShowText(
                                 viewer, level,
-                                conn.portalX(), conn.portalY() + 0.65d, conn.portalZ(),
-                                connLabel,
-                                spawned
+                                conn.portalX(), conn.portalY() + 0.20d, conn.portalZ(),
+                                connComp, "fixed", rot, 0.55f, depth == 0,
+                                textPool, cursors
                         );
                     }
-                } else {
-                    final String placeText = area.placeName().isEmpty()
-                            ? "" : " [" + area.placeName() + "]";
-                    spawnTextDisplay(
-                            viewer, level,
-                            area.centerX(), area.y() + 0.95d, area.centerZ(),
-                            "#" + area.id() + placeText + " (d" + depth + ")",
-                            spawned
-                    );
                 }
             }
 
@@ -909,22 +1085,27 @@ public final class NavPacketRenderer {
                     continue;
                 }
                 if (!visibleDepths.containsKey(selId)) {
-                    spawnWireframe(viewer, level, sel, "minecraft:lime_concrete", 0x55FF55, 0.05f, spawned);
+                    upsertWireframe(viewer, level, sel, "minecraft:lime_concrete", 0x55FF55, true, 0.05f, blockPool, cursors);
+                    upsertAreaCornerMarkers(viewer, level, sel, ChatFormatting.GREEN, true, textPool, cursors);
                 }
-                spawnTextDisplay(
+                final net.minecraft.network.chat.MutableComponent selComp = Component.empty()
+                        .append(Component.literal("[" + order + "] ").withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD))
+                        .append(Component.literal("#" + sel.id()).withStyle(ChatFormatting.YELLOW));
+                upsertShowText(
                         viewer, level,
                         sel.centerX(), sel.y() + 0.65d, sel.centerZ(),
-                        "[" + order + "] #" + sel.id(),
-                        spawned
+                        selComp, "vertical", null, 0.65f, true,
+                        textPool, cursors
                 );
                 order++;
             }
 
-            session.spawnedEntityIds().addAll(spawned);
+            trimPool(viewer, blockPool, cursors[0]);
+            trimPool(viewer, textPool, cursors[1]);
         }
 
         // 3. Emit colored connection particles for the focused area (and recursive layers up to maxDepth).
-        if (emitParticles && !visibleDepths.isEmpty()) {
+        if (emitParticles && showConnections && !visibleDepths.isEmpty()) {
             final ServerLevel level = viewer.serverLevel();
             int linesEmitted = 0;
             for (final Map.Entry<Integer, Integer> entry : visibleDepths.entrySet()) {
@@ -1011,14 +1192,16 @@ public final class NavPacketRenderer {
         };
     }
 
-    private static void spawnWireframe(
+    private static void upsertWireframe(
             final ServerPlayer viewer,
             final ServerLevel level,
             final NavArea area,
             final String blockId,
             final int glowColor,
+            final boolean glowing,
             final float thickness,
-            final List<Integer> spawned
+            final List<Integer> blockPool,
+            final int[] cursors
     ) {
         final double minX = area.minX();
         final double maxX = area.maxX() + 1.0d;
@@ -1029,14 +1212,14 @@ public final class NavPacketRenderer {
         final float lenZ = (float) (maxZ - minZ);
 
         // North & South edges (along X)
-        spawnBar(viewer, level, minX, y, minZ, lenX, thickness, thickness, blockId, glowColor, spawned);
-        spawnBar(viewer, level, minX, y, maxZ - thickness, lenX, thickness, thickness, blockId, glowColor, spawned);
+        upsertBar(viewer, level, minX, y, minZ, lenX, thickness, thickness, blockId, glowColor, glowing, blockPool, cursors);
+        upsertBar(viewer, level, minX, y, maxZ - thickness, lenX, thickness, thickness, blockId, glowColor, glowing, blockPool, cursors);
         // West & East edges (along Z)
-        spawnBar(viewer, level, minX, y, minZ, thickness, thickness, lenZ, blockId, glowColor, spawned);
-        spawnBar(viewer, level, maxX - thickness, y, minZ, thickness, thickness, lenZ, blockId, glowColor, spawned);
+        upsertBar(viewer, level, minX, y, minZ, thickness, thickness, lenZ, blockId, glowColor, glowing, blockPool, cursors);
+        upsertBar(viewer, level, maxX - thickness, y, minZ, thickness, thickness, lenZ, blockId, glowColor, glowing, blockPool, cursors);
     }
 
-    private static void spawnBar(
+    private static void upsertBar(
             final ServerPlayer viewer,
             final ServerLevel level,
             final double x,
@@ -1047,9 +1230,16 @@ public final class NavPacketRenderer {
             final float sz,
             final String blockId,
             final int glowColor,
-            final List<Integer> spawned
+            final boolean glowing,
+            final List<Integer> blockPool,
+            final int[] cursors
     ) {
-        final int entityId = nextVirtualId();
+        final int idx = cursors[0]++;
+        final boolean reuse = idx < blockPool.size();
+        final int entityId = reuse ? blockPool.get(idx) : nextVirtualId();
+        if (!reuse) {
+            blockPool.add(entityId);
+        }
         final Display.BlockDisplay display = new Display.BlockDisplay(EntityType.BLOCK_DISPLAY, level);
         display.setId(entityId);
         display.setUUID(UUID.randomUUID());
@@ -1060,8 +1250,10 @@ public final class NavPacketRenderer {
         blockState.putString("Name", blockId);
         tag.put("block_state", blockState);
         tag.put("transformation", buildScaleTransformation(sx, sy, sz));
-        tag.putBoolean("Glowing", true);
-        tag.putInt("glow_color_override", glowColor);
+        tag.putBoolean("Glowing", glowing);
+        if (glowing) {
+            tag.putInt("glow_color_override", glowColor);
+        }
         tag.putFloat("view_range", 2.0f);
         final CompoundTag brightness = new CompoundTag();
         brightness.putInt("block", 15);
@@ -1070,39 +1262,158 @@ public final class NavPacketRenderer {
         display.load(tag);
         display.setPos(x, y, z);
 
-        sendDisplayPackets(viewer, display);
-        spawned.add(entityId);
+        sendUpsertDisplayPackets(viewer, display, reuse);
     }
 
-    private static void spawnTextDisplay(
+    private static void upsertAreaCornerMarkers(
+            final ServerPlayer viewer,
+            final ServerLevel level,
+            final NavArea area,
+            final ChatFormatting idColor,
+            final boolean seeThrough,
+            final List<Integer> textPool,
+            final int[] cursors
+    ) {
+        final int xSize = area.maxX() - area.minX() + 1;
+        final int zSize = area.maxZ() - area.minZ() + 1;
+        final float minDim = Math.min(xSize, zSize);
+        final Quaternionf flatUp = buildFlatUpRotation(1.0d, 0.0d);
+
+        // TextDisplay pivot is at the horizontal center of the bottom line; after R_x(-90deg),
+        // the text grows NORTH (-Z) from its anchor Z.
+        // SE corner: anchor near the south edge so the single line sits flush inside the SE corner.
+        final String idStr = "#" + area.id();
+        final float idScale = Math.max(0.65f, Math.min(3.0f, minDim * 0.45f));
+        final double idHalfW = Math.min(xSize * 0.45d, 0.12d + idStr.length() * 0.07d * idScale);
+        final double seX = area.maxX() + 1.0d - idHalfW;
+        final double seZ = area.maxZ() + 1.0d - 0.10d;
+        upsertShowText(
+                viewer, level,
+                seX, area.y() + 0.06d, seZ,
+                Component.literal(idStr).withStyle(idColor, ChatFormatting.BOLD),
+                "fixed", "right", flatUp, idScale, seeThrough,
+                textPool, cursors
+        );
+
+        // NW corner: offset anchor southward by exact line-stack height so the top line sits flush
+        // inside the north edge (minZ + 0.10) without drifting south or spilling north.
+        if (!area.flags().isEmpty()) {
+            final float flagScale = Math.max(0.45f, Math.min(1.8f, minDim * 0.28f));
+            final int lineCount = area.flags().size();
+            int maxChars = 1;
+            for (final String f : area.flags()) {
+                if (f.length() > maxChars) {
+                    maxChars = f.length();
+                }
+            }
+            final double flagHalfW = Math.min(xSize * 0.45d, 0.12d + maxChars * 0.065d * flagScale);
+            final double totalHeightZ = lineCount * 0.25d * flagScale;
+            final double nwX = area.minX() + flagHalfW;
+            final double nwZ = Math.min(area.maxZ() + 0.90d, area.minZ() + 0.10d + totalHeightZ);
+            final String flagText = String.join("\n", area.flags());
+            upsertShowText(
+                    viewer, level,
+                    nwX, area.y() + 0.06d, nwZ,
+                    Component.literal(flagText).withStyle(ChatFormatting.GOLD),
+                    "fixed", "left", flatUp, flagScale, seeThrough,
+                    textPool, cursors
+            );
+        }
+    }
+
+    private static Quaternionf buildFlatUpRotation(final double dirX, final double dirZ) {
+        final float yawRad = (dirX * dirX + dirZ * dirZ) > 1e-4d
+                ? (float) Math.atan2(-dirZ, dirX)
+                : 0.0f;
+        return new Quaternionf().rotationY(yawRad).rotateX((float) (-Math.PI / 2.0d));
+    }
+
+    private static ChatFormatting textColorForDepth(final int depth) {
+        return switch (depth) {
+            case 0 -> ChatFormatting.GREEN;
+            case 1 -> ChatFormatting.AQUA;
+            case 2 -> ChatFormatting.YELLOW;
+            case 3 -> ChatFormatting.GOLD;
+            default -> ChatFormatting.LIGHT_PURPLE;
+        };
+    }
+
+    private static ChatFormatting linkTypeColor(final NavLinkType type) {
+        return switch (type) {
+            case WALK -> ChatFormatting.GREEN;
+            case JUMP -> ChatFormatting.GOLD;
+            case DROP -> ChatFormatting.AQUA;
+            case CROUCH -> ChatFormatting.LIGHT_PURPLE;
+            case LADDER -> ChatFormatting.WHITE;
+        };
+    }
+
+    private static void upsertShowText(
             final ServerPlayer viewer,
             final ServerLevel level,
             final double x,
             final double y,
             final double z,
-            final String text,
-            final List<Integer> spawned
+            final Component text,
+            final String billboard,
+            final Quaternionf leftRotation,
+            final float scale,
+            final boolean seeThrough,
+            final List<Integer> textPool,
+            final int[] cursors
     ) {
-        final int entityId = nextVirtualId();
+        upsertShowText(viewer, level, x, y, z, text, billboard, "center",
+                leftRotation, scale, seeThrough, textPool, cursors);
+    }
+
+    private static void upsertShowText(
+            final ServerPlayer viewer,
+            final ServerLevel level,
+            final double x,
+            final double y,
+            final double z,
+            final Component text,
+            final String billboard,
+            final String alignment,
+            final Quaternionf leftRotation,
+            final float scale,
+            final boolean seeThrough,
+            final List<Integer> textPool,
+            final int[] cursors
+    ) {
+        final int idx = cursors[1]++;
+        final boolean reuse = idx < textPool.size();
+        final int entityId = reuse ? textPool.get(idx) : nextVirtualId();
+        if (!reuse) {
+            textPool.add(entityId);
+        }
         final Display.TextDisplay display = new Display.TextDisplay(EntityType.TEXT_DISPLAY, level);
         display.setId(entityId);
         display.setUUID(UUID.randomUUID());
         display.setPos(x, y, z);
 
         final CompoundTag tag = new CompoundTag();
-        tag.putString("text", Component.Serializer.toJson(
-                Component.literal(text).withStyle(ChatFormatting.WHITE),
-                level.registryAccess()));
-        tag.putString("billboard", "center");
-        tag.putString("alignment", "center");
-        tag.putBoolean("see_through", false);
+        tag.putString("text", Component.Serializer.toJson(text, level.registryAccess()));
+        tag.putString("billboard", billboard);
+        tag.putString("alignment", alignment);
+        tag.putBoolean("see_through", seeThrough);
         tag.putBoolean("shadow", false);
         tag.putBoolean("default_background", false);
         tag.putByte("text_opacity", (byte) -1);
         tag.putInt("background", 0x80000000);
         tag.putInt("line_width", 260);
-        tag.putFloat("view_range", 1.5f);
-        tag.put("transformation", buildScaleTransformation(0.65f, 0.65f, 0.65f));
+        tag.putFloat("view_range", 2.0f);
+        final CompoundTag transform = new CompoundTag();
+        transform.put("translation", floatList(0.0f, 0.0f, 0.0f));
+        if (leftRotation != null) {
+            transform.put("left_rotation", floatList(
+                    leftRotation.x, leftRotation.y, leftRotation.z, leftRotation.w));
+        } else {
+            transform.put("left_rotation", floatList(0.0f, 0.0f, 0.0f, 1.0f));
+        }
+        transform.put("scale", floatList(scale, scale, scale));
+        transform.put("right_rotation", floatList(0.0f, 0.0f, 0.0f, 1.0f));
+        tag.put("transformation", transform);
         final CompoundTag brightness = new CompoundTag();
         brightness.putInt("block", 15);
         brightness.putInt("sky", 15);
@@ -1110,8 +1421,7 @@ public final class NavPacketRenderer {
         display.load(tag);
         display.setPos(x, y, z);
 
-        sendDisplayPackets(viewer, display);
-        spawned.add(entityId);
+        sendUpsertDisplayPackets(viewer, display, reuse);
     }
 
     private static void sendDisplayPackets(final ServerPlayer viewer, final Display entity) {

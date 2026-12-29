@@ -19,6 +19,8 @@ public final class NavEditorSession {
     private boolean memoryEnabled;
     private String memoryTeam = "AUTO";
     private int showMaxDepth;
+    private int glowMaxDepth = 999;
+    private boolean showConnections = true;
     private boolean multiSelectMode;
     private final LinkedHashSet<Integer> selectedAreaIds = new LinkedHashSet<>();
     private int focusedAreaId = -1;
@@ -26,13 +28,21 @@ public final class NavEditorSession {
     private BlockPos pos1;
     private BlockPos pos2;
     private final List<Integer> spawnedEntityIds = new ArrayList<>();
+    private final List<Integer> showTextIds = new ArrayList<>();
     private final List<Integer> debugSegmentIds = new ArrayList<>();
     private final List<Integer> debugCubeIds = new ArrayList<>();
     private final List<Integer> debugTextIds = new ArrayList<>();
     private final List<Integer> memoryPlateIds = new ArrayList<>();
     private final List<Integer> memoryTextIds = new ArrayList<>();
+    private final List<Integer> splitPreviewIds = new ArrayList<>();
+    private int splitTargetAreaId = -1;
+    private boolean hasSplitCorner1;
+    private int splitCorner1X;
+    private int splitCorner1Z;
     private String lastRenderSignature = "";
     private long lastEditRevision;
+    private int lastRightClickTick = -100;
+    private int lastLeftClickTick = -100;
 
     public boolean showEnabled() {
         return this.showEnabled;
@@ -71,7 +81,23 @@ public final class NavEditorSession {
     }
 
     public void setShowMaxDepth(final int depth) {
-        this.showMaxDepth = Math.max(0, Math.min(4, depth));
+        this.showMaxDepth = Math.max(0, Math.min(7, depth));
+    }
+
+    public int glowMaxDepth() {
+        return this.glowMaxDepth;
+    }
+
+    public void setGlowMaxDepth(final int depth) {
+        this.glowMaxDepth = Math.max(0, Math.min(999, depth));
+    }
+
+    public boolean showConnections() {
+        return this.showConnections;
+    }
+
+    public void setShowConnections(final boolean showConnections) {
+        this.showConnections = showConnections;
     }
 
     public boolean multiSelectMode() {
@@ -165,6 +191,10 @@ public final class NavEditorSession {
         return this.spawnedEntityIds;
     }
 
+    public List<Integer> showTextIds() {
+        return this.showTextIds;
+    }
+
     public List<Integer> debugSegmentIds() {
         return this.debugSegmentIds;
     }
@@ -185,6 +215,38 @@ public final class NavEditorSession {
         return this.memoryTextIds;
     }
 
+    public List<Integer> splitPreviewIds() {
+        return this.splitPreviewIds;
+    }
+
+    public boolean hasSplitCorner1() {
+        return this.hasSplitCorner1;
+    }
+
+    public int splitTargetAreaId() {
+        return this.splitTargetAreaId;
+    }
+
+    public int splitCorner1X() {
+        return this.splitCorner1X;
+    }
+
+    public int splitCorner1Z() {
+        return this.splitCorner1Z;
+    }
+
+    public void setSplitCorner1(final int areaId, final int cellX, final int cellZ) {
+        this.splitTargetAreaId = areaId;
+        this.splitCorner1X = cellX;
+        this.splitCorner1Z = cellZ;
+        this.hasSplitCorner1 = true;
+    }
+
+    public void clearSplitCorner1() {
+        this.splitTargetAreaId = -1;
+        this.hasSplitCorner1 = false;
+    }
+
     public String lastRenderSignature() {
         return this.lastRenderSignature;
     }
@@ -199,5 +261,21 @@ public final class NavEditorSession {
 
     public void bumpRevision() {
         this.lastEditRevision++;
+    }
+
+    public int lastRightClickTick() {
+        return this.lastRightClickTick;
+    }
+
+    public void setLastRightClickTick(final int tick) {
+        this.lastRightClickTick = tick;
+    }
+
+    public int lastLeftClickTick() {
+        return this.lastLeftClickTick;
+    }
+
+    public void setLastLeftClickTick(final int tick) {
+        this.lastLeftClickTick = tick;
     }
 }

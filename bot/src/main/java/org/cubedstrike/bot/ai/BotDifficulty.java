@@ -8,13 +8,13 @@ import java.util.Locale;
  * utility discipline, fire-hazard reaction, reload cover, and tactical awareness.
  */
 public enum BotDifficulty {
-    SIMPLE(400L, 85.0f, 200.0f, 2.8f, 0.15f, false, false, false, false,
+    SIMPLE(400L, 85.0f, 170.0f, 2.8f, 0.15f, false, false, false, false,
             5, 240, 0.20d, 0.15d, 16, 0.0d, 18, 0.25d),
-    NORMAL(300L, 95.0f, 300.0f, 1.3f, 0.35f, true, true, true, false,
+    NORMAL(300L, 95.0f, 240.0f, 1.3f, 0.35f, true, true, true, false,
             4, 180, 0.50d, 0.45d, 10, 14.0d, 35, 0.55d),
-    HARD(250L, 105.0f, 400.0f, 0.65f, 0.60f, true, true, true, true,
+    HARD(250L, 105.0f, 310.0f, 0.65f, 0.60f, true, true, true, true,
             3, 130, 0.80d, 0.80d, 6, 18.0d, 50, 0.85d),
-    PROFESSIONAL(200L, 118.0f, 580.0f, 0.22f, 0.85f, true, true, true, true,
+    PROFESSIONAL(200L, 118.0f, 430.0f, 0.22f, 0.85f, true, true, true, true,
             2, 100, 0.95d, 0.95d, 4, 22.0d, 60, 0.95d),
     GOD(0L, 150.0f, 1800.0f, 0.0f, 1.0f, true, true, true, true,
             1, 55, 1.00d, 1.00d, 1, 28.0d, 80, 1.00d);
@@ -141,6 +141,20 @@ public enum BotDifficulty {
 
     public int hurtTurnWindowTicks() {
         return this.hurtTurnWindowTicks;
+    }
+
+    /**
+     * Reaction delay (in server ticks) before a bot begins turning toward an unseen attacker
+     * who shot it from outside its field of view.
+     */
+    public int hurtReactionTicks() {
+        return switch (this) {
+            case SIMPLE -> 10;
+            case NORMAL -> 8;
+            case HARD -> 6;
+            case PROFESSIONAL -> 4;
+            case GOD -> 0;
+        };
     }
 
     public double ambushDisciplineChance() {

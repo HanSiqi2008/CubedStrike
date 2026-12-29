@@ -29,6 +29,15 @@ public interface BotHostBridge {
     long remainingFlashMs(UUID playerId);
 
     /**
+     * Checks whether the given online player holds the specified administrative permission node
+     * (delegating to Sponge's active permission provider when an external plugin such as LuckPerms
+     * is installed, or falling back to vanilla OP level 3+ otherwise).
+     */
+    default boolean hasPermission(final UUID playerId, final String permissionNode) {
+        return false;
+    }
+
+    /**
      * Runs host-side pre-login initialization (e.g. firing Sponge {@code ServerSideConnectionEvent.Auth})
      * so permission plugins such as LuckPerms preload the bot's user data before {@code placeNewPlayer}.
      */

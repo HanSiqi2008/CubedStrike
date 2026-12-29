@@ -36,6 +36,9 @@ import java.util.function.Supplier;
  */
 public final class BotCommand {
 
+    public static final String PERM_BOT_MANAGE = "csbot.bot_manage";
+    public static final String PERM_MANAGEMENT = "csbot.management";
+
     private static final List<String> STANDARD_FLAGS = List.of(
             "SNIPER_SPOT", "RAT_SPOT", "HOLD_A", "HOLD_B", "MID_CONTROL",
             "CHOKE_POINT", "AVOID",
@@ -47,14 +50,32 @@ public final class BotCommand {
     private BotCommand() {
     }
 
+    public static boolean hasPermission(
+            final CommandSourceStack source,
+            final Supplier<BotHostBridge> bridgeSupplier,
+            final String permissionNode
+    ) {
+        final ServerPlayer player = source.getPlayer();
+        if (player == null) {
+            return source.hasPermission(3);
+        }
+        final BotHostBridge bridge = bridgeSupplier == null ? null : bridgeSupplier.get();
+        if (bridge != null) {
+            return bridge.hasPermission(player.getUUID(), permissionNode);
+        }
+        return source.hasPermission(3);
+    }
+
     public static void register(
             final CommandDispatcher<CommandSourceStack> dispatcher,
             final BotManager manager,
             final Supplier<BotHostBridge> bridgeSupplier
     ) {
         dispatcher.register(Commands.literal("csbot")
-                .requires(source -> source.hasPermission(3))
+                .requires(source -> hasPermission(source, bridgeSupplier, PERM_BOT_MANAGE)
+                        || hasPermission(source, bridgeSupplier, PERM_MANAGEMENT))
                 .then(Commands.literal("add")
+                        .requires(source -> hasPermission(source, bridgeSupplier, PERM_BOT_MANAGE))
                         .then(Commands.argument("arena", StringArgumentType.word())
                                 .executes(ctx -> addBots(ctx.getSource(), manager, bridgeSupplier.get(),
                                         StringArgumentType.getString(ctx, "arena"),
@@ -105,6 +126,7 @@ public final class BotCommand {
                                                                     IntegerArgumentType.getInteger(ctx, "count"));
                                                         }))))) )
                 .then(Commands.literal("kick")
+                        .requires(source -> hasPermission(source, bridgeSupplier, PERM_BOT_MANAGE))
                         .then(Commands.argument("arena", StringArgumentType.word())
                                 .executes(ctx -> kickArena(ctx.getSource(), manager, bridgeSupplier.get(),
                                         StringArgumentType.getString(ctx, "arena")))
@@ -113,18 +135,22 @@ public final class BotCommand {
                                                 StringArgumentType.getString(ctx, "arena"),
                                                 StringArgumentType.getString(ctx, "target"))))))
                 .then(Commands.literal("difficulty")
+                        .requires(source -> hasPermission(source, bridgeSupplier, PERM_BOT_MANAGE))
                         .then(Commands.argument("arena", StringArgumentType.word())
                                 .then(Commands.argument("level", StringArgumentType.word())
                                         .executes(ctx -> setDifficulty(ctx.getSource(), manager,
                                                 StringArgumentType.getString(ctx, "arena"),
                                                 StringArgumentType.getString(ctx, "level"))))))
                 .then(Commands.literal("list")
+                        .requires(source -> hasPermission(source, bridgeSupplier, PERM_BOT_MANAGE))
                         .executes(ctx -> listBots(ctx.getSource(), manager)))
                 .then(Commands.literal("debug")
+                        .requires(source -> hasPermission(source, bridgeSupplier, PERM_MANAGEMENT))
                         .then(Commands.argument("botName", StringArgumentType.word())
                                 .executes(ctx -> debugBot(ctx.getSource(), manager,
                                         StringArgumentType.getString(ctx, "botName")))))
                 .then(Commands.literal("reload")
+                        .requires(source -> hasPermission(source, bridgeSupplier, PERM_MANAGEMENT))
                         .executes(ctx -> {
                             manager.navMeshes().reloadAll();
                             ctx.getSource().sendSuccess(
@@ -139,7 +165,8 @@ public final class BotCommand {
             final Supplier<BotHostBridge> bridgeSupplier
     ) {
         return Commands.literal("nav")
-                // /csbot nav show [on|off|maxdepth <0..4>]
+                .requires(source -> hasPermission(source, bridgeSupplier, PERM_MANAGEMENT))
+                // /csbot nav show [on|off|maxdepth <0..7>|glowdepth <0..999>|connections [on|off]]
                 .then(Commands.literal("show")
                         .executes(ctx -> toggleNavShow(ctx.getSource(), manager, null))
                         .then(Commands.literal("on")
@@ -147,9 +174,19 @@ public final class BotCommand {
                         .then(Commands.literal("off")
                                 .executes(ctx -> toggleNavShow(ctx.getSource(), manager, Boolean.FALSE)))
                         .then(Commands.literal("maxdepth")
-                                .then(Commands.argument("depth", IntegerArgumentType.integer(0, 4))
+                                .then(Commands.argument("depth", IntegerArgumentType.integer(0, 7))
                                         .executes(ctx -> setNavShowMaxDepth(ctx.getSource(), manager,
-                                                IntegerArgumentType.getInteger(ctx, "depth"))))))
+                                                IntegerArgumentType.getInteger(ctx, "depth")))))
+                        .then(Commands.literal("glowdepth")
+                                .then(Commands.argument("depth", IntegerArgumentType.integer(0, 999))
+                                        .executes(ctx -> setNavShowGlowDepth(ctx.getSource(), manager,
+                                                IntegerArgumentType.getInteger(ctx, "depth")))))
+                        .then(Commands.literal("connections")
+                                .executes(ctx -> toggleNavShowConnections(ctx.getSource(), manager, null))
+                                .then(Commands.literal("on")
+                                        .executes(ctx -> toggleNavShowConnections(ctx.getSource(), manager, Boolean.TRUE)))
+                                .then(Commands.literal("off")
+                                        .executes(ctx -> toggleNavShowConnections(ctx.getSource(), manager, Boolean.FALSE)))))
                 // /csbot nav debug [on|off]
                 .then(Commands.literal("debug")
                         .executes(ctx -> toggleNavDebug(ctx.getSource(), manager, null))
@@ -168,9 +205,13 @@ public final class BotCommand {
                                 .executes(ctx -> toggleNavMemory(ctx.getSource(), manager, Boolean.TRUE, "CT")))
                         .then(Commands.literal("t")
                                 .executes(ctx -> toggleNavMemory(ctx.getSource(), manager, Boolean.TRUE, "T"))))
-                // /csbot nav tool
+                // /csbot nav tool [select|split]
                 .then(Commands.literal("tool")
-                        .executes(ctx -> giveNavTool(ctx.getSource(), manager)))
+                        .executes(ctx -> giveNavTool(ctx.getSource(), manager, "all"))
+                        .then(Commands.literal("select")
+                                .executes(ctx -> giveNavTool(ctx.getSource(), manager, "select")))
+                        .then(Commands.literal("split")
+                                .executes(ctx -> giveNavTool(ctx.getSource(), manager, "split"))))
                 // /csbot nav bake [arena]
                 .then(Commands.literal("bake")
                         .executes(ctx -> bakeNav(ctx.getSource(), manager, bridgeSupplier.get(), null))
@@ -570,22 +611,81 @@ public final class BotCommand {
             return 0;
         }
         final NavEditorSession session = manager.navEditors().session(player.getUUID());
+        final boolean autoOpened = !session.showEnabled();
+        if (autoOpened) {
+            session.setShowEnabled(true);
+        }
         session.setShowMaxDepth(depth);
         session.bumpRevision();
         source.sendSuccess(() -> Component.literal(
                 "[CSBot] 已设置 Nav 显示递归深度 maxdepth=" + session.showMaxDepth()
-                        + (session.showEnabled() ? "（已实时刷新）" : "（执行 /csbot nav show on 开启显示）")), false);
+                        + (autoOpened ? "（已自动开启 nav show）" : "（已实时刷新）")), false);
         return 1;
     }
 
-    private static int giveNavTool(final CommandSourceStack source, final BotManager manager) {
+    private static int setNavShowGlowDepth(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final int depth
+    ) {
         final ServerPlayer player = requirePlayer(source);
         if (player == null) {
             return 0;
         }
-        player.getInventory().add(manager.navEditors().createNavTool());
+        final NavEditorSession session = manager.navEditors().session(player.getUUID());
+        final boolean autoOpened = !session.showEnabled();
+        if (autoOpened) {
+            session.setShowEnabled(true);
+        }
+        session.setGlowMaxDepth(depth);
+        session.bumpRevision();
         source.sendSuccess(() -> Component.literal(
-                "[CSBot] 已发放 Nav 辅助选择工具（右键选区 / Shift+右键切换多选 / 左键清空）。"), false);
+                "[CSBot] 已设置 Nav 线框发光最大深度 glowdepth=" + session.glowMaxDepth()
+                        + (autoOpened ? "（已自动开启 nav show）" : "（已实时刷新）")), false);
+        return 1;
+    }
+
+    private static int toggleNavShowConnections(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final Boolean explicit
+    ) {
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        final NavEditorSession session = manager.navEditors().session(player.getUUID());
+        final boolean next = explicit != null ? explicit : !session.showConnections();
+        session.setShowConnections(next);
+        session.bumpRevision();
+        source.sendSuccess(() -> Component.literal(
+                "[CSBot] Nav 连接显示已" + (next ? "开启" : "关闭") + "。"), false);
+        return 1;
+    }
+
+    private static int giveNavTool(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final String mode
+    ) {
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        if ("select".equals(mode)) {
+            player.getInventory().add(manager.navEditors().createNavTool());
+            source.sendSuccess(() -> Component.literal(
+                    "[CSBot] 已发放 Nav 选择工具（金剑：右键选区 / Shift+右键切换多选 / 左键清空）。"), false);
+        } else if ("split".equals(mode)) {
+            player.getInventory().add(manager.navEditors().createSplitTool());
+            source.sendSuccess(() -> Component.literal(
+                    "[CSBot] 已发放 Nav 拆分工具（金斧：左键轴向拆分 / 右键两点框选拆分 / Shift+右键清空）。"), false);
+        } else {
+            player.getInventory().add(manager.navEditors().createNavTool());
+            player.getInventory().add(manager.navEditors().createSplitTool());
+            source.sendSuccess(() -> Component.literal(
+                    "[CSBot] 已发放 Nav 编辑工具组：金剑（选择工具）+ 金斧（拆分工具）。"), false);
+        }
         return 1;
     }
 
@@ -606,14 +706,18 @@ public final class BotCommand {
         }
         final String arena = arenaOpt.get();
         final int sx = (int) Math.floor(player.getX());
-        final int sy = (int) Math.floor(player.getY() + 0.05d);
+        final double exactY = player.getY();
+        final int sy = (int) Math.floor(exactY + 0.05d);
         final int sz = (int) Math.floor(player.getZ());
         final NavMeshManager.FloodFillResult result = manager.navMeshes().floodFillFrom(
-                player.serverLevel(), arena, sx, sy, sz, maxCells);
+                player.serverLevel(), arena, sx, exactY, sz, maxCells);
         if (result.addedAreas().isEmpty()) {
+            final String detail = result.diagnostic() == null || result.diagnostic().isEmpty()
+                    ? "脚下不可站立或已被现有 NavArea 覆盖"
+                    : result.diagnostic();
             source.sendFailure(Component.literal(
-                    "[CSBot] 未能从 (" + sx + ", " + sy + ", " + sz
-                            + ") 填充到新的可行走 Area（可能脚下不可站立，或该位置已被现有 NavArea 覆盖）。"));
+                    "[CSBot] 未能从 (" + sx + ", " + String.format(Locale.ROOT, "%.2f", exactY) + ", " + sz
+                            + ") 填充新 Area：" + detail));
             return 0;
         }
         manager.navEditors().notifyMeshChanged(arena);

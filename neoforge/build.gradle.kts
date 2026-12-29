@@ -9,7 +9,7 @@ version = rootProject.version
 val modId = "cubedstrike_neoforge"
 val modName = "CubedStrike NeoForge"
 val minecraftVersion = "1.21.1"
-val neoVersion = "21.1.268"
+val neoVersion = "21.1.259"
 
 base {
     archivesName.set("CubedStrike-NeoForge")

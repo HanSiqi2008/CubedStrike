@@ -558,11 +558,14 @@ public final class BotBrain {
 
         // 1. Server-assisted perception with fairness filters (GOD scans every tick; others every 2 ticks or when hit).
         final int hurtAge = this.bot.tickCount - this.bot.lastHurtTick();
-        final boolean recentlyHurt = hurtAge <= this.difficulty.hurtTurnWindowTicks()
-                && (this.difficulty != BotDifficulty.SIMPLE || hurtAge >= 8);
+        final boolean recentlyHurt = hurtAge >= this.difficulty.hurtReactionTicks()
+                && hurtAge <= this.difficulty.hurtTurnWindowTicks();
         if (recentlyHurt && this.bot.lastHurtSourcePos() != null && this.targetEnemyId == null) {
             final Vec3 hurtPos = this.bot.lastHurtSourcePos();
             this.lastKnownEnemyPos = new BotPosition(hurtPos.x, hurtPos.y, hurtPos.z);
+            this.watchYaw = AimController.computeYaw(
+                    hurtPos.x - this.bot.getX(),
+                    hurtPos.z - this.bot.getZ());
         }
         BotPlayerSnapshot visibleEnemy = null;
         if (!flashed && (this.difficulty == BotDifficulty.GOD
@@ -804,13 +807,17 @@ public final class BotBrain {
         final float targetYaw = AimController.computeYaw(dx, dz);
         final float targetPitch = AimController.computePitch(dx, dy, dz);
 
-        this.aim.stepToward(
-                targetYaw,
-                targetPitch,
-                this.difficulty.maxTurnSpeedDegPerSec(),
-                effectiveAimNoise,
-                this.random
-        );
+        final int engageTicks = Math.max(0, this.tickCounter - this.targetFirstSeenTick);
+        final int aimStartDelayTicks = isGod ? 0 : Math.max(1, this.difficulty.reactionTicks() / 2);
+        if (engageTicks >= aimStartDelayTicks) {
+            this.aim.stepToward(
+                    targetYaw,
+                    targetPitch,
+                    this.difficulty.maxTurnSpeedDegPerSec(),
+                    effectiveAimNoise,
+                    this.random
+            );
+        }
         input.yaw = this.aim.yaw();
         input.pitch = this.aim.pitch();
 
@@ -2296,7 +2303,18 @@ public final class BotBrain {
 
         final float moveYaw = AimController.computeYaw(dx, dz);
         float desiredLookYaw = moveYaw;
-        if (this.isTradeSwinging() && this.tradeTargetPos != null) {
+        final int navHurtAge = this.bot.tickCount - this.bot.lastHurtTick();
+        final boolean navRecentlyHurt = navHurtAge >= this.difficulty.hurtReactionTicks()
+                && navHurtAge <= this.difficulty.hurtTurnWindowTicks()
+                && this.bot.lastHurtSourcePos() != null;
+        if (navRecentlyHurt) {
+            final Vec3 hurtPos = this.bot.lastHurtSourcePos();
+            final double hdx = hurtPos.x - this.bot.getX();
+            final double hdz = hurtPos.z - this.bot.getZ();
+            if (hdx * hdx + hdz * hdz > 0.25d) {
+                desiredLookYaw = AimController.computeYaw(hdx, hdz);
+            }
+        } else if (this.isTradeSwinging() && this.tradeTargetPos != null) {
             final double tdx = this.tradeTargetPos.x() - this.bot.getX();
             final double tdz = this.tradeTargetPos.z() - this.bot.getZ();
             if (tdx * tdx + tdz * tdz > 1.0d) {
@@ -3350,11 +3368,21 @@ public final class BotBrain {
             final VoxelShape shape = state.getCollisionShape(level, candidate);
             final int dirX = candidate.equals(cur) ? stepX : -stepX;
             final int dirZ = candidate.equals(cur) ? stepZ : -stepZ;
-            if (!shape.isEmpty() && NavMeshManager.isEdgeBlocked(shape, dirX, dirZ)) {
+            final boolean blocked = !shape.isEmpty() && (
+                    NavMeshManager.isEdgeBlocked(shape, dirX, dirZ)
+                            || (state.getBlock() instanceof net.minecraft.world.level.block.FenceGateBlock
+                                    && !NavMeshManager.hasHorizontalClearance(shape))
+            );
+            if (blocked) {
                 final BlockHitResult hit = new BlockHitResult(
                         Vec3.atCenterOf(candidate), Direction.UP, candidate, false);
                 this.bot.gameMode.useItemOn(
                         this.bot, level, this.bot.getMainHandItem(), InteractionHand.MAIN_HAND, hit);
+                // Fallback when sneaking while holding a weapon (vanilla useItemOn skips block
+                // interaction when secondary-use is active with a non-empty item).
+                if (level.getBlockState(candidate).equals(state)) {
+                    state.useWithoutItem(level, this.bot, hit);
+                }
                 this.doorInteractCooldownTicks = 15;
                 return;
             }
@@ -3420,17 +3448,15 @@ public final class BotBrain {
                 continue;
             }
 
-            // FOV check: difficulty-scaled footstep hearing radius & hurt-turn response window.
+            // FOV check: non-GOD tiers must actually turn to bring behind-the-back enemies
+            // into their field of view (via hurt/audio look-around) instead of 360-degree locking.
             final float yawToEnemy = AimController.computeYaw(dx, dz);
             final float yawDiff = Math.abs(Mth.wrapDegrees(yawToEnemy - this.bot.getYRot()));
-            final double hearRange = this.difficulty.hearingRange();
-            final boolean heardClose = this.difficulty.hearingEnabled()
-                    && !other.sneaking() && distSq <= hearRange * hearRange;
             final int hurtAge = this.bot.tickCount - this.bot.lastHurtTick();
-            final boolean recentAttacker = hurtAge <= this.difficulty.hurtTurnWindowTicks()
-                    && (this.difficulty != BotDifficulty.SIMPLE || hurtAge >= 8)
+            final boolean godInstantHurtLock = this.difficulty == BotDifficulty.GOD
+                    && hurtAge <= this.difficulty.hurtTurnWindowTicks()
                     && other.uuid().equals(this.bot.lastHurtAttackerId());
-            if (yawDiff > halfFov && !heardClose && !recentAttacker) {
+            if (yawDiff > halfFov && !godInstantHurtLock) {
                 continue;
             }
 
@@ -4558,7 +4584,7 @@ public final class BotBrain {
             final float awayYaw = AimController.wrapDegrees(yawToFlash + 180.0f);
             this.aim.stepToward(
                     awayYaw, 15.0f,
-                    Math.max(720.0f, this.difficulty.maxTurnSpeedDegPerSec() * 1.6f),
+                    this.difficulty.maxTurnSpeedDegPerSec() * 1.35f,
                     0.0f, null);
             this.bot.input().yaw = this.aim.yaw();
             this.bot.input().pitch = this.aim.pitch();

@@ -6,9 +6,11 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.util.Mth;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.CustomData;
+import net.minecraft.world.item.component.Unbreakable;
 import net.minecraft.world.phys.Vec3;
 import org.cubedstrike.api.bot.ArenaBotSnapshot;
 import org.cubedstrike.api.bot.BotHostBridge;
@@ -27,6 +29,17 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class NavEditorManager {
     private static final String TOOL_TAG = "CubedStrikeNavTool";
+    private static final String SPLIT_TOOL_TAG = "CubedStrikeNavSplitTool";
+
+    public record SplitAim(
+            NavArea area,
+            int cellX,
+            int cellZ,
+            boolean canAxisSplit,
+            boolean splitAlongX,
+            int splitCoord
+    ) {
+    }
 
     private final NavMeshManager navMeshes;
     private final Map<UUID, NavEditorSession> sessions = new ConcurrentHashMap<>();
@@ -48,13 +61,33 @@ public final class NavEditorManager {
         return data != null && data.copyTag().getBoolean(TOOL_TAG);
     }
 
+    public boolean isSplitTool(final ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return false;
+        }
+        final CustomData data = stack.get(DataComponents.CUSTOM_DATA);
+        return data != null && data.copyTag().getBoolean(SPLIT_TOOL_TAG);
+    }
+
     public ItemStack createNavTool() {
-        final ItemStack stack = new ItemStack(Items.BLAZE_ROD);
+        final ItemStack stack = new ItemStack(Items.GOLDEN_SWORD);
         final CompoundTag tag = new CompoundTag();
         tag.putBoolean(TOOL_TAG, true);
         stack.set(DataComponents.CUSTOM_DATA, CustomData.of(tag));
+        stack.set(DataComponents.UNBREAKABLE, new Unbreakable(true));
         stack.set(DataComponents.CUSTOM_NAME,
                 Component.literal("§eNav 选择工具 §7(右键选区 / Shift+右键切换多选 / 左键清空)"));
+        return stack;
+    }
+
+    public ItemStack createSplitTool() {
+        final ItemStack stack = new ItemStack(Items.GOLDEN_AXE);
+        final CompoundTag tag = new CompoundTag();
+        tag.putBoolean(SPLIT_TOOL_TAG, true);
+        stack.set(DataComponents.CUSTOM_DATA, CustomData.of(tag));
+        stack.set(DataComponents.UNBREAKABLE, new Unbreakable(true));
+        stack.set(DataComponents.CUSTOM_NAME,
+                Component.literal("§6Nav 拆分工具 §7(左键轴向切 / 右键两点框选切 / Shift+右键清空)"));
         return stack;
     }
 
@@ -134,6 +167,11 @@ public final class NavEditorManager {
             final BotHostBridge bridge
     ) {
         final NavEditorSession session = this.session(player.getUUID());
+        // Deduplicate RightClickBlock + RightClickItem pairs fired from a single right-click.
+        if (player.tickCount - session.lastRightClickTick() < 2) {
+            return;
+        }
+        session.setLastRightClickTick(player.tickCount);
         if (player.isShiftKeyDown()) {
             final boolean multi = session.toggleMultiSelectMode();
             player.displayClientMessage(Component.literal(
@@ -183,6 +221,200 @@ public final class NavEditorManager {
         player.displayClientMessage(Component.literal("§e[CSBot] 已清空选区。"), true);
     }
 
+    public SplitAim computeSplitAim(final ServerPlayer player, final NavMesh mesh) {
+        if (player == null || mesh == null) {
+            return null;
+        }
+        final Vec3 eye = player.getEyePosition();
+        final Vec3 look = player.getLookAngle();
+        NavArea area = mesh.raycastArea(eye.x, eye.y, eye.z, look.x, look.y, look.z, 32.0d);
+        if (area == null) {
+            area = mesh.findNearestAreaForEditor(
+                    player.getX(), player.getY(), player.getZ(),
+                    eye.y, look.x, look.y, look.z);
+        }
+        if (area == null) {
+            return null;
+        }
+        double hitX = player.getX();
+        double hitZ = player.getZ();
+        if (Math.abs(look.y) > 1e-3d) {
+            final double t = (area.y() - eye.y) / look.y;
+            if (t > 0.0d && t <= 48.0d) {
+                hitX = eye.x + look.x * t;
+                hitZ = eye.z + look.z * t;
+            }
+        }
+        final double clampedX = Mth.clamp(hitX, area.minX(), area.maxX() + 1.0d);
+        final double clampedZ = Mth.clamp(hitZ, area.minZ(), area.maxZ() + 1.0d);
+        final int cellX = Mth.clamp((int) Math.floor(clampedX), area.minX(), area.maxX());
+        final int cellZ = Mth.clamp((int) Math.floor(clampedZ), area.minZ(), area.maxZ());
+
+        final boolean canSplitX = area.minX() < area.maxX();
+        final boolean canSplitZ = area.minZ() < area.maxZ();
+        boolean preferX = Math.abs(look.z) > Math.abs(look.x);
+        final boolean canAxisSplit;
+        final boolean splitAlongX;
+        final int splitCoord;
+        if (preferX && canSplitX) {
+            canAxisSplit = true;
+            splitAlongX = true;
+            splitCoord = Mth.clamp((int) Math.round(clampedX), area.minX() + 1, area.maxX());
+        } else if (!preferX && canSplitZ) {
+            canAxisSplit = true;
+            splitAlongX = false;
+            splitCoord = Mth.clamp((int) Math.round(clampedZ), area.minZ() + 1, area.maxZ());
+        } else if (canSplitX) {
+            canAxisSplit = true;
+            splitAlongX = true;
+            splitCoord = Mth.clamp((int) Math.round(clampedX), area.minX() + 1, area.maxX());
+        } else if (canSplitZ) {
+            canAxisSplit = true;
+            splitAlongX = false;
+            splitCoord = Mth.clamp((int) Math.round(clampedZ), area.minZ() + 1, area.maxZ());
+        } else {
+            canAxisSplit = false;
+            splitAlongX = true;
+            splitCoord = area.minX();
+        }
+        return new SplitAim(area, cellX, cellZ, canAxisSplit, splitAlongX, splitCoord);
+    }
+
+    public void onPlayerLeftClickSplitTool(
+            final ServerPlayer player,
+            final BotHostBridge bridge
+    ) {
+        final NavEditorSession session = this.session(player.getUUID());
+        if (player.tickCount - session.lastLeftClickTick() < 2) {
+            return;
+        }
+        session.setLastLeftClickTick(player.tickCount);
+
+        final Optional<String> arenaOpt = this.resolveArenaAtPlayer(player, bridge);
+        if (arenaOpt.isEmpty()) {
+            player.displayClientMessage(Component.literal("§c[CSBot] 当前维度不是竞技场。"), true);
+            return;
+        }
+        final Optional<NavMesh> meshOpt = this.navMeshes.get(arenaOpt.get());
+        if (meshOpt.isEmpty()) {
+            player.displayClientMessage(Component.literal(
+                    "§c[CSBot] 竞技场 '" + arenaOpt.get() + "' 尚未加载/烘焙导航网格。"), true);
+            return;
+        }
+        final NavMesh mesh = meshOpt.get();
+        final SplitAim aim = this.computeSplitAim(player, mesh);
+        if (aim == null) {
+            player.displayClientMessage(Component.literal("§c[CSBot] 朝向处无 NavArea。"), true);
+            return;
+        }
+        if (!aim.canAxisSplit()) {
+            player.displayClientMessage(Component.literal(
+                    "§e[CSBot] Area #" + aim.area().id() + " 为 1x1，无法继续轴向拆分。"), true);
+            return;
+        }
+        final int oldId = aim.area().id();
+        final Optional<NavMesh.SplitResult> resOpt = mesh.splitAreaAxis(
+                oldId, aim.splitAlongX(), aim.splitCoord());
+        if (resOpt.isEmpty()) {
+            player.displayClientMessage(Component.literal("§c[CSBot] 轴向拆分失败。"), true);
+            return;
+        }
+        final NavMesh.SplitResult res = resOpt.get();
+        if (session.hasSplitCorner1() && session.splitTargetAreaId() == oldId) {
+            session.clearSplitCorner1();
+        }
+        session.clearSelection();
+        session.selectInteractive(res.focus().id());
+        session.setCurrentArena(arenaOpt.get());
+        this.notifyMeshChanged(mesh.arenaName());
+        player.displayClientMessage(Component.literal(
+                "§a[CSBot] 已沿 " + (aim.splitAlongX() ? "X=" : "Z=") + aim.splitCoord()
+                        + " 拆分 #" + oldId + " → #" + res.created().get(0).id()
+                        + " / #" + res.created().get(1).id()), true);
+    }
+
+    public void onPlayerRightClickSplitTool(
+            final ServerPlayer player,
+            final BotHostBridge bridge
+    ) {
+        final NavEditorSession session = this.session(player.getUUID());
+        if (player.tickCount - session.lastRightClickTick() < 2) {
+            return;
+        }
+        session.setLastRightClickTick(player.tickCount);
+
+        if (player.isShiftKeyDown()) {
+            session.clearSplitCorner1();
+            player.displayClientMessage(Component.literal("§e[CSBot] 已清空区域拆分顶点。"), true);
+            return;
+        }
+
+        final Optional<String> arenaOpt = this.resolveArenaAtPlayer(player, bridge);
+        if (arenaOpt.isEmpty()) {
+            player.displayClientMessage(Component.literal("§c[CSBot] 当前维度不是竞技场。"), true);
+            return;
+        }
+        final Optional<NavMesh> meshOpt = this.navMeshes.get(arenaOpt.get());
+        if (meshOpt.isEmpty()) {
+            player.displayClientMessage(Component.literal(
+                    "§c[CSBot] 竞技场 '" + arenaOpt.get() + "' 尚未加载/烘焙导航网格。"), true);
+            return;
+        }
+        final NavMesh mesh = meshOpt.get();
+        final SplitAim aim = this.computeSplitAim(player, mesh);
+        if (aim == null) {
+            player.displayClientMessage(Component.literal("§c[CSBot] 朝向处无 NavArea。"), true);
+            return;
+        }
+
+        if (!session.hasSplitCorner1()) {
+            session.setSplitCorner1(aim.area().id(), aim.cellX(), aim.cellZ());
+            session.setCurrentArena(arenaOpt.get());
+            player.displayClientMessage(Component.literal(
+                    "§b[CSBot] 已设拆分顶点1 (" + aim.cellX() + ", " + aim.cellZ()
+                            + ") [Area #" + aim.area().id() + "]，再次右键选第2顶点"), true);
+            return;
+        }
+
+        if (aim.area().id() != session.splitTargetAreaId()) {
+            player.displayClientMessage(Component.literal(
+                    "§c[CSBot] 只能切同一个 Area（顶点1在 #" + session.splitTargetAreaId()
+                            + "，Shift+右键清空）"), true);
+            return;
+        }
+
+        final NavArea target = aim.area();
+        final int minX = Math.min(session.splitCorner1X(), aim.cellX());
+        final int maxX = Math.max(session.splitCorner1X(), aim.cellX());
+        final int minZ = Math.min(session.splitCorner1Z(), aim.cellZ());
+        final int maxZ = Math.max(session.splitCorner1Z(), aim.cellZ());
+        if (minX <= target.minX() && maxX >= target.maxX()
+                && minZ <= target.minZ() && maxZ >= target.maxZ()) {
+            session.clearSplitCorner1();
+            player.displayClientMessage(Component.literal(
+                    "§e[CSBot] 选定范围覆盖整个 Area #" + target.id() + "，无需拆分（已清空顶点）。"), true);
+            return;
+        }
+
+        final int oldId = target.id();
+        final Optional<NavMesh.SplitResult> resOpt = mesh.splitAreaBox(oldId, minX, maxX, minZ, maxZ);
+        session.clearSplitCorner1();
+        if (resOpt.isEmpty()) {
+            player.displayClientMessage(Component.literal("§c[CSBot] 区域拆分失败。"), true);
+            return;
+        }
+        final NavMesh.SplitResult res = resOpt.get();
+        session.clearSelection();
+        session.selectInteractive(res.focus().id());
+        session.setCurrentArena(arenaOpt.get());
+        this.notifyMeshChanged(mesh.arenaName());
+        final NavArea f = res.focus();
+        player.displayClientMessage(Component.literal(
+                "§a[CSBot] 已从 #" + oldId + " 拆出 #" + f.id()
+                        + " [" + f.minX() + ".." + f.maxX() + "]x[" + f.minZ() + ".." + f.maxZ()
+                        + "]（共 " + res.created().size() + " 块）"), true);
+    }
+
     public void onPlayerLogout(final UUID playerId) {
         this.sessions.remove(playerId);
     }
@@ -210,14 +442,23 @@ public final class NavEditorManager {
         // throw progress and predicted parabola update smoothly in real time.
         final boolean refreshDebug = anyActiveThrow || (this.tickCounter % 4 == 0);
         final boolean refreshMemory = (this.tickCounter % 5 == 0);
+        // Ensure any online admin holding the Split Tool gets a live session for preview rendering.
+        for (final ServerPlayer online : server.getPlayerList().getPlayers()) {
+            if (this.isSplitTool(online.getMainHandItem())) {
+                this.session(online.getUUID());
+            }
+        }
+
         for (final Map.Entry<UUID, NavEditorSession> entry : this.sessions.entrySet()) {
             final NavEditorSession session = entry.getValue();
-            if (!session.showEnabled() && !session.debugEnabled() && !session.memoryEnabled()) {
-                continue;
-            }
             final ServerPlayer viewer = server.getPlayerList().getPlayer(entry.getKey());
             if (viewer == null) {
                 this.sessions.remove(entry.getKey());
+                continue;
+            }
+            final boolean holdingSplitTool = this.isSplitTool(viewer.getMainHandItem());
+            if (!session.showEnabled() && !session.debugEnabled() && !session.memoryEnabled()
+                    && !holdingSplitTool && session.splitPreviewIds().isEmpty()) {
                 continue;
             }
             final Optional<String> arenaOpt = this.resolveArenaAtPlayer(viewer, bridge);
@@ -225,6 +466,7 @@ public final class NavEditorManager {
                 NavPacketRenderer.clear(viewer, session);
                 NavPacketRenderer.clearDebug(viewer, session);
                 NavPacketRenderer.clearMemory(viewer, session);
+                NavPacketRenderer.clearSplitPreview(viewer, session);
                 session.setCurrentArena("");
                 continue;
             }
@@ -233,10 +475,12 @@ public final class NavEditorManager {
                 NavPacketRenderer.clear(viewer, session);
                 NavPacketRenderer.clearDebug(viewer, session);
                 NavPacketRenderer.clearMemory(viewer, session);
+                NavPacketRenderer.clearSplitPreview(viewer, session);
+                session.clearSplitCorner1();
                 session.setCurrentArena(arenaName);
             }
+            final Optional<NavMesh> meshOpt = this.navMeshes.get(arenaName);
             if (session.showEnabled()) {
-                final Optional<NavMesh> meshOpt = this.navMeshes.get(arenaName);
                 if (meshOpt.isEmpty()) {
                     NavPacketRenderer.clear(viewer, session);
                 } else {
@@ -245,18 +489,28 @@ public final class NavEditorManager {
                     NavPacketRenderer.renderTick(viewer, mesh, session, emitParticles);
                 }
             }
+            if (holdingSplitTool && meshOpt.isPresent()) {
+                final NavMesh mesh = meshOpt.get();
+                if (session.hasSplitCorner1() && mesh.area(session.splitTargetAreaId()) == null) {
+                    session.clearSplitCorner1();
+                }
+                final SplitAim aim = this.computeSplitAim(viewer, mesh);
+                NavPacketRenderer.renderSplitPreviewTick(viewer, mesh, session, aim);
+            } else if (!session.splitPreviewIds().isEmpty()) {
+                NavPacketRenderer.clearSplitPreview(viewer, session);
+            }
             if (session.debugEnabled() && refreshDebug) {
                 final ArenaBotSnapshot snapshot = bridge.arenaSnapshot(arenaName).orElse(null);
                 NavPacketRenderer.renderBotDebugTick(viewer, arenaName, snapshot, bots, session);
             }
             if (session.memoryEnabled() && refreshMemory) {
-                final Optional<NavMesh> meshOpt = this.navMeshes.get(arenaName);
                 if (meshOpt.isEmpty()) {
                     NavPacketRenderer.clearMemory(viewer, session);
                 } else {
-                    final ArenaBotSnapshot snapshot = bridge.arenaSnapshot(arenaName).orElse(null);
                     NavPacketRenderer.renderMemoryTick(
-                            viewer, arenaName, snapshot, meshOpt.get(), bots, session);
+                            viewer, arenaName,
+                            bridge.arenaSnapshot(arenaName).orElse(null),
+                            meshOpt.get(), bots, session);
                 }
             }
         }
@@ -269,6 +523,7 @@ public final class NavEditorManager {
             NavPacketRenderer.clear(viewer, entry.getValue());
             NavPacketRenderer.clearDebug(viewer, entry.getValue());
             NavPacketRenderer.clearMemory(viewer, entry.getValue());
+            NavPacketRenderer.clearSplitPreview(viewer, entry.getValue());
         }
         this.sessions.clear();
     }
