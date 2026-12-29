@@ -433,6 +433,11 @@ public final class NavPacketRenderer {
             if (brain.stuckEscapeTarget() != null) {
                 head.append("\n[ESCAPING]");
             }
+            if (brain.isTradeSwinging()) {
+                head.append("\n[TRADE SWING]");
+            } else if (brain.isFollowingBuddy()) {
+                head.append("\n[BUDDY]");
+            }
             final BotBrain.ThrowDebugSnapshot throwSnap = brain.throwDebugSnapshot();
             if (throwSnap != null) {
                 if (throwSnap.released()) {

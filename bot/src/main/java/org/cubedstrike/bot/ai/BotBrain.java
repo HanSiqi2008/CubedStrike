@@ -65,6 +65,17 @@ public final class BotBrain {
             TEAM_CLEARED_AREAS = new java.util.concurrent.ConcurrentHashMap<>();
     private static final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ConcurrentHashMap<String, Long>>
             TEAM_SPOT_THROWN_TICK = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<String, TradeCall> TEAM_TRADE_CALLS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private record TradeCall(
+            UUID allyId,
+            BotPosition enemyPos,
+            BotPosition allyPos,
+            long timestampMs,
+            boolean allyDied
+    ) {
+    }
 
     private enum SoundKind {
         FOOTSTEP,
@@ -204,6 +215,10 @@ public final class BotBrain {
     private final Map<UUID, Integer> lastObservedEnemyAmmo = new HashMap<>();
     private final Map<UUID, Boolean> flashDodgeDecisions = new HashMap<>();
     private final Map<UUID, Boolean> heDodgeDecisions = new HashMap<>();
+    private BotPosition tradeTargetPos;
+    private int tradeSwingUntilTick;
+    private long lastHandledTradeCallMs;
+    private UUID followingBuddyId;
 
     public BotBrain(
             final CsBotPlayer bot,
@@ -271,6 +286,14 @@ public final class BotBrain {
 
     public String reservedSpotKey() {
         return this.reservedSpotKey;
+    }
+
+    public boolean isTradeSwinging() {
+        return this.tradeTargetPos != null && this.tickCounter <= this.tradeSwingUntilTick;
+    }
+
+    public boolean isFollowingBuddy() {
+        return this.followingBuddyId != null;
     }
 
     public AudioCueSnapshot recentAudioCueSnapshot() {
@@ -367,8 +390,13 @@ public final class BotBrain {
         if (self == null || !self.alive() || self.spectator()) {
             if (this.state != State.DEAD && self != null && !"NONE".equals(self.team())) {
                 final BotPosition deathCallout = this.lastKnownEnemyPos != null
-                        ? this.lastKnownEnemyPos : self.position();
+                        ? this.lastKnownEnemyPos
+                        : (this.bot.lastHurtSourcePos() != null
+                        ? new BotPosition(this.bot.lastHurtSourcePos().x,
+                        this.bot.lastHurtSourcePos().y, this.bot.lastHurtSourcePos().z)
+                        : self.position());
                 reportTeamIntel(arena, self.team(), deathCallout, self.uuid(), true);
+                reportTradeCall(arena, self.team(), self.uuid(), deathCallout, self.position(), true);
             }
             this.state = State.DEAD;
             this.releaseReservedSpot();
@@ -426,12 +454,17 @@ public final class BotBrain {
                     TEAM_INTEL.remove(arena.arenaName() + "|" + self.team());
                     TEAM_CLEARED_AREAS.remove(arena.arenaName() + "|" + self.team());
                     TEAM_SPOT_THROWN_TICK.remove(arena.arenaName() + "|" + self.team());
+                    TEAM_TRADE_CALLS.remove(arena.arenaName() + "|" + self.team());
                 }
                 this.lastHeardCue = null;
                 this.lastObservedEnemyPos.clear();
                 this.lastObservedEnemyAmmo.clear();
                 this.flashDodgeDecisions.clear();
                 this.heDodgeDecisions.clear();
+                this.tradeTargetPos = null;
+                this.tradeSwingUntilTick = 0;
+                this.lastHandledTradeCallMs = 0L;
+                this.followingBuddyId = null;
                 this.prepareTicks = 0;
                 this.liveTicks = 0;
                 this.buyRetryCooldown = 0;
@@ -553,6 +586,9 @@ public final class BotBrain {
                 this.hadContactAtCurrentSpot = true;
             }
             reportTeamIntel(arena, self.team(), visibleEnemy.position(), self.uuid(), false);
+            if (this.tickCounter % 10 == 0 || newTarget) {
+                reportTradeCall(arena, self.team(), self.uuid(), visibleEnemy.position(), self.position(), false);
+            }
         } else if (this.targetEnemyId != null && (nowMs - this.targetLastSeenMs) > 3_500L) {
             this.clearCombatTarget();
         }
@@ -635,7 +671,7 @@ public final class BotBrain {
 
         final BotPosition desiredGoal = this.chooseNavigationGoal(arena, self, navMesh);
         if (desiredGoal != null) {
-            final boolean stealthWalk = this.shouldStealthDefault(arena, self);
+            final boolean stealthWalk = !this.isTradeSwinging() && this.shouldStealthDefault(arena, self);
             this.navigateToward(desiredGoal, navMesh, stealthWalk, arena);
         } else {
             input.resetMovement();
@@ -1162,6 +1198,15 @@ public final class BotBrain {
             final BotPlayerSnapshot self,
             final NavMesh navMesh
     ) {
+        this.followingBuddyId = null;
+
+        // 0. Active or newly triggered Trade-Kill Swing: immediately swing out to trade a nearby
+        //    teammate who just engaged or died within 15m.
+        final BotPosition tradeGoal = this.resolveTradeSwingGoal(arena, self);
+        if (tradeGoal != null) {
+            return tradeGoal;
+        }
+
         final boolean holdingCampSpot = this.reservedSpotKey != null
                 && (this.reservedSpotKey.contains("|SNIPER_SPOT|")
                 || this.reservedSpotKey.contains("|RAT_SPOT|"));
@@ -1291,7 +1336,160 @@ public final class BotBrain {
         if (this.roundAssignedGoal == null) {
             this.roundAssignedGoal = this.pickRoleGoal(arena, self, navMesh);
         }
+        // Buddy Follow: RIFLER/SUPPORT trail 3.5..5.5m behind an advancing point teammate
+        // heading toward the same sector so they stay in instant Trade-Kill range.
+        if (this.roundAssignedGoal != null && !holdingCampSpot) {
+            final BotPosition buddyPos = this.pickBuddyFollowPosition(arena, self, this.roundAssignedGoal, navMesh);
+            if (buddyPos != null) {
+                return buddyPos;
+            }
+        }
         return this.roundAssignedGoal;
+    }
+
+    private BotPosition resolveTradeSwingGoal(
+            final ArenaBotSnapshot arena,
+            final BotPlayerSnapshot self
+    ) {
+        if (this.tradeTargetPos != null && this.tickCounter <= this.tradeSwingUntilTick) {
+            final double d2 = horizontalDistSq(
+                    this.bot.getX(), this.bot.getZ(),
+                    this.tradeTargetPos.x(), this.tradeTargetPos.z());
+            if (d2 <= 2.25d) {
+                this.tradeTargetPos = null;
+                this.tradeSwingUntilTick = 0;
+            } else {
+                return this.tradeTargetPos;
+            }
+        } else if (this.tradeTargetPos != null) {
+            this.tradeTargetPos = null;
+            this.tradeSwingUntilTick = 0;
+        }
+
+        final double tradeChance = this.difficulty.tradeChance();
+        if (tradeChance <= 0.0d || arena == null || self == null || "NONE".equals(self.team())) {
+            return null;
+        }
+        // C4 carrier prioritizes planting unless no teammates are alive.
+        if ("T".equals(self.team())
+                && arena.c4().state() == C4BotSnapshot.State.CARRIED
+                && self.uuid().equals(arena.c4().carrierId())) {
+            return null;
+        }
+        final TradeCall call = TEAM_TRADE_CALLS.get(arena.arenaName() + "|" + self.team());
+        if (call == null || call.allyId().equals(self.uuid())
+                || call.timestampMs() == this.lastHandledTradeCallMs) {
+            return null;
+        }
+        final long ageMs = System.currentTimeMillis() - call.timestampMs();
+        if (ageMs > 3_500L) {
+            return null;
+        }
+        final double distToAllySq = horizontalDistSq(
+                this.bot.getX(), this.bot.getZ(), call.allyPos().x(), call.allyPos().z());
+        if (distToAllySq > 15.0d * 15.0d || Math.abs(call.allyPos().y() - this.bot.getY()) > 3.5d) {
+            return null;
+        }
+        final ItemStack held = this.bot.getMainHandItem();
+        final int ammo = this.weapons.isGun(held) ? this.weapons.currentMagazineAmmo(held) : 0;
+        if (ammo <= 0 || this.bot.getHealth() < 8.0f) {
+            return null;
+        }
+        this.lastHandledTradeCallMs = call.timestampMs();
+        // Teammate death is the strongest trade trigger; live firefight uses slightly lower probability.
+        final double effectiveChance = call.allyDied() ? tradeChance : tradeChance * 0.70d;
+        if (this.random.nextDouble() >= effectiveChance) {
+            return null;
+        }
+        this.releaseReservedSpot();
+        this.tradeTargetPos = call.enemyPos();
+        this.tradeSwingUntilTick = this.tickCounter + 70; // 3.5s aggressive trade swing window
+        this.currentPath = List.of();
+        return this.tradeTargetPos;
+    }
+
+    private BotPosition pickBuddyFollowPosition(
+            final ArenaBotSnapshot arena,
+            final BotPlayerSnapshot self,
+            final BotPosition myGoal,
+            final NavMesh navMesh
+    ) {
+        if (this.difficulty.tradeChance() <= 0.0d || arena == null || self == null) {
+            return null;
+        }
+        // Only RIFLER / SUPPORT play 2nd-man trade buddy behind a point teammate.
+        if (this.personality != BotPersonality.RIFLER && this.personality != BotPersonality.SUPPORT) {
+            return null;
+        }
+        if ("T".equals(self.team())
+                && arena.c4().state() == C4BotSnapshot.State.CARRIED
+                && self.uuid().equals(arena.c4().carrierId())) {
+            return null;
+        }
+        final double myGoalDistSq = horizontalDistSq(
+                this.bot.getX(), this.bot.getZ(), myGoal.x(), myGoal.z());
+        if (myGoalDistSq < 36.0d) {
+            return null;
+        }
+        BotPlayerSnapshot bestPoint = null;
+        double bestDistSq = Double.MAX_VALUE;
+        for (final BotPlayerSnapshot mate : arena.players()) {
+            if (!mate.alive() || mate.spectator() || !mate.connected()
+                    || mate.uuid().equals(self.uuid())
+                    || !mate.team().equals(self.team())) {
+                continue;
+            }
+            if (Math.abs(mate.y() - this.bot.getY()) > 2.5d) {
+                continue;
+            }
+            final double mateToGoalSq = horizontalDistSq(mate.x(), mate.z(), myGoal.x(), myGoal.z());
+            // Point teammate must be noticeably closer to our shared goal than we are.
+            if (mateToGoalSq >= myGoalDistSq - 9.0d) {
+                continue;
+            }
+            final double distToMateSq = horizontalDistSq(
+                    this.bot.getX(), this.bot.getZ(), mate.x(), mate.z());
+            if (distToMateSq >= 5.5d * 5.5d && distToMateSq <= 16.0d * 16.0d && distToMateSq < bestDistSq) {
+                bestDistSq = distToMateSq;
+                bestPoint = mate;
+            }
+        }
+        if (bestPoint == null) {
+            return null;
+        }
+        this.followingBuddyId = bestPoint.uuid();
+        // Trail ~3.5m behind the point teammate so we never collide or block doorways.
+        final double dx = this.bot.getX() - bestPoint.x();
+        final double dz = this.bot.getZ() - bestPoint.z();
+        final double len = Math.sqrt(dx * dx + dz * dz);
+        final double trailX = bestPoint.x() + (len > 0.1d ? (dx / len) * 3.5d : 0.0d);
+        final double trailZ = bestPoint.z() + (len > 0.1d ? (dz / len) * 3.5d : 0.0d);
+        if (navMesh != null) {
+            final org.cubedstrike.bot.nav.NavArea area = navMesh.findNearestArea(trailX, bestPoint.y(), trailZ);
+            if (area != null && Math.abs(area.y() - bestPoint.y()) <= 2.0d) {
+                return new BotPosition(
+                        Mth.clamp(trailX, area.minX() + 0.45d, area.maxX() + 0.55d),
+                        area.y(),
+                        Mth.clamp(trailZ, area.minZ() + 0.45d, area.maxZ() + 0.55d));
+            }
+        }
+        return new BotPosition(trailX, bestPoint.y(), trailZ);
+    }
+
+    private static void reportTradeCall(
+            final ArenaBotSnapshot arena,
+            final String team,
+            final UUID allyId,
+            final BotPosition enemyPos,
+            final BotPosition allyPos,
+            final boolean allyDied
+    ) {
+        if (arena == null || team == null || allyId == null || enemyPos == null || allyPos == null
+                || "NONE".equals(team)) {
+            return;
+        }
+        TEAM_TRADE_CALLS.put(arena.arenaName() + "|" + team,
+                new TradeCall(allyId, enemyPos, allyPos, System.currentTimeMillis(), allyDied));
     }
 
     /**
@@ -1992,7 +2190,13 @@ public final class BotBrain {
 
         final float moveYaw = AimController.computeYaw(dx, dz);
         float desiredLookYaw = moveYaw;
-        if (linkType == NavLinkType.WALK
+        if (this.isTradeSwinging() && this.tradeTargetPos != null) {
+            final double tdx = this.tradeTargetPos.x() - this.bot.getX();
+            final double tdz = this.tradeTargetPos.z() - this.bot.getZ();
+            if (tdx * tdx + tdz * tdz > 1.0d) {
+                desiredLookYaw = AimController.computeYaw(tdx, tdz);
+            }
+        } else if (linkType == NavLinkType.WALK
                 && this.difficulty != BotDifficulty.SIMPLE
                 && navMesh != null
                 && horizDistSq > 2.25d) {
@@ -4278,6 +4482,18 @@ public final class BotBrain {
             rayBudget--;
             if (!isOccludedBySmoke(eye, target, smokes, nowMs) && this.hasLineOfSight(level, eye, target)) {
                 clearedMap.put(area.id(), gameTick);
+                // Propagate Safe clearance 1-depth to directly WALK-connected same-floor neighbors
+                // so adjacent corridor strips do not remain falsely marked uncleared.
+                final long propagatedTick = Math.max(0L, gameTick - 20L);
+                for (final org.cubedstrike.bot.nav.NavConnection conn : area.connections()) {
+                    if (conn.type() != NavLinkType.WALK) {
+                        continue;
+                    }
+                    final org.cubedstrike.bot.nav.NavArea neighbor = navMesh.area(conn.targetAreaId());
+                    if (neighbor != null && Math.abs(neighbor.y() - area.y()) <= 1.2d) {
+                        clearedMap.merge(neighbor.id(), propagatedTick, Math::max);
+                    }
+                }
             }
         }
     }

@@ -116,6 +116,7 @@ final class BotBrainUtilityAndFireTest {
             assertTrue(cur.flashDodgeChance() > prev.flashDodgeChance());
             assertTrue(cur.flashDodgeMinAgeTicks() < prev.flashDodgeMinAgeTicks());
             assertTrue(cur.heDodgeChance() > prev.heDodgeChance());
+            assertTrue(cur.tradeChance() > prev.tradeChance());
         }
         assertEquals(0L, BotDifficulty.SIMPLE.areaClearMemoryTicks());
         assertTrue(BotDifficulty.NORMAL.areaClearMemoryTicks() > BotDifficulty.HARD.areaClearMemoryTicks());

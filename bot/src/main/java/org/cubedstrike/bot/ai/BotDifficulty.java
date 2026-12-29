@@ -217,6 +217,16 @@ public enum BotDifficulty {
         };
     }
 
+    public double tradeChance() {
+        return switch (this) {
+            case SIMPLE -> 0.0d;
+            case NORMAL -> 0.40d;
+            case HARD -> 0.80d;
+            case PROFESSIONAL -> 0.95d;
+            case GOD -> 1.00d;
+        };
+    }
+
     public boolean isHighTier() {
         return this == HARD || this == PROFESSIONAL || this == GOD;
     }
