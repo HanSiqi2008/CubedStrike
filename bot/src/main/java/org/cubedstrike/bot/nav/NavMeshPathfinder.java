@@ -75,7 +75,7 @@ public final class NavMeshPathfinder {
 
         gScore.put(start.id(), 0.0d);
         entryPoint.put(start.id(), new double[]{startX, startY, startZ});
-        open.add(new Node(start.id(), dist(startX, startY, startZ, clampedGoalX, clampedGoalY, clampedGoalZ)));
+        open.add(new Node(start.id(), heuristicDist(startX, startY, startZ, clampedGoalX, clampedGoalY, clampedGoalZ)));
 
         while (!open.isEmpty()) {
             final Node current = open.poll();
@@ -95,10 +95,14 @@ public final class NavMeshPathfinder {
                 if (next == null) {
                     continue;
                 }
-                // Portal-to-portal Euclidean distance eliminates large-area center-offset distortion.
-                final double stepDist = Math.max(0.25d, dist(
-                        curEntry[0], curEntry[1], curEntry[2],
-                        conn.portalX(), conn.portalY(), conn.portalZ()));
+                // Portal-to-portal distance: free-fall DROP links discount vertical drop height
+                // (falling 10 blocks takes ~0.8s ≈ 3 blocks of sprinting, not 10+ blocks of walking).
+                final double rawDist = conn.type() == NavLinkType.DROP
+                        ? dropDist(curEntry[0], curEntry[1], curEntry[2],
+                                conn.portalX(), conn.portalY(), conn.portalZ())
+                        : dist(curEntry[0], curEntry[1], curEntry[2],
+                                conn.portalX(), conn.portalY(), conn.portalZ());
+                final double stepDist = Math.max(0.25d, rawDist);
                 final double danger = areaDangerWeights == null
                         ? 0.0d
                         : areaDangerWeights.getOrDefault(next.id(), 0.0d);
@@ -122,7 +126,7 @@ public final class NavMeshPathfinder {
                     cameFromArea.put(next.id(), area.id());
                     cameFromConn.put(next.id(), conn);
                     entryPoint.put(next.id(), new double[]{conn.portalX(), conn.portalY(), conn.portalZ()});
-                    final double h = dist(conn.portalX(), conn.portalY(), conn.portalZ(), goalX, goalY, goalZ);
+                    final double h = heuristicDist(conn.portalX(), conn.portalY(), conn.portalZ(), goalX, goalY, goalZ);
                     open.add(new Node(next.id(), tentativeG + h));
                 }
             }
@@ -206,6 +210,23 @@ public final class NavMeshPathfinder {
 
     private static double heuristic(final NavArea a, final NavArea b) {
         return dist(a.centerX(), a.centerY(), a.centerZ(), b.centerX(), b.centerY(), b.centerZ());
+    }
+
+    private static double dropDist(
+            final double x1, final double y1, final double z1,
+            final double x2, final double y2, final double z2
+    ) {
+        final double horiz = Math.hypot(x1 - x2, z1 - z2);
+        return horiz + Math.abs(y1 - y2) * 0.25d;
+    }
+
+    private static double heuristicDist(
+            final double x1, final double y1, final double z1,
+            final double x2, final double y2, final double z2
+    ) {
+        final double horiz = Math.hypot(x1 - x2, z1 - z2);
+        final double dy = y1 - y2;
+        return dy > 0.0d ? (horiz + dy * 0.25d) : Math.hypot(horiz, dy);
     }
 
     private static double dist(

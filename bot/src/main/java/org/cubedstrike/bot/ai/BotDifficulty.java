@@ -157,6 +157,24 @@ public enum BotDifficulty {
         };
     }
 
+    /**
+     * Extra reaction delay (in server ticks) when spotting a stationary/quiet enemy standing
+     * in dim ({@code 4..7}) or dark ({@code 0..3}) lighting.
+     */
+    public int lowLightReactionPenaltyTicks(final int lightLevel) {
+        if (lightLevel >= 8) {
+            return 0;
+        }
+        final boolean veryDark = lightLevel <= 3;
+        return switch (this) {
+            case SIMPLE -> veryDark ? 8 : 4;
+            case NORMAL -> veryDark ? 6 : 3;
+            case HARD -> veryDark ? 4 : 2;
+            case PROFESSIONAL -> veryDark ? 2 : 1;
+            case GOD -> 0;
+        };
+    }
+
     public double ambushDisciplineChance() {
         return this.ambushDisciplineChance;
     }

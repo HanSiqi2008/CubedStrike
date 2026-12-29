@@ -151,6 +151,10 @@ public final class BotBrain {
     private BotPosition currentGoal;
     private BotPosition roundAssignedGoal;
     private BotPosition roundPlantSite;
+    private int plantAttemptTicks;
+    private int plantJitterTicks;
+    private double plantJitterDx;
+    private double plantJitterDz;
     private BotPosition roundGuardPos;
     private BotPosition c4EscapePos;
     private Boolean c4SaveForTeammateDecision;
@@ -163,6 +167,9 @@ public final class BotBrain {
     private long lastRotatedIntelMs;
     private long roundRouteSeed;
     private boolean retakeRoutePicked;
+    private BotPosition retakeStagingPos;
+    private int retakeStageArriveTick = -1;
+    private boolean retakeStagingDone;
     private int patrolHoldUntilTick;
     private final Map<Integer, Double> localAreaPenalties = new HashMap<>();
     private final Map<Integer, Integer> ladderVisitTick = new HashMap<>();
@@ -179,6 +186,7 @@ public final class BotBrain {
     private long targetLastSeenMs;
     private int targetFirstSeenTick;
     private int targetLastSeenTick = -1000;
+    private int targetLightPenaltyTicks;
     private boolean engageAimHead;
     private int engageAimSwitchTick;
     private int fireCooldownTicks;
@@ -219,10 +227,145 @@ public final class BotBrain {
     private final Map<UUID, Integer> lastObservedEnemyAmmo = new HashMap<>();
     private final Map<UUID, Boolean> flashDodgeDecisions = new HashMap<>();
     private final Map<UUID, Boolean> heDodgeDecisions = new HashMap<>();
+    public record BrainlinkWaypoint(BotPosition pos, int mustPassAreaId) {
+    }
+
     private BotPosition tradeTargetPos;
     private int tradeSwingUntilTick;
     private long lastHandledTradeCallMs;
     private UUID followingBuddyId;
+    private boolean brainlinkStopWar;
+    private final java.util.ArrayDeque<BrainlinkWaypoint> brainlinkWaypoints = new java.util.ArrayDeque<>();
+    private boolean brainlinkHoldAtDestination;
+
+    public boolean isBrainlinkStopWar() {
+        return this.brainlinkStopWar;
+    }
+
+    public void setBrainlinkStopWar(final boolean stopWar) {
+        this.brainlinkStopWar = stopWar;
+        if (stopWar) {
+            this.clearCombatTarget();
+            this.weapons.setAiming(this.bot, false);
+        }
+    }
+
+    public void setBrainlinkGotoOrder(final List<BrainlinkWaypoint> waypoints) {
+        this.brainlinkWaypoints.clear();
+        if (waypoints != null && !waypoints.isEmpty()) {
+            this.brainlinkWaypoints.addAll(waypoints);
+        }
+        this.brainlinkHoldAtDestination = false;
+        this.currentPath = List.of();
+        this.pathIndex = 0;
+        this.pathReplanCooldown = 0;
+        this.clearCombatTarget();
+    }
+
+    public void clearBrainlinkOrders() {
+        this.brainlinkWaypoints.clear();
+        this.brainlinkHoldAtDestination = false;
+        this.currentPath = List.of();
+        this.pathIndex = 0;
+        this.pathReplanCooldown = 0;
+    }
+
+    public void clearBrainlinkOverrides() {
+        this.brainlinkStopWar = false;
+        this.clearBrainlinkOrders();
+    }
+
+    public void onTeleportedByDebug(final float yaw, final float pitch) {
+        this.aim.snap(yaw, pitch);
+        this.bot.input().yaw = yaw;
+        this.bot.input().pitch = pitch;
+        this.currentPath = List.of();
+        this.pathIndex = 0;
+        this.pathReplanCooldown = 0;
+        this.clearCombatTarget();
+    }
+
+    public void resetAiStateForDebug() {
+        this.clearCombatTarget();
+        this.cancelActiveThrow();
+        this.clearBrainlinkOrders();
+        this.releaseReservedSpot();
+        this.lastKnownEnemyPos = null;
+        this.lastHeardCue = null;
+        this.tradeTargetPos = null;
+        this.tradeSwingUntilTick = 0;
+        this.followingBuddyId = null;
+        this.state = State.IDLE;
+        this.bot.abortMining();
+        this.bot.stopUsingMainHandItem();
+        this.bot.input().resetMovement();
+    }
+
+    /**
+     * BrainLink debug helper: ensures the bot has the requested throwable in hotbar slots 3..6
+     * (spawning a matching LRTactical throwable stack if missing) and immediately begins a
+     * solved throw toward {@code target}.
+     */
+    public String orderBrainlinkThrow(
+            final String kindRaw,
+            final BotPosition target,
+            final ArenaBotSnapshot arena,
+            final BotPlayerSnapshot self
+    ) {
+        if (target == null || arena == null || self == null) {
+            return "目标或竞技场快照无效。";
+        }
+        final String k = kindRaw == null ? "" : kindRaw.trim().toLowerCase(java.util.Locale.ROOT);
+        final String keyword;
+        final String lrtId;
+        if (k.startsWith("smoke")) {
+            keyword = "smoke";
+            lrtId = "lrtactical:smoke_grenade";
+        } else if (k.startsWith("flash")) {
+            keyword = "flash";
+            lrtId = "lrtactical:flash_grenade";
+        } else if (k.equals("he") || k.contains("m67") || k.contains("frag") || k.contains("grenade")) {
+            keyword = "m67";
+            lrtId = "lrtactical:m67";
+        } else if (k.startsWith("mol") || k.startsWith("fire") || k.startsWith("inc")) {
+            keyword = "molotov";
+            lrtId = "lrtactical:molotov";
+        } else {
+            return "不支持的投掷物类型 '" + kindRaw + "'，可选: smoke / flash / he / molotov。";
+        }
+
+        int slot = this.findThrowableSlot(keyword);
+        if (slot < 0) {
+            final net.minecraft.world.item.Item item = net.minecraft.core.registries.BuiltInRegistries.ITEM
+                    .get(net.minecraft.resources.ResourceLocation.parse("lrtactical:throwable"));
+            if (item == net.minecraft.world.item.Items.AIR) {
+                return "服务端未注册 lrtactical:throwable，且 Bot 背包中无 " + keyword + "。";
+            }
+            slot = 6;
+            for (int s = 3; s <= 6; s++) {
+                if (this.bot.getInventory().getItem(s).isEmpty()) {
+                    slot = s;
+                    break;
+                }
+            }
+            final ItemStack stack = new ItemStack(item, 1);
+            final net.minecraft.nbt.CompoundTag tag = new net.minecraft.nbt.CompoundTag();
+            tag.putString("ThrowableId", lrtId);
+            stack.set(net.minecraft.core.component.DataComponents.CUSTOM_DATA,
+                    net.minecraft.world.item.component.CustomData.of(tag));
+            this.bot.getInventory().setItem(slot, stack);
+        }
+
+        this.cancelActiveThrow();
+        this.bot.abortMining();
+        this.bot.input().resetMovement();
+        final boolean ok = this.tryBeginSolvedThrow(
+                slot, target, "BRAINLINK:" + keyword.toUpperCase(java.util.Locale.ROOT), arena, self);
+        if (!ok) {
+            return "弹道解算器无法从当前位置投向目标点（可能距离过远或被完全遮挡）。";
+        }
+        return null;
+    }
 
     public BotBrain(
             final CsBotPlayer bot,
@@ -475,12 +618,17 @@ public final class BotBrain {
                 this.buyRetryCooldown = 0;
                 this.roundAssignedGoal = null;
                 this.roundPlantSite = null;
+                this.plantAttemptTicks = 0;
+                this.plantJitterTicks = 0;
                 this.roundGuardPos = null;
                 this.roundRouteSeed = this.random.nextLong();
                 if (this.roundRouteSeed == 0L) {
                     this.roundRouteSeed = 1L;
                 }
                 this.retakeRoutePicked = false;
+                this.retakeStagingPos = null;
+                this.retakeStageArriveTick = -1;
+                this.retakeStagingDone = false;
                 this.patrolHoldUntilTick = 0;
                 this.localAreaPenalties.clear();
                 this.ladderVisitTick.clear();
@@ -556,6 +704,54 @@ public final class BotBrain {
             }
         }
 
+        // BrainLink debug override: ordered waypoint navigation (with optional must-pass areas)
+        // takes priority over normal tactical decision-making.
+        if (!this.brainlinkWaypoints.isEmpty() || this.brainlinkHoldAtDestination) {
+            this.state = State.NAVIGATE;
+            this.bot.abortMining();
+            this.bot.stopUsingMainHandItem();
+            this.weapons.setAiming(this.bot, false);
+            if (!this.brainlinkWaypoints.isEmpty()) {
+                final BrainlinkWaypoint wp = this.brainlinkWaypoints.peekFirst();
+                final boolean reached;
+                if (wp.mustPassAreaId() > 0 && navMesh != null) {
+                    final org.cubedstrike.bot.nav.NavArea mustArea = navMesh.area(wp.mustPassAreaId());
+                    reached = (mustArea != null && mustArea.contains(this.bot.getX(), this.bot.getY(), this.bot.getZ()))
+                            || horizontalDistSq(this.bot.getX(), this.bot.getZ(), wp.pos().x(), wp.pos().z()) <= 1.25d * 1.25d;
+                } else {
+                    reached = horizontalDistSq(this.bot.getX(), this.bot.getZ(), wp.pos().x(), wp.pos().z()) <= 0.75d * 0.75d
+                            && Math.abs(this.bot.getY() - wp.pos().y()) <= 1.5d;
+                }
+                if (reached) {
+                    this.brainlinkWaypoints.pollFirst();
+                    this.currentPath = List.of();
+                    this.pathIndex = 0;
+                    this.pathReplanCooldown = 0;
+                    if (this.brainlinkWaypoints.isEmpty()) {
+                        this.brainlinkHoldAtDestination = true;
+                        input.resetMovement();
+                        return;
+                    }
+                }
+                final BrainlinkWaypoint next = this.brainlinkWaypoints.peekFirst();
+                if (next != null) {
+                    this.navigateToward(next.pos(), navMesh, false, arena);
+                    return;
+                }
+            }
+            input.resetMovement();
+            return;
+        }
+
+        // BrainLink stopwar mode: hold fire and suppress combat/utility aggression.
+        if (this.brainlinkStopWar) {
+            this.clearCombatTarget();
+            this.weapons.setAiming(this.bot, false);
+            this.state = State.IDLE;
+            input.resetMovement();
+            return;
+        }
+
         // 1. Server-assisted perception with fairness filters (GOD scans every tick; others every 2 ticks or when hit).
         final int hurtAge = this.bot.tickCount - this.bot.lastHurtTick();
         final boolean recentlyHurt = hurtAge >= this.difficulty.hurtReactionTicks()
@@ -582,6 +778,7 @@ public final class BotBrain {
                 this.targetEnemyId = visibleEnemy.uuid();
                 this.targetFirstSeenMs = nowMs;
                 this.targetFirstSeenTick = this.tickCounter;
+                this.targetLightPenaltyTicks = this.computeTargetLightPenaltyTicks(visibleEnemy);
                 if (newTarget) {
                     this.engageAimSwitchTick = 0;
                     this.fireCooldownTicks = 0;
@@ -808,7 +1005,8 @@ public final class BotBrain {
         final float targetPitch = AimController.computePitch(dx, dy, dz);
 
         final int engageTicks = Math.max(0, this.tickCounter - this.targetFirstSeenTick);
-        final int aimStartDelayTicks = isGod ? 0 : Math.max(1, this.difficulty.reactionTicks() / 2);
+        final int requiredReactionTicks = this.difficulty.reactionTicks() + this.targetLightPenaltyTicks;
+        final int aimStartDelayTicks = isGod ? 0 : Math.max(1, requiredReactionTicks / 2);
         if (engageTicks >= aimStartDelayTicks) {
             this.aim.stepToward(
                     targetYaw,
@@ -919,7 +1117,6 @@ public final class BotBrain {
                 this.weapons.setAiming(this.bot, false);
             }
 
-            final int requiredReactionTicks = this.difficulty.reactionTicks();
             final boolean reacted = (this.tickCounter - this.targetFirstSeenTick) >= requiredReactionTicks;
             final float distTol = dist < 6.0d ? 7.5f : (dist < 14.0d ? 4.5f : 3.0f);
             final float alignTol = isGod ? 2.5f : Math.max(distTol, effectiveAimNoise * 2.2f);
@@ -1037,16 +1234,51 @@ public final class BotBrain {
                     .is(net.minecraft.world.item.Items.GOLDEN_APPLE);
             final double distToTargetSq = horizontalDistSq(
                     this.bot.getX(), this.bot.getZ(), site.x(), site.z());
+
+            // If a previous plant attempt failed (e.g. standing on a slab/edge where C4 obsidian
+            // cannot be placed), jitter 1-2 blocks toward the true site center before retrying.
+            if (this.plantJitterTicks > 0) {
+                this.plantJitterTicks--;
+                this.state = State.NAVIGATE;
+                this.bot.stopUsingMainHandItem();
+                this.applyWorldMoveInput(this.plantJitterDx, this.plantJitterDz, this.bot.input(), 0.9f);
+                this.bot.input().sprinting = false;
+                this.bot.input().sneaking = false;
+                this.bot.input().jumping = false;
+                return true;
+            }
+
             if (c4ReadyToPlant && distToTargetSq <= 9.0d) {
+                this.plantAttemptTicks++;
+                // Golden apple C4 fuse takes ~32 ticks; >45 ticks still carrying C4 means the plant
+                // was rejected at this exact foot block -> step aside slightly and retry.
+                if (this.plantAttemptTicks > 45) {
+                    this.plantAttemptTicks = 0;
+                    this.bot.stopUsingMainHandItem();
+                    final BotPosition trueCenter = nearestPoint(
+                            arena.c4PlantZones(), this.bot.getX(), this.bot.getY(), this.bot.getZ());
+                    double jx = trueCenter != null ? (trueCenter.x() - this.bot.getX()) : 0.0d;
+                    double jz = trueCenter != null ? (trueCenter.z() - this.bot.getZ()) : 0.0d;
+                    final double jlen = Math.sqrt(jx * jx + jz * jz);
+                    final double baseAngle = jlen > 0.3d
+                            ? Math.atan2(jz, jx)
+                            : (this.random.nextDouble() * Math.PI * 2.0d);
+                    final double angle = baseAngle + (this.random.nextDouble() - 0.5d) * 1.4d;
+                    this.plantJitterDx = Math.cos(angle);
+                    this.plantJitterDz = Math.sin(angle);
+                    this.plantJitterTicks = 16;
+                    return true;
+                }
                 this.state = State.PLANT_C4;
                 this.bot.input().resetMovement();
                 this.bot.selectHotbarSlot(7); // InventoryType.SPECIAL (C4)
                 this.bot.useMainHandItem();
                 return true;
             }
+            this.plantAttemptTicks = 0;
             // If we reached the chosen point but slot 7 is still not GOLDEN_APPLE, pull straight
-            // toward the nearest configured site center so we never stall on the outer rim.
-            final BotPosition navGoal = (!c4ReadyToPlant && distToTargetSq <= 1.5d)
+            // toward the nearest configured site center so we never stall on an inaccurate BOMB_SITE rim.
+            final BotPosition navGoal = (!c4ReadyToPlant && distToTargetSq <= 2.5d * 2.5d)
                     ? nearestPoint(arena.c4PlantZones(), this.bot.getX(), this.bot.getY(), this.bot.getZ())
                     : site;
             this.state = State.NAVIGATE;
@@ -1059,7 +1291,7 @@ public final class BotBrain {
         if ("T".equals(self.team())
                 && c4.state() == C4BotSnapshot.State.PLANTED
                 && c4.position() != null
-                && c4.remainingSeconds() <= 9) {
+                && c4.remainingSeconds() <= 11) {
             if (this.c4SaveForTBlastDecision == null) {
                 final double saveProb = switch (this.difficulty) {
                     case SIMPLE -> 0.30d;
@@ -1174,6 +1406,65 @@ public final class BotBrain {
             }
             ACTIVE_DEFUSERS.remove(arena.arenaName(), this.bot.getUUID());
             this.bot.abortMining();
+
+            // Coordinated CT retake staging at authored RETAKE_ENTRY spots when >= 2 CTs are alive
+            // and C4 still has plenty of time (>= 18s), preventing staggered 1vX feeding.
+            if (!this.retakeStagingDone && navMesh != null && c4.remainingSeconds() >= 18 && dist > 10.0d) {
+                int aliveCts = 0;
+                boolean mateNearSite = false;
+                for (final BotPlayerSnapshot p : arena.players()) {
+                    if ("CT".equals(p.team()) && p.alive() && !p.spectator()) {
+                        aliveCts++;
+                        if (!p.uuid().equals(self.uuid())
+                                && horizontalDistSq(p.x(), p.z(), c4Pos.x(), c4Pos.z()) <= 14.0d * 14.0d) {
+                            mateNearSite = true;
+                        }
+                    }
+                }
+                if (aliveCts >= 2 && !mateNearSite) {
+                    if (this.retakeStagingPos == null) {
+                        this.retakeStagingPos = this.pickRetakeEntrySpot(c4Pos, navMesh);
+                    }
+                    if (this.retakeStagingPos != null) {
+                        final double dStageSq = horizontalDistSq(
+                                this.bot.getX(), this.bot.getZ(),
+                                this.retakeStagingPos.x(), this.retakeStagingPos.z());
+                        if (dStageSq > 2.25d * 2.25d) {
+                            this.state = State.NAVIGATE;
+                            this.navigateToward(this.retakeStagingPos, navMesh, false, arena);
+                            return true;
+                        }
+                        if (this.retakeStageArriveTick < 0) {
+                            this.retakeStageArriveTick = this.tickCounter;
+                        }
+                        boolean mateAtStage = false;
+                        for (final BotPlayerSnapshot p : arena.players()) {
+                            if ("CT".equals(p.team()) && p.alive() && !p.spectator()
+                                    && !p.uuid().equals(self.uuid())
+                                    && horizontalDistSq(p.x(), p.z(),
+                                            this.retakeStagingPos.x(), this.retakeStagingPos.z()) <= 7.5d * 7.5d) {
+                                mateAtStage = true;
+                                break;
+                            }
+                        }
+                        final boolean waitedEnough = (this.tickCounter - this.retakeStageArriveTick) >= 80;
+                        final boolean hurtRecently = (this.bot.tickCount - this.bot.lastHurtTick()) <= 20;
+                        if (mateAtStage || waitedEnough || hurtRecently) {
+                            this.retakeStagingDone = true;
+                        } else {
+                            this.state = State.NAVIGATE;
+                            this.bot.input().resetMovement();
+                            this.aimAtOpenWatchAngle(arena, navMesh);
+                            return true;
+                        }
+                    } else {
+                        this.retakeStagingDone = true;
+                    }
+                } else {
+                    this.retakeStagingDone = true;
+                }
+            }
+
             this.state = State.NAVIGATE;
             // Only LURKER/SUPPORT quietly walk in when approaching planted C4 with plenty of time.
             final boolean stealthApproach = c4.remainingSeconds() > 22
@@ -1201,7 +1492,8 @@ public final class BotBrain {
     }
 
     /**
-     * Retreats beyond C4's lethal blast radius (16m; target >= 24m safe zone) to preserve weapons/armor.
+     * Retreats beyond C4's full damage falloff radius (default 32m; target >= 35.5m safe zone,
+     * stopping once >= 34.5m away) so saving bots reliably survive the explosion.
      */
     private boolean executeC4SaveRetreat(
             final ArenaBotSnapshot arena,
@@ -1210,7 +1502,7 @@ public final class BotBrain {
     ) {
         final double curDistSq = horizontalDistSq(
                 this.bot.getX(), this.bot.getZ(), c4Pos.x(), c4Pos.z());
-        if (curDistSq >= 24.0d * 24.0d) {
+        if (curDistSq >= 34.5d * 34.5d) {
             this.state = State.NAVIGATE;
             this.bot.input().resetMovement();
             this.aimAtOpenWatchAngle(arena, navMesh);
@@ -1240,6 +1532,30 @@ public final class BotBrain {
         return true;
     }
 
+    private BotPosition pickRetakeEntrySpot(final BotPosition c4Pos, final NavMesh navMesh) {
+        if (navMesh == null || navMesh.areaCount() == 0) {
+            return null;
+        }
+        BotPosition best = null;
+        double bestScore = Double.MAX_VALUE;
+        for (final org.cubedstrike.bot.nav.NavArea area : navMesh.areasWithFlag("RETAKE_ENTRY")) {
+            if (area.flags().contains("AVOID")) {
+                continue;
+            }
+            final double c4DistSq = horizontalDistSq(area.centerX(), area.centerZ(), c4Pos.x(), c4Pos.z());
+            if (c4DistSq < 64.0d || c4DistSq > 784.0d) { // 8m .. 28m from planted C4
+                continue;
+            }
+            final double myDistSq = horizontalDistSq(area.centerX(), area.centerZ(), this.bot.getX(), this.bot.getZ());
+            final double score = myDistSq + c4DistSq * 0.25d;
+            if (score < bestScore) {
+                bestScore = score;
+                best = new BotPosition(area.centerX(), area.y(), area.centerZ());
+            }
+        }
+        return best;
+    }
+
     private BotPosition pickC4EscapePosition(final BotPosition c4Pos, final NavMesh navMesh) {
         if (navMesh == null || navMesh.areaCount() == 0) {
             return null;
@@ -1259,8 +1575,9 @@ public final class BotBrain {
                 farthestC4DistSq = c4DistSq;
                 farthestAny = new BotPosition(area.centerX(), area.y(), area.centerZ());
             }
-            // Prefer the closest area to the bot that is safely >= 25 blocks from C4 (lethal = 16m).
-            if (c4DistSq >= 25.0d * 25.0d) {
+            // Prefer the closest area to the bot that is safely >= 35.5 blocks from C4
+            // (strictly outside default c4DamageFalloffRange = 32m, where 31m still deals lethal damage).
+            if (c4DistSq >= 35.5d * 35.5d) {
                 final double myDistSq = horizontalDistSq(
                         area.centerX(), area.centerZ(), this.bot.getX(), this.bot.getZ());
                 if (myDistSq < bestSafeMyDistSq) {
@@ -1306,13 +1623,25 @@ public final class BotBrain {
             return this.lastKnownEnemyPos;
         }
         this.ambushDisciplineDecision = null;
-        // T after C4 is planted: pick a nearby guard spot 4-8 blocks away from the C4 obsidian
-        // instead of standing directly on top of the planted block.
+        // T after C4 is planted: prefer authored POST_PLANT spots within 28m of C4;
+        // fall back to a nearby guard spot 4-8 blocks away from the C4 obsidian.
         if ("T".equals(self.team())
                 && arena.c4().state() == C4BotSnapshot.State.PLANTED
                 && arena.c4().position() != null) {
             if (this.roundGuardPos == null) {
-                this.roundGuardPos = this.pickGuardPositionAround(arena.c4().position(), navMesh);
+                BotPosition postPlant = null;
+                if (navMesh != null) {
+                    final BotPosition candidate = this.pickTaggedAreaPoint(
+                            arena, self, navMesh, "POST_PLANT", arena.c4().position(), true);
+                    if (candidate != null
+                            && horizontalDistSq(candidate.x(), candidate.z(),
+                                    arena.c4().position().x(), arena.c4().position().z()) <= 28.0d * 28.0d) {
+                        postPlant = candidate;
+                    }
+                }
+                this.roundGuardPos = postPlant != null
+                        ? postPlant
+                        : this.pickGuardPositionAround(arena.c4().position(), navMesh);
             }
             return this.roundGuardPos;
         }
@@ -2143,19 +2472,29 @@ public final class BotBrain {
             return;
         }
 
-        final boolean onActiveLadderStep = !this.currentPath.isEmpty()
-                && this.pathIndex < this.currentPath.size()
-                && this.currentPath.get(this.pathIndex).linkType() == NavLinkType.LADDER;
+        final NavLinkType activeStepType = (!this.currentPath.isEmpty() && this.pathIndex < this.currentPath.size())
+                ? this.currentPath.get(this.pathIndex).linkType()
+                : null;
+        final boolean onActiveLadderStep = activeStepType == NavLinkType.LADDER;
+        final boolean onActiveDropStep = activeStepType == NavLinkType.DROP;
 
         // Trigger immediate replan if knocked significantly off the vertical plane of the current step,
         // or if an active molotov/fire pool just appeared along our upcoming waypoints.
-        final boolean offPath = !onActiveLadderStep && !this.bot.onClimbable()
-                && !this.currentPath.isEmpty() && this.pathIndex < this.currentPath.size()
-                && Math.abs(this.bot.getY() - this.currentPath.get(this.pathIndex).y()) > 4.5d;
+        // Note: on a high DROP link, bot.getY() is intentionally 4..16 blocks ABOVE step.y() until landing.
+        final boolean offPath;
+        if (onActiveLadderStep || this.bot.onClimbable()
+                || this.currentPath.isEmpty() || this.pathIndex >= this.currentPath.size()) {
+            offPath = false;
+        } else if (onActiveDropStep) {
+            final double stepY = this.currentPath.get(this.pathIndex).y();
+            offPath = this.bot.getY() < stepY - 2.0d || this.bot.getY() > stepY + 18.0d;
+        } else {
+            offPath = Math.abs(this.bot.getY() - this.currentPath.get(this.pathIndex).y()) > 4.5d;
+        }
         final boolean pathHitFire = !onActiveLadderStep && this.isUpcomingPathBlockedByFire();
 
         if (navMesh != null && (goalChanged || this.currentPath.isEmpty() || offPath || pathHitFire
-                || (this.pathReplanCooldown == 0 && !onActiveLadderStep && !this.bot.onClimbable()))) {
+                || (this.pathReplanCooldown == 0 && !onActiveLadderStep && !onActiveDropStep && !this.bot.onClimbable()))) {
             this.currentGoal = goal;
             final Map<Integer, Double> combinedPenalties = this.buildCombinedAreaPenalties(navMesh);
             final List<NavMeshPathfinder.PathStep> rawCorridor = NavMeshPathfinder.findPath(
@@ -2381,16 +2720,46 @@ public final class BotBrain {
             }
         }
         // Detect gap/parkour JUMP links (e.g. balcony/platform gaps) vs adjacent 1-block climb jumps.
+        // If a wall corner blocks the straight jump line, swing outward around the open side first;
+        // once past the corner, the straight line clears and air-strafe pulls back onto the landing.
         final ServerLevel moveLevel = this.bot.serverLevel();
+        final double[] cornerBypass = (linkType == NavLinkType.JUMP && horizDistSq > 1.0d)
+                ? this.computeCornerJumpBypassVector(moveLevel, waypointX, waypointY, waypointZ)
+                : null;
+        if (cornerBypass != null) {
+            steerX = cornerBypass[0];
+            steerZ = cornerBypass[1];
+        }
+        // Velocity-adaptive edge probe: jump on the LAST ground tick before the player's
+        // trailing foot (0.30 half-width behind center) would step off the ledge next tick.
+        // At full sprint (~0.28 b/t) this probes ~0.10..0.13 blocks ahead, maximizing long-jump
+        // reach without ever missing the takeoff frame on shallow 1-block gaps.
+        final Vec3 curVel = this.bot.getDeltaMovement();
+        final double horizSpeed = Math.hypot(curVel.x, curVel.z);
+        final double edgeProbeDist = Mth.clamp(horizSpeed - 0.16d, 0.04d, 0.16d);
         final boolean gapAhead = !this.hasSolidFloorUnder(
                 moveLevel,
-                this.bot.getX() + steerX * 0.58d,
+                this.bot.getX() + steerX * edgeProbeDist,
                 this.bot.getY(),
-                this.bot.getZ() + steerZ * 0.58d);
+                this.bot.getZ() + steerZ * edgeProbeDist);
         final boolean isGapJump = linkType == NavLinkType.JUMP
-                && (horizDistSq > 1.35d * 1.35d || gapAhead);
+                && (horizDistSq > 1.35d * 1.35d || gapAhead || cornerBypass != null);
 
-        this.applyWorldMoveInput(steerX, steerZ, input,
+        double moveX = steerX;
+        double moveZ = steerZ;
+        // Air-strafe velocity correction: while airborne during a turn jump, counter lateral
+        // inertia (desiredVel - currentVel) so the bot naturally applies A/D air-strafing to
+        // curve cleanly into the landing platform instead of overshooting along its takeoff vector.
+        if (!this.bot.onGround() && !this.bot.onClimbable() && !this.bot.isInWater()) {
+            final Vec3 vel = this.bot.getDeltaMovement();
+            final double corrX = steerX * 0.28d - vel.x;
+            final double corrZ = steerZ * 0.28d - vel.z;
+            if (corrX * corrX + corrZ * corrZ > 1e-4d) {
+                moveX = corrX;
+                moveZ = corrZ;
+            }
+        }
+        this.applyWorldMoveInput(moveX, moveZ, input,
                 (linkType == NavLinkType.JUMP && !isGapJump) ? 0.75f : 1.0f);
         if (this.bot.stuckTicks() > 8 && Math.abs(input.strafeImpulse) < 0.3f) {
             input.strafeImpulse = (float) Math.signum(this.strafeOffset) * 0.7f;
@@ -2733,9 +3102,12 @@ public final class BotBrain {
             final double surfaceY,
             final double z
     ) {
-        for (final double yOff : new double[]{-0.15d, -0.65d}) {
+        final double minFloorY = surfaceY - 0.35d;
+        for (final double yOff : new double[]{-0.05d, -0.35d}) {
             final BlockPos pos = BlockPos.containing(x, surfaceY + yOff, z);
-            if (!level.getBlockState(pos).getCollisionShape(level, pos).isEmpty()) {
+            final net.minecraft.world.phys.shapes.VoxelShape shape =
+                    level.getBlockState(pos).getCollisionShape(level, pos);
+            if (!shape.isEmpty() && (pos.getY() + shape.max(net.minecraft.core.Direction.Axis.Y)) >= minFloorY) {
                 return true;
             }
         }
@@ -2888,6 +3260,8 @@ public final class BotBrain {
                             ratWeight, 9.0d, 32.0d * 32.0d, null, candidateYaws, candidateWeights);
                     this.collectVisibleFlagYawCandidates(level, eye, navMesh, "SNIPER_SPOT",
                             sniperWeight, 16.0d, 42.0d * 42.0d, null, candidateYaws, candidateWeights);
+                    this.collectVisibleFlagYawCandidates(level, eye, navMesh, "POST_PLANT",
+                            ratWeight, 9.0d, 32.0d * 32.0d, null, candidateYaws, candidateWeights);
                 }
                 if (!candidateYaws.isEmpty()) {
                     chosenYaw = this.pickWeightedYaw(candidateYaws, candidateWeights);
@@ -3213,6 +3587,101 @@ public final class BotBrain {
      * Projects a desired world-space horizontal unit direction {@code (ux, uz)} onto the bot's
      * current {@code input.yaw} local axes ({@code forwardImpulse}, {@code strafeImpulse}).
      */
+    /**
+     * Detects whether a wall corner/pillar obstructs the straight jump path from the bot to
+     * {@code (targetX, targetY, targetZ)}. If blocked, probes left and right lateral offsets
+     * and returns a unit steering vector aimed around the clear exterior side of the corner.
+     * Once the bot swings past the corner so the direct line clears, returns {@code null} so
+     * air-strafe velocity correction curves the bot cleanly back onto the landing platform.
+     */
+    private double[] computeCornerJumpBypassVector(
+            final ServerLevel level,
+            final double targetX,
+            final double targetY,
+            final double targetZ
+    ) {
+        final double bx = this.bot.getX();
+        final double bz = this.bot.getZ();
+        final double dx = targetX - bx;
+        final double dz = targetZ - bz;
+        final double dist = Math.sqrt(dx * dx + dz * dz);
+        if (dist < 1.0d) {
+            return null;
+        }
+        final double dirX = dx / dist;
+        final double dirZ = dz / dist;
+        // Left-perpendicular unit vector in Minecraft XZ plane.
+        final double lx = dirZ;
+        final double lz = -dirX;
+        final double baseY = Math.max(this.bot.getY(), targetY);
+        final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+
+        // Check if straight line (with player half-width 0.28 clearance) is obstructed mid-jump.
+        boolean straightBlocked = false;
+        final double[] sampleTs = {0.25d, 0.45d, 0.65d};
+        final double[] lateralOffsets = {0.0d, 0.28d, -0.28d};
+        for (final double t : sampleTs) {
+            final double px = bx + dx * t;
+            final double pz = bz + dz * t;
+            for (final double lat : lateralOffsets) {
+                if (this.isCornerBodyBlocked(level, cursor, px + lx * lat, baseY, pz + lz * lat)) {
+                    straightBlocked = true;
+                    break;
+                }
+            }
+            if (straightBlocked) {
+                break;
+            }
+        }
+        if (!straightBlocked) {
+            return null;
+        }
+
+        // Score left (+1) vs right (-1) exterior bypass lanes at 0.95 and 1.35 blocks out.
+        int leftClear = 0;
+        int rightClear = 0;
+        final double[] probeTs = {0.30d, 0.50d, 0.70d};
+        final double[] probeOffsets = {0.95d, 1.35d};
+        for (final double t : probeTs) {
+            final double px = bx + dx * t;
+            final double pz = bz + dz * t;
+            for (final double off : probeOffsets) {
+                if (!this.isCornerBodyBlocked(level, cursor, px + lx * off, baseY, pz + lz * off)) {
+                    leftClear++;
+                }
+                if (!this.isCornerBodyBlocked(level, cursor, px - lx * off, baseY, pz - lz * off)) {
+                    rightClear++;
+                }
+            }
+        }
+        if (leftClear == 0 && rightClear == 0) {
+            return null;
+        }
+        final double clearSign = leftClear >= rightClear ? 1.0d : -1.0d;
+        // Aim toward an exterior swing point at t=0.45 offset 1.15 blocks out to clear the corner.
+        final double swingX = bx + dx * 0.45d + lx * clearSign * 1.15d;
+        final double swingZ = bz + dz * 0.45d + lz * clearSign * 1.15d;
+        final double sx = swingX - bx;
+        final double sz = swingZ - bz;
+        final double slen = Math.sqrt(sx * sx + sz * sz);
+        return slen > 1e-4d ? new double[]{sx / slen, sz / slen} : null;
+    }
+
+    private boolean isCornerBodyBlocked(
+            final ServerLevel level,
+            final BlockPos.MutableBlockPos cursor,
+            final double wx,
+            final double baseY,
+            final double wz
+    ) {
+        final int x = (int) Math.floor(wx);
+        final int z = (int) Math.floor(wz);
+        final int yLow = (int) Math.floor(baseY + 0.35d);
+        final int yHigh = (int) Math.floor(baseY + 1.35d);
+        return !NavMeshManager.isBlockPassable(level, cursor, x, yLow, z)
+                || !NavMeshManager.isBlockPassable(level, cursor, x, yHigh, z);
+    }
+
     private void applyWorldMoveInput(
             final double ux,
             final double uz,
@@ -5401,6 +5870,27 @@ public final class BotBrain {
         this.throwReleaseUsingTicks = 17;
     }
 
+    private int computeTargetLightPenaltyTicks(final BotPlayerSnapshot enemy) {
+        if (enemy == null || this.difficulty == BotDifficulty.GOD) {
+            return 0;
+        }
+        // Exempt point-blank silhouettes (<= 4m).
+        final double d2 = horizontalDistSq(this.bot.getX(), this.bot.getZ(), enemy.x(), enemy.z());
+        if (d2 <= 16.0d) {
+            return 0;
+        }
+        // Exempt enemies who just revealed themselves with muzzle flash / gunshot audio.
+        if (this.lastHeardCue != null
+                && this.lastHeardCue.kind() == SoundKind.GUNSHOT
+                && (this.tickCounter - this.lastHeardCue.tick()) <= 15
+                && enemy.uuid().equals(this.lastHeardCue.sourcePlayerId())) {
+            return 0;
+        }
+        final BlockPos samplePos = BlockPos.containing(enemy.x(), enemy.y() + 1.2d, enemy.z());
+        final int light = this.bot.serverLevel().getMaxLocalRawBrightness(samplePos);
+        return this.difficulty.lowLightReactionPenaltyTicks(light);
+    }
+
     private void clearCombatTarget() {
         this.targetEnemyId = null;
         this.lastKnownEnemyPos = null;
@@ -5408,6 +5898,7 @@ public final class BotBrain {
         this.targetLastSeenMs = 0L;
         this.targetFirstSeenTick = 0;
         this.targetLastSeenTick = -1000;
+        this.targetLightPenaltyTicks = 0;
         this.engageAimSwitchTick = 0;
     }
 

@@ -69,6 +69,42 @@ public final class CommandPermissionGate {
     }
 
     /**
+     * Checks whether a player holds an administrative permission node by UUID.
+     *
+     * <p>During login ({@code PlayerList#placeNewPlayer -> Commands#sendCommands}), the player is
+     * not yet registered in {@code Sponge.server().player(uuid)}, so falling back to
+     * {@code PermissionService#userSubjects().subject(uuid)} ensures external providers such as
+     * LuckPerms (which preload users in {@code Auth}) return the true permission immediately.</p>
+     */
+    public static boolean hasAdminPermission(final java.util.UUID playerId, final String node) {
+        if (playerId == null || node == null || node.isBlank()) {
+            return false;
+        }
+        final Optional<ServerPlayer> online = Sponge.server().player(playerId);
+        if (online.isPresent()) {
+            return hasAdminPermission(online.get(), node);
+        }
+        final Optional<? extends Subject> subjectOpt = Sponge.server()
+                .serviceProvider()
+                .permissionService()
+                .userSubjects()
+                .subject(playerId.toString());
+        if (subjectOpt.isEmpty()) {
+            return false;
+        }
+        final Subject subject = subjectOpt.get();
+        if (usesExternalPermissionProvider()) {
+            return subject.hasPermission(node);
+        }
+        return subject.subjectData()
+                .parents(SubjectData.GLOBAL_CONTEXT)
+                .stream()
+                .map(parent -> parent.subjectIdentifier())
+                .anyMatch(identifier -> identifier.equals("op_3")
+                        || identifier.equals("op_4"));
+    }
+
+    /**
      * Checks whether an online player holds an administrative permission node, using the active
      * external permission provider (e.g. LuckPerms) when installed or vanilla OP level 3+ otherwise.
      */

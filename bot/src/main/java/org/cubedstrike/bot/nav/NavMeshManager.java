@@ -794,4 +794,127 @@ public final class NavMeshManager {
         }
         return NavMeshBaker.SampledCell.walkable(surfaceY, isStair, isDoor);
     }
+
+    /**
+     * Local specialized baker: scans existing {@link NavArea}s within {@code radius} blocks of
+     * {@code (centerX, centerZ)} and adds verified one-way {@link NavLinkType#DROP} connections
+     * for high drops ({@code 0.55 < dy <= 16.0}) whose horizontal exit and vertical shaft are clear.
+     */
+    public int localBakeHighDrop(
+            final ServerLevel level,
+            final String arenaName,
+            final double centerX,
+            final double centerZ,
+            final double radius
+    ) {
+        final Optional<NavMesh> meshOpt = this.get(arenaName);
+        if (meshOpt.isEmpty()) {
+            return 0;
+        }
+        final NavMesh mesh = meshOpt.get();
+        final double clampedR = Math.max(2.0d, Math.min(64.0d, radius));
+        final double rSq = clampedR * clampedR;
+        final double lowRSq = (clampedR + 6.0d) * (clampedR + 6.0d);
+
+        final List<NavArea> highCandidates = new ArrayList<>();
+        final List<NavArea> lowCandidates = new ArrayList<>();
+        for (final NavArea area : mesh.areas()) {
+            final double dx = area.centerX() - centerX;
+            final double dz = area.centerZ() - centerZ;
+            final double d2 = dx * dx + dz * dz;
+            if (d2 <= rSq) {
+                highCandidates.add(area);
+            }
+            if (d2 <= lowRSq) {
+                lowCandidates.add(area);
+            }
+        }
+
+        final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        final int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        int added = 0;
+
+        for (final NavArea high : highCandidates) {
+            final int highFootY = (int) Math.floor(high.y() + 0.05d);
+            for (final NavArea low : lowCandidates) {
+                if (high.id() == low.id() || high.connectionTo(low.id()).isPresent()) {
+                    continue;
+                }
+                final double drop = high.y() - low.y();
+                if (drop <= 0.55d || drop > 16.0d) {
+                    continue;
+                }
+                // Quick bounding-box proximity filter: must touch or be within 1 block horizontally.
+                if (low.maxX() < high.minX() - 1 || low.minX() > high.maxX() + 1
+                        || low.maxZ() < high.minZ() - 1 || low.minZ() > high.maxZ() + 1) {
+                    continue;
+                }
+
+                // Search shared / adjacent boundary cells for a clear step-off and vertical drop shaft.
+                final double[] portal = findClearHighDropPortal(level, cursor, high, low, highFootY, dirs);
+                if (portal != null) {
+                    high.putConnection(new NavConnection(
+                            low.id(), NavLinkType.DROP, portal[0], low.y(), portal[1]));
+                    added++;
+                }
+            }
+        }
+        return added;
+    }
+
+    private static double[] findClearHighDropPortal(
+            final ServerLevel level,
+            final BlockPos.MutableBlockPos cursor,
+            final NavArea high,
+            final NavArea low,
+            final int highFootY,
+            final int[][] dirs
+    ) {
+        final int lowFootY = (int) Math.floor(low.y() + 0.05d);
+        double sumX = 0.0d;
+        double sumZ = 0.0d;
+        int count = 0;
+
+        // Inspect perimeter cells of high that border or step directly into low.
+        final int minEx = Math.max(high.minX(), low.minX() - 1);
+        final int maxEx = Math.min(high.maxX(), low.maxX() + 1);
+        final int minEz = Math.max(high.minZ(), low.minZ() - 1);
+        final int maxEz = Math.min(high.maxZ(), low.maxZ() + 1);
+
+        for (int ex = minEx; ex <= maxEx; ex++) {
+            for (int ez = minEz; ez <= maxEz; ez++) {
+                // Only perimeter cells of high can step off a ledge.
+                if (ex > high.minX() && ex < high.maxX() && ez > high.minZ() && ez < high.maxZ()) {
+                    continue;
+                }
+                for (final int[] d : dirs) {
+                    final int nx = ex + d[0];
+                    final int nz = ez + d[1];
+                    if (nx >= high.minX() && nx <= high.maxX() && nz >= high.minZ() && nz <= high.maxZ()) {
+                        continue;
+                    }
+                    if (nx < low.minX() || nx > low.maxX() || nz < low.minZ() || nz > low.maxZ()) {
+                        continue;
+                    }
+                    if (!canCrossBlockEdge(level, cursor, ex, highFootY, ez, nx, nz)
+                            || !canCrossBlockEdge(level, cursor, ex, highFootY + 1, ez, nx, nz)) {
+                        continue;
+                    }
+                    boolean shaftClear = true;
+                    for (int y = lowFootY; y <= highFootY + 1; y++) {
+                        if (!isBlockPassable(level, cursor, nx, y, nz)) {
+                            shaftClear = false;
+                            break;
+                        }
+                    }
+                    if (shaftClear) {
+                        sumX += nx + 0.5d;
+                        sumZ += nz + 0.5d;
+                        count++;
+                    }
+                }
+            }
+        }
+        return count > 0 ? new double[]{sumX / count, sumZ / count} : null;
+    }
 }

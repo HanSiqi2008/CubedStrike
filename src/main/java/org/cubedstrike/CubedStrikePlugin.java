@@ -187,7 +187,7 @@ public final class CubedStrikePlugin {
                 "cs.join", "cs.spectate", "cs.leave", "cs.gui", "cs.shout",
                 "cs.setuparena", "cs.enablearena", "cs.disablearena",
                 "cs.rmarena", "cs.forcestart", "cs.reload",
-                "csbot.bot_manage", "csbot.management")) {
+                "csbot.bot_manage", "csbot.management", "csbot.brainlink")) {
             permissions.newDescriptionBuilder(this.plugin)
                     .id(node)
                     .description(net.kyori.adventure.text.Component.text(

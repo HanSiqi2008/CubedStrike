@@ -98,6 +98,8 @@
 | **`HOLD_B`** | 同上，对应 B 点防守站位 | `1x1` ~ `2x2`，B 点 3~6 个优质防守位 | 同上；确保每点至少有 2~3 个可分散站位，避免 CT 扎堆 |
 | **`SNIPER_SPOT`** | 狙击手人格（`SNIPER`）与开局抢点 Bot 会优先争抢；高难度 Bot 清点时会**主动预瞄**此位 | `1x1` ~ `2x2`，中路对狙位、A 大/B 通长直线视野优势位 | 不要标在没有退路或视野被墙挡住的地方 |
 | **`RAT_SPOT`** | 阴人位：到达后**自动潜行静蹲**，即使听到附近脚步也会按难度克制不乱蹦出来；高难度 Bot 会主动预瞄清点 | 严格建议 **`1x1` ~ `1x2`**，贴墙死角、门后、箱后 off-angle | **切忌标太大**，否则 Bot 会蹲在过道正中间变成活靶子 |
+| **`POST_PLANT`** | 守包优势位：T 下包后优先抢占距 C4 `<= 28` 格的此点架包；高难度 CT 回防时也会主动预瞄此位 | `1x1` ~ `2x2`，包点直架位、A 坑/香蕉道/掩体后守包角 | 建议每个包点标 2~4 个不同角度的守包位，防止 T 扎堆 |
+| **`RETAKE_ENTRY`** | CT 回防集结点：C4 已下、存活 CT ≥ 2 且时间充裕（≥18s）时，CT 会先在距 C4 `8..28` 格的此点短暂等待队友（最多 4 秒）再同步进点，避免葫芦娃送头 | `2x2` ~ `3x3`，包点外入口掩体后、回防连接口 | 不要标在离包点太近（`<8` 格会被包点 T 直接架死）或太远（`>28` 格）的地方 |
 
 ### B. 区域控制与关键卡口
 
@@ -159,14 +161,15 @@
 /csbot nav area flag add <FLAG>
 /csbot nav area flag remove <FLAG>
 
-# 连接 CRUD（需先用多选选中 [1] 起点和 [2] 终点，或显式传 fromId toId）
+# 连接 CRUD（需先用多选选中 [1] 起点和 [2] 终点，或显式传 fromId toId；默认 oneway）
 /csbot nav conn list [areaId]
-/csbot nav conn add <WALK|JUMP|DROP|CROUCH|LADDER> [both]
+/csbot nav conn add <WALK|JUMP|DROP|CROUCH|LADDER> [oneway|twoway]
 /csbot nav conn remove [both]
 
-# 烘焙、优化与持久化
+# 烘焙、局部特化烘焙、优化与持久化
 /csbot nav bake [arena]
 /csbot nav floodfill [maxCells]
+/csbot nav localbake HIGH_DROP [radius]  # 局部补充 0.55..16 格高空单向 DROP
 /csbot nav optimize                      # 合并相邻同属性小矩形
 /csbot nav save [arena]
 /csbot nav reload

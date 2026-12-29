@@ -155,6 +155,7 @@ public final class NavEditorManager {
     }
 
     public void notifyMeshChanged(final String arenaName) {
+        this.navMeshes.get(arenaName).ifPresent(NavMesh::invalidateIndexes);
         for (final NavEditorSession session : this.sessions.values()) {
             if (arenaName.equals(session.currentArena())) {
                 session.bumpRevision();

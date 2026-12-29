@@ -43,6 +43,7 @@ public final class BotRuntimeBridge {
         NeoForge.EVENT_BUS.addListener(BotRuntimeBridge::onRightClickItem);
         NeoForge.EVENT_BUS.addListener(BotRuntimeBridge::onRightClickBlock);
         NeoForge.EVENT_BUS.addListener(BotRuntimeBridge::onLeftClickBlock);
+        NeoForge.EVENT_BUS.addListener(BotRuntimeBridge::onPlayerLogin);
         NeoForge.EVENT_BUS.addListener(BotRuntimeBridge::onPlayerLogout);
         LOGGER.info("CubedStrike Bot runtime bridge initialized (navDir={}).",
                 configDir.resolve("nav"));
@@ -134,6 +135,21 @@ public final class BotRuntimeBridge {
         } else if (manager.navEditors().isSplitTool(event.getItemStack())) {
             event.setCanceled(true);
             manager.navEditors().onPlayerLeftClickSplitTool(player, bridge);
+        }
+    }
+
+    private static void onPlayerLogin(final PlayerEvent.PlayerLoggedInEvent event) {
+        if (manager == null || !(event.getEntity() instanceof ServerPlayer player)) {
+            return;
+        }
+        final BotHostBridge bridge = PlatformSpecializedRegistry.botHostBridge().orElse(null);
+        if (bridge == null) {
+            return;
+        }
+        if (bridge.hasPermission(player.getUUID(), BotCommand.PERM_BOT_MANAGE)
+                || bridge.hasPermission(player.getUUID(), BotCommand.PERM_MANAGEMENT)
+                || bridge.hasPermission(player.getUUID(), BotCommand.PERM_BRAINLINK)) {
+            player.server.getCommands().sendCommands(player);
         }
     }
 

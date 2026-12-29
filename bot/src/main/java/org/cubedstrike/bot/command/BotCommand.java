@@ -38,9 +38,11 @@ public final class BotCommand {
 
     public static final String PERM_BOT_MANAGE = "csbot.bot_manage";
     public static final String PERM_MANAGEMENT = "csbot.management";
+    public static final String PERM_BRAINLINK = "csbot.brainlink";
 
     private static final List<String> STANDARD_FLAGS = List.of(
             "SNIPER_SPOT", "RAT_SPOT", "HOLD_A", "HOLD_B", "MID_CONTROL",
+            "POST_PLANT", "RETAKE_ENTRY",
             "CHOKE_POINT", "AVOID",
             "SMOKE_SPOT", "FLASH_SPOT", "HE_SPOT", "MOLOTOV_SPOT",
             "BOMB_SITE", "CT_SPAWN", "T_SPAWN",
@@ -73,7 +75,8 @@ public final class BotCommand {
     ) {
         dispatcher.register(Commands.literal("csbot")
                 .requires(source -> hasPermission(source, bridgeSupplier, PERM_BOT_MANAGE)
-                        || hasPermission(source, bridgeSupplier, PERM_MANAGEMENT))
+                        || hasPermission(source, bridgeSupplier, PERM_MANAGEMENT)
+                        || hasPermission(source, bridgeSupplier, PERM_BRAINLINK))
                 .then(Commands.literal("add")
                         .requires(source -> hasPermission(source, bridgeSupplier, PERM_BOT_MANAGE))
                         .then(Commands.argument("arena", StringArgumentType.word())
@@ -157,7 +160,8 @@ public final class BotCommand {
                                     () -> Component.literal("[CSBot] 已重载导航网格缓存。"), false);
                             return 1;
                         }))
-                .then(buildNavSubtree(manager, bridgeSupplier)));
+                .then(buildNavSubtree(manager, bridgeSupplier))
+                .then(buildBrainlinkSubtree(manager, bridgeSupplier)));
     }
 
     private static com.mojang.brigadier.builder.LiteralArgumentBuilder<CommandSourceStack> buildNavSubtree(
@@ -224,6 +228,19 @@ public final class BotCommand {
                         .then(Commands.argument("maxCells", IntegerArgumentType.integer(16, 10000))
                                 .executes(ctx -> floodFillNav(ctx.getSource(), manager, bridgeSupplier.get(),
                                         IntegerArgumentType.getInteger(ctx, "maxCells")))))
+                // /csbot nav localbake <mode> [radius]
+                .then(Commands.literal("localbake")
+                        .then(Commands.argument("mode", StringArgumentType.word())
+                                .suggests((ctx, builder) -> {
+                                    builder.suggest("HIGH_DROP");
+                                    return builder.buildFuture();
+                                })
+                                .executes(ctx -> localBakeNav(ctx.getSource(), manager, bridgeSupplier.get(),
+                                        StringArgumentType.getString(ctx, "mode"), 16))
+                                .then(Commands.argument("radius", IntegerArgumentType.integer(2, 64))
+                                        .executes(ctx -> localBakeNav(ctx.getSource(), manager, bridgeSupplier.get(),
+                                                StringArgumentType.getString(ctx, "mode"),
+                                                IntegerArgumentType.getInteger(ctx, "radius"))))))
                 // /csbot nav save [arena]
                 .then(Commands.literal("save")
                         .executes(ctx -> saveNav(ctx.getSource(), manager, bridgeSupplier.get(), null))
@@ -729,6 +746,41 @@ public final class BotCommand {
                         + ")，自动桥接边界连接 " + result.bridgedConnections()
                         + " 条。请用 /csbot nav conn add 连接跑酷入口，并 /csbot nav save 保存。"), false);
         return result.addedAreas().size();
+    }
+
+    private static int localBakeNav(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final BotHostBridge bridge,
+            final String modeRaw,
+            final int radius
+    ) {
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        final Optional<String> arenaOpt = manager.navEditors().resolveArenaAtPlayer(player, bridge);
+        if (arenaOpt.isEmpty()) {
+            source.sendFailure(Component.literal("[CSBot] 当前维度不是竞技场，无法执行 localbake。"));
+            return 0;
+        }
+        final String arena = arenaOpt.get();
+        final String mode = modeRaw == null ? "" : modeRaw.trim().toUpperCase(Locale.ROOT);
+        if ("HIGH_DROP".equals(mode)) {
+            final int added = manager.navMeshes().localBakeHighDrop(
+                    player.serverLevel(), arena, player.getX(), player.getZ(), radius);
+            if (added > 0) {
+                manager.navEditors().notifyMeshChanged(arena);
+            }
+            source.sendSuccess(() -> Component.literal(
+                    "[CSBot] localbake HIGH_DROP（半径 " + radius + " 格）完成，新增 "
+                            + added + " 条高空 DROP 连接"
+                            + (added > 0 ? "（记得 /csbot nav save 保存）。" : "。")), false);
+            return added;
+        }
+        source.sendFailure(Component.literal(
+                "[CSBot] 未知 localbake 模式 '" + modeRaw + "'，当前支持: HIGH_DROP"));
+        return 0;
     }
 
     private static int bakeNav(
@@ -1594,5 +1646,512 @@ public final class BotCommand {
                     "[CSBot] 无效连接类型，可选: WALK / JUMP / DROP / CROUCH / LADDER"));
             return null;
         }
+    }
+
+    // ==================== BrainLink Advanced Debugger ====================
+
+    private static com.mojang.brigadier.builder.LiteralArgumentBuilder<CommandSourceStack> buildBrainlinkSubtree(
+            final BotManager manager,
+            final Supplier<BotHostBridge> bridgeSupplier
+    ) {
+        final com.mojang.brigadier.suggestion.SuggestionProvider<CommandSourceStack> botNames =
+                (ctx, builder) -> {
+                    for (final BotManager.ManagedBot entry : manager.bots()) {
+                        builder.suggest(entry.player().getGameProfile().getName());
+                    }
+                    return builder.buildFuture();
+                };
+        final com.mojang.brigadier.suggestion.SuggestionProvider<CommandSourceStack> throwKinds =
+                (ctx, builder) -> {
+                    for (final String k : List.of("smoke", "flash", "he", "molotov")) {
+                        builder.suggest(k);
+                    }
+                    return builder.buildFuture();
+                };
+
+        return Commands.literal("brainlink")
+                .requires(source -> hasPermission(source, bridgeSupplier, PERM_BRAINLINK))
+                .then(Commands.literal("on")
+                        .executes(ctx -> setBrainlinkEnabled(ctx.getSource(), manager, true)))
+                .then(Commands.literal("off")
+                        .executes(ctx -> setBrainlinkEnabled(ctx.getSource(), manager, false)))
+                .then(Commands.literal("resetround")
+                        .executes(ctx -> brainlinkResetRound(ctx.getSource(), manager, bridgeSupplier.get(), null))
+                        .then(Commands.argument("arena", StringArgumentType.word())
+                                .executes(ctx -> brainlinkResetRound(ctx.getSource(), manager, bridgeSupplier.get(),
+                                        StringArgumentType.getString(ctx, "arena")))))
+                .then(Commands.literal("tp")
+                        .then(Commands.argument("bot", StringArgumentType.word())
+                                .suggests(botNames)
+                                .executes(ctx -> brainlinkTpBot(ctx.getSource(), manager,
+                                        StringArgumentType.getString(ctx, "bot")))))
+                .then(Commands.literal("stopwar")
+                        .executes(ctx -> brainlinkStopWar(ctx.getSource(), manager, null, null))
+                        .then(Commands.literal("on")
+                                .executes(ctx -> brainlinkStopWar(ctx.getSource(), manager, null, Boolean.TRUE)))
+                        .then(Commands.literal("off")
+                                .executes(ctx -> brainlinkStopWar(ctx.getSource(), manager, null, Boolean.FALSE)))
+                        .then(Commands.argument("bot", StringArgumentType.word())
+                                .suggests(botNames)
+                                .executes(ctx -> brainlinkStopWar(ctx.getSource(), manager,
+                                        StringArgumentType.getString(ctx, "bot"), null))
+                                .then(Commands.literal("on")
+                                        .executes(ctx -> brainlinkStopWar(ctx.getSource(), manager,
+                                                StringArgumentType.getString(ctx, "bot"), Boolean.TRUE)))
+                                .then(Commands.literal("off")
+                                        .executes(ctx -> brainlinkStopWar(ctx.getSource(), manager,
+                                                StringArgumentType.getString(ctx, "bot"), Boolean.FALSE)))))
+                .then(Commands.literal("order")
+                        .then(Commands.argument("bot", StringArgumentType.word())
+                                .suggests(botNames)
+                                .then(Commands.literal("clear")
+                                        .executes(ctx -> brainlinkOrderClear(ctx.getSource(), manager,
+                                                StringArgumentType.getString(ctx, "bot"))))
+                                .then(Commands.literal("throw")
+                                        .then(Commands.argument("kind", StringArgumentType.word())
+                                                .suggests(throwKinds)
+                                                .executes(ctx -> brainlinkOrderThrowHere(
+                                                        ctx.getSource(), manager, bridgeSupplier.get(),
+                                                        StringArgumentType.getString(ctx, "bot"),
+                                                        StringArgumentType.getString(ctx, "kind")))
+                                                .then(Commands.literal("here")
+                                                        .executes(ctx -> brainlinkOrderThrowHere(
+                                                                ctx.getSource(), manager, bridgeSupplier.get(),
+                                                                StringArgumentType.getString(ctx, "bot"),
+                                                                StringArgumentType.getString(ctx, "kind"))))
+                                                .then(Commands.literal("area")
+                                                        .then(Commands.argument("areaId", IntegerArgumentType.integer(1))
+                                                                .executes(ctx -> brainlinkOrderThrowArea(
+                                                                        ctx.getSource(), manager, bridgeSupplier.get(),
+                                                                        StringArgumentType.getString(ctx, "bot"),
+                                                                        StringArgumentType.getString(ctx, "kind"),
+                                                                        IntegerArgumentType.getInteger(ctx, "areaId")))))
+                                                .then(Commands.argument("x", DoubleArgumentType.doubleArg())
+                                                        .then(Commands.argument("y", DoubleArgumentType.doubleArg())
+                                                                .then(Commands.argument("z", DoubleArgumentType.doubleArg())
+                                                                        .executes(ctx -> brainlinkOrderThrowPos(
+                                                                                ctx.getSource(), manager, bridgeSupplier.get(),
+                                                                                StringArgumentType.getString(ctx, "bot"),
+                                                                                StringArgumentType.getString(ctx, "kind"),
+                                                                                DoubleArgumentType.getDouble(ctx, "x"),
+                                                                                DoubleArgumentType.getDouble(ctx, "y"),
+                                                                                DoubleArgumentType.getDouble(ctx, "z"))))))))
+                                .then(Commands.literal("goto")
+                                        .then(Commands.literal("here")
+                                                .executes(ctx -> brainlinkOrderGotoHere(
+                                                        ctx.getSource(), manager,
+                                                        StringArgumentType.getString(ctx, "bot"), List.of()))
+                                                .then(Commands.literal("must-pass")
+                                                        .then(Commands.argument("area1", IntegerArgumentType.integer(1))
+                                                                .executes(ctx -> brainlinkOrderGotoHere(
+                                                                        ctx.getSource(), manager,
+                                                                        StringArgumentType.getString(ctx, "bot"),
+                                                                        List.of(IntegerArgumentType.getInteger(ctx, "area1"))))
+                                                                .then(Commands.argument("area2", IntegerArgumentType.integer(1))
+                                                                        .executes(ctx -> brainlinkOrderGotoHere(
+                                                                                ctx.getSource(), manager,
+                                                                                StringArgumentType.getString(ctx, "bot"),
+                                                                                List.of(
+                                                                                        IntegerArgumentType.getInteger(ctx, "area1"),
+                                                                                        IntegerArgumentType.getInteger(ctx, "area2"))))))))
+                                        .then(Commands.literal("area")
+                                                .then(Commands.argument("destArea", IntegerArgumentType.integer(1))
+                                                        .executes(ctx -> brainlinkOrderGotoArea(
+                                                                ctx.getSource(), manager,
+                                                                StringArgumentType.getString(ctx, "bot"),
+                                                                IntegerArgumentType.getInteger(ctx, "destArea"),
+                                                                List.of()))
+                                                        .then(Commands.literal("must-pass")
+                                                                .then(Commands.argument("area1", IntegerArgumentType.integer(1))
+                                                                        .executes(ctx -> brainlinkOrderGotoArea(
+                                                                                ctx.getSource(), manager,
+                                                                                StringArgumentType.getString(ctx, "bot"),
+                                                                                IntegerArgumentType.getInteger(ctx, "destArea"),
+                                                                                List.of(IntegerArgumentType.getInteger(ctx, "area1"))))
+                                                                        .then(Commands.argument("area2", IntegerArgumentType.integer(1))
+                                                                                .executes(ctx -> brainlinkOrderGotoArea(
+                                                                                        ctx.getSource(), manager,
+                                                                                        StringArgumentType.getString(ctx, "bot"),
+                                                                                        IntegerArgumentType.getInteger(ctx, "destArea"),
+                                                                                        List.of(
+                                                                                                IntegerArgumentType.getInteger(ctx, "area1"),
+                                                                                                IntegerArgumentType.getInteger(ctx, "area2")))))))))
+                                        .then(Commands.argument("x", DoubleArgumentType.doubleArg())
+                                                .then(Commands.argument("y", DoubleArgumentType.doubleArg())
+                                                        .then(Commands.argument("z", DoubleArgumentType.doubleArg())
+                                                                .executes(ctx -> brainlinkOrderGotoPos(
+                                                                        ctx.getSource(), manager,
+                                                                        StringArgumentType.getString(ctx, "bot"),
+                                                                        DoubleArgumentType.getDouble(ctx, "x"),
+                                                                        DoubleArgumentType.getDouble(ctx, "y"),
+                                                                        DoubleArgumentType.getDouble(ctx, "z"),
+                                                                        List.of()))
+                                                                .then(Commands.literal("must-pass")
+                                                                        .then(Commands.argument("area1", IntegerArgumentType.integer(1))
+                                                                                .executes(ctx -> brainlinkOrderGotoPos(
+                                                                                        ctx.getSource(), manager,
+                                                                                        StringArgumentType.getString(ctx, "bot"),
+                                                                                        DoubleArgumentType.getDouble(ctx, "x"),
+                                                                                        DoubleArgumentType.getDouble(ctx, "y"),
+                                                                                        DoubleArgumentType.getDouble(ctx, "z"),
+                                                                                        List.of(IntegerArgumentType.getInteger(ctx, "area1"))))
+                                                                                .then(Commands.argument("area2", IntegerArgumentType.integer(1))
+                                                                                        .executes(ctx -> brainlinkOrderGotoPos(
+                                                                                                ctx.getSource(), manager,
+                                                                                                StringArgumentType.getString(ctx, "bot"),
+                                                                                                DoubleArgumentType.getDouble(ctx, "x"),
+                                                                                                DoubleArgumentType.getDouble(ctx, "y"),
+                                                                                                DoubleArgumentType.getDouble(ctx, "z"),
+                                                                                                List.of(
+                                                                                                        IntegerArgumentType.getInteger(ctx, "area1"),
+                                                                                                        IntegerArgumentType.getInteger(ctx, "area2")))))))))))));
+    }
+
+    private static boolean requireBrainlinkOn(final CommandSourceStack source, final BotManager manager) {
+        if (!manager.isBrainlinkEnabled()) {
+            source.sendFailure(Component.literal("[BrainLink] 调试器未启用，请先执行 /csbot brainlink on。"));
+            return false;
+        }
+        return true;
+    }
+
+    private static int setBrainlinkEnabled(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final boolean enabled
+    ) {
+        manager.setBrainlinkEnabled(enabled);
+        source.sendSuccess(() -> Component.literal(
+                enabled
+                        ? "[BrainLink] 高级调试器已开启。"
+                        : "[BrainLink] 高级调试器已关闭，已清除所有 Bot 调试覆盖状态。"), false);
+        return 1;
+    }
+
+    private static int brainlinkResetRound(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final BotHostBridge bridge,
+            final String explicitArena
+    ) {
+        if (!requireBrainlinkOn(source, manager)) {
+            return 0;
+        }
+        if (bridge == null) {
+            source.sendFailure(Component.literal("[BrainLink] BotHostBridge 不可用。"));
+            return 0;
+        }
+        String arenaName = explicitArena;
+        if (arenaName == null || arenaName.isBlank()) {
+            final ServerPlayer player = source.getPlayer();
+            if (player != null) {
+                arenaName = manager.navEditors().resolveArenaAtPlayer(player, bridge).orElse(null);
+            }
+        }
+        if (arenaName == null || arenaName.isBlank()) {
+            source.sendFailure(Component.literal("[BrainLink] 请在竞技场内执行或指定竞技场名。"));
+            return 0;
+        }
+        final Optional<ArenaBotSnapshot> snapOpt = bridge.arenaSnapshot(arenaName);
+        if (snapOpt.isEmpty()) {
+            source.sendFailure(Component.literal("[BrainLink] 找不到竞技场: " + arenaName));
+            return 0;
+        }
+        final MinecraftServer server = source.getServer();
+        int killed = 0;
+        for (final org.cubedstrike.api.bot.BotPlayerSnapshot p : snapOpt.get().players()) {
+            if (!p.alive() || p.spectator()) {
+                continue;
+            }
+            final ServerPlayer sp = server.getPlayerList().getPlayer(p.uuid());
+            if (sp != null && sp.isAlive()) {
+                sp.kill();
+                killed++;
+            }
+        }
+        int resetBots = 0;
+        for (final BotManager.ManagedBot entry : manager.bots()) {
+            if (arenaName.equalsIgnoreCase(entry.arenaName())) {
+                entry.brain().resetAiStateForDebug();
+                resetBots++;
+            }
+        }
+        final String resolvedArena = arenaName;
+        final int finalKilled = killed;
+        final int finalReset = resetBots;
+        source.sendSuccess(() -> Component.literal(
+                "[BrainLink] 已强制结束竞技场 '" + resolvedArena + "' 本回合（击杀 "
+                        + finalKilled + " 人，重置 " + finalReset + " 个 Bot AI）。"), false);
+        return 1;
+    }
+
+    private static int brainlinkTpBot(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final String botName
+    ) {
+        if (!requireBrainlinkOn(source, manager)) {
+            return 0;
+        }
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        final Optional<BotManager.ManagedBot> botOpt = manager.findByName(botName);
+        if (botOpt.isEmpty()) {
+            source.sendFailure(Component.literal("[BrainLink] 找不到 Bot: " + botName));
+            return 0;
+        }
+        final BotManager.ManagedBot entry = botOpt.get();
+        entry.player().teleportTo(
+                player.serverLevel(),
+                player.getX(), player.getY(), player.getZ(),
+                player.getYRot(), player.getXRot());
+        entry.brain().onTeleportedByDebug(player.getYRot(), player.getXRot());
+        source.sendSuccess(() -> Component.literal(
+                "[BrainLink] 已将 " + entry.player().getGameProfile().getName() + " 传送到你当前位置。"), false);
+        return 1;
+    }
+
+    private static int brainlinkStopWar(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final String botName,
+            final Boolean explicitState
+    ) {
+        if (!requireBrainlinkOn(source, manager)) {
+            return 0;
+        }
+        if (botName != null && !botName.isBlank()) {
+            final Optional<BotManager.ManagedBot> botOpt = manager.findByName(botName);
+            if (botOpt.isEmpty()) {
+                source.sendFailure(Component.literal("[BrainLink] 找不到 Bot: " + botName));
+                return 0;
+            }
+            final BotManager.ManagedBot entry = botOpt.get();
+            final boolean next = explicitState != null ? explicitState : !entry.brain().isBrainlinkStopWar();
+            entry.brain().setBrainlinkStopWar(next);
+            source.sendSuccess(() -> Component.literal(
+                    "[BrainLink] " + entry.player().getGameProfile().getName()
+                            + (next ? " 已进入停火状态。" : " 已恢复交火。")), false);
+            return 1;
+        }
+        final java.util.Collection<BotManager.ManagedBot> all = manager.bots();
+        if (all.isEmpty()) {
+            source.sendFailure(Component.literal("[BrainLink] 当前没有在线 Bot。"));
+            return 0;
+        }
+        final boolean anyActive = all.stream().anyMatch(b -> !b.brain().isBrainlinkStopWar());
+        final boolean next = explicitState != null ? explicitState : anyActive;
+        for (final BotManager.ManagedBot entry : all) {
+            entry.brain().setBrainlinkStopWar(next);
+        }
+        source.sendSuccess(() -> Component.literal(
+                "[BrainLink] 全部 " + all.size() + " 个 Bot " + (next ? "已停火。" : "已恢复交火。")), false);
+        return 1;
+    }
+
+    private static int brainlinkOrderClear(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final String botName
+    ) {
+        if (!requireBrainlinkOn(source, manager)) {
+            return 0;
+        }
+        final Optional<BotManager.ManagedBot> botOpt = manager.findByName(botName);
+        if (botOpt.isEmpty()) {
+            source.sendFailure(Component.literal("[BrainLink] 找不到 Bot: " + botName));
+            return 0;
+        }
+        botOpt.get().brain().clearBrainlinkOrders();
+        source.sendSuccess(() -> Component.literal(
+                "[BrainLink] 已清除 " + botOpt.get().player().getGameProfile().getName() + " 的手动任务。"), false);
+        return 1;
+    }
+
+    private static int brainlinkOrderGotoHere(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final String botName,
+            final List<Integer> mustPassIds
+    ) {
+        if (!requireBrainlinkOn(source, manager)) {
+            return 0;
+        }
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        return brainlinkOrderGotoPos(source, manager, botName,
+                player.getX(), player.getY(), player.getZ(), mustPassIds);
+    }
+
+    private static int brainlinkOrderGotoArea(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final String botName,
+            final int destAreaId,
+            final List<Integer> mustPassIds
+    ) {
+        if (!requireBrainlinkOn(source, manager)) {
+            return 0;
+        }
+        final Optional<BotManager.ManagedBot> botOpt = manager.findByName(botName);
+        if (botOpt.isEmpty()) {
+            source.sendFailure(Component.literal("[BrainLink] 找不到 Bot: " + botName));
+            return 0;
+        }
+        final Optional<NavMesh> meshOpt = manager.navMeshes().get(botOpt.get().arenaName());
+        if (meshOpt.isEmpty()) {
+            source.sendFailure(Component.literal("[BrainLink] 竞技场尚无 NavMesh。"));
+            return 0;
+        }
+        final NavArea dest = meshOpt.get().area(destAreaId);
+        if (dest == null) {
+            source.sendFailure(Component.literal("[BrainLink] 找不到目标 Area #" + destAreaId));
+            return 0;
+        }
+        return brainlinkOrderGotoPos(source, manager, botName,
+                dest.centerX(), dest.y(), dest.centerZ(), mustPassIds);
+    }
+
+    private static int brainlinkOrderGotoPos(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final String botName,
+            final double x,
+            final double y,
+            final double z,
+            final List<Integer> mustPassIds
+    ) {
+        if (!requireBrainlinkOn(source, manager)) {
+            return 0;
+        }
+        final Optional<BotManager.ManagedBot> botOpt = manager.findByName(botName);
+        if (botOpt.isEmpty()) {
+            source.sendFailure(Component.literal("[BrainLink] 找不到 Bot: " + botName));
+            return 0;
+        }
+        final BotManager.ManagedBot entry = botOpt.get();
+        final List<org.cubedstrike.bot.ai.BotBrain.BrainlinkWaypoint> waypoints = new ArrayList<>();
+        if (!mustPassIds.isEmpty()) {
+            final Optional<NavMesh> meshOpt = manager.navMeshes().get(entry.arenaName());
+            if (meshOpt.isEmpty()) {
+                source.sendFailure(Component.literal("[BrainLink] 竞技场尚无 NavMesh，无法解析 must-pass Area。"));
+                return 0;
+            }
+            final NavMesh mesh = meshOpt.get();
+            for (final int id : mustPassIds) {
+                final NavArea area = mesh.area(id);
+                if (area == null) {
+                    source.sendFailure(Component.literal("[BrainLink] 找不到必经 Area #" + id));
+                    return 0;
+                }
+                waypoints.add(new org.cubedstrike.bot.ai.BotBrain.BrainlinkWaypoint(
+                        new org.cubedstrike.api.bot.BotPosition(area.centerX(), area.y(), area.centerZ()), id));
+            }
+        }
+        waypoints.add(new org.cubedstrike.bot.ai.BotBrain.BrainlinkWaypoint(
+                new org.cubedstrike.api.bot.BotPosition(x, y, z), -1));
+        entry.brain().setBrainlinkGotoOrder(waypoints);
+        final String mustDesc = mustPassIds.isEmpty() ? "" : "（必经 Area: " + mustPassIds + "）";
+        source.sendSuccess(() -> Component.literal(String.format(Locale.ROOT,
+                "[BrainLink] 已命令 %s 前往 (%.1f, %.1f, %.1f)%s。",
+                entry.player().getGameProfile().getName(), x, y, z, mustDesc)), false);
+        return 1;
+    }
+
+    private static int brainlinkOrderThrowHere(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final BotHostBridge bridge,
+            final String botName,
+            final String kind
+    ) {
+        if (!requireBrainlinkOn(source, manager)) {
+            return 0;
+        }
+        final ServerPlayer player = requirePlayer(source);
+        if (player == null) {
+            return 0;
+        }
+        return brainlinkOrderThrowPos(source, manager, bridge, botName, kind,
+                player.getX(), player.getY(), player.getZ());
+    }
+
+    private static int brainlinkOrderThrowArea(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final BotHostBridge bridge,
+            final String botName,
+            final String kind,
+            final int areaId
+    ) {
+        if (!requireBrainlinkOn(source, manager)) {
+            return 0;
+        }
+        final Optional<BotManager.ManagedBot> botOpt = manager.findByName(botName);
+        if (botOpt.isEmpty()) {
+            source.sendFailure(Component.literal("[BrainLink] 找不到 Bot: " + botName));
+            return 0;
+        }
+        final Optional<NavMesh> meshOpt = manager.navMeshes().get(botOpt.get().arenaName());
+        if (meshOpt.isEmpty()) {
+            source.sendFailure(Component.literal("[BrainLink] 竞技场尚无 NavMesh。"));
+            return 0;
+        }
+        final NavArea area = meshOpt.get().area(areaId);
+        if (area == null) {
+            source.sendFailure(Component.literal("[BrainLink] 找不到 Area #" + areaId));
+            return 0;
+        }
+        return brainlinkOrderThrowPos(source, manager, bridge, botName, kind,
+                area.centerX(), area.y(), area.centerZ());
+    }
+
+    private static int brainlinkOrderThrowPos(
+            final CommandSourceStack source,
+            final BotManager manager,
+            final BotHostBridge bridge,
+            final String botName,
+            final String kind,
+            final double x,
+            final double y,
+            final double z
+    ) {
+        if (!requireBrainlinkOn(source, manager)) {
+            return 0;
+        }
+        if (bridge == null) {
+            source.sendFailure(Component.literal("[BrainLink] BotHostBridge 不可用。"));
+            return 0;
+        }
+        final Optional<BotManager.ManagedBot> botOpt = manager.findByName(botName);
+        if (botOpt.isEmpty()) {
+            source.sendFailure(Component.literal("[BrainLink] 找不到 Bot: " + botName));
+            return 0;
+        }
+        final BotManager.ManagedBot entry = botOpt.get();
+        final Optional<ArenaBotSnapshot> arenaOpt = bridge.arenaSnapshot(entry.arenaName());
+        final Optional<org.cubedstrike.api.bot.BotPlayerSnapshot> selfOpt =
+                bridge.playerSnapshot(entry.player().getUUID());
+        if (arenaOpt.isEmpty() || selfOpt.isEmpty()) {
+            source.sendFailure(Component.literal("[BrainLink] 无法获取该 Bot 的竞技场状态。"));
+            return 0;
+        }
+        final String err = entry.brain().orderBrainlinkThrow(
+                kind,
+                new org.cubedstrike.api.bot.BotPosition(x, y, z),
+                arenaOpt.get(),
+                selfOpt.get());
+        if (err != null) {
+            source.sendFailure(Component.literal("[BrainLink] " + err));
+            return 0;
+        }
+        source.sendSuccess(() -> Component.literal(String.format(Locale.ROOT,
+                "[BrainLink] 已命令 %s 向 (%.1f, %.1f, %.1f) 投掷 %s。",
+                entry.player().getGameProfile().getName(), x, y, z, kind)), false);
+        return 1;
     }
 }

@@ -7,7 +7,7 @@ package org.cubedstrike.bot.nav;
 public enum NavLinkType {
     WALK(1.0d),
     JUMP(1.8d),
-    DROP(1.15d),
+    DROP(1.0d),
     CROUCH(1.5d),
     LADDER(1.4d);
 

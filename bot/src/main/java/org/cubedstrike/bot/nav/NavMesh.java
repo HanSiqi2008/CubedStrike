@@ -15,9 +15,68 @@ import java.util.Optional;
 public final class NavMesh {
     public static final int FORMAT_VERSION = 1;
 
+    private static final int GRID_SHIFT = 3; // 8x8 block buckets for spatial hash index
+
     private final String arenaName;
     private final Map<Integer, NavArea> areas = new LinkedHashMap<>();
     private int nextAreaId = 1;
+    private Map<Long, List<NavArea>> spatialGrid;
+    private Map<String, List<NavArea>> flagIndex;
+    private Map<String, List<FlagCluster>> clusterCache;
+
+    public void invalidateIndexes() {
+        this.spatialGrid = null;
+        this.flagIndex = null;
+        this.clusterCache = null;
+    }
+
+    private static long bucketKey(final int bx, final int bz) {
+        return (((long) bx) << 32) | (bz & 0xFFFFFFFFL);
+    }
+
+    private Map<Long, List<NavArea>> spatialGrid() {
+        if (this.spatialGrid != null) {
+            return this.spatialGrid;
+        }
+        final Map<Long, List<NavArea>> grid = new java.util.HashMap<>();
+        for (final NavArea area : this.areas.values()) {
+            final int minBx = area.minX() >> GRID_SHIFT;
+            final int maxBx = area.maxX() >> GRID_SHIFT;
+            final int minBz = area.minZ() >> GRID_SHIFT;
+            final int maxBz = area.maxZ() >> GRID_SHIFT;
+            for (int bx = minBx; bx <= maxBx; bx++) {
+                for (int bz = minBz; bz <= maxBz; bz++) {
+                    grid.computeIfAbsent(bucketKey(bx, bz), ignored -> new ArrayList<>(4)).add(area);
+                }
+            }
+        }
+        this.spatialGrid = grid;
+        return grid;
+    }
+
+    private Map<String, List<NavArea>> flagIndex() {
+        if (this.flagIndex != null) {
+            return this.flagIndex;
+        }
+        final Map<String, List<NavArea>> idx = new java.util.HashMap<>();
+        for (final NavArea area : this.areas.values()) {
+            for (final String f : area.flags()) {
+                idx.computeIfAbsent(f, ignored -> new ArrayList<>()).add(area);
+            }
+        }
+        this.flagIndex = idx;
+        return idx;
+    }
+
+    /**
+     * O(1) indexed lookup of all {@link NavArea}s carrying {@code flag}.
+     */
+    public List<NavArea> areasWithFlag(final String flag) {
+        if (flag == null || flag.isBlank()) {
+            return List.of();
+        }
+        return this.flagIndex().getOrDefault(flag, List.of());
+    }
 
     public NavMesh(final String arenaName, final List<NavArea> areas) {
         this.arenaName = arenaName;
@@ -57,6 +116,7 @@ public final class NavMesh {
     ) {
         final NavArea area = new NavArea(this.nextAreaId++, minX, maxX, minZ, maxZ, y, placeName);
         this.areas.put(area.id(), area);
+        this.invalidateIndexes();
         return area;
     }
 
@@ -70,6 +130,7 @@ public final class NavMesh {
         for (final NavArea other : this.areas.values()) {
             other.removeConnectionTo(id);
         }
+        this.invalidateIndexes();
         return true;
     }
 
@@ -305,12 +366,56 @@ public final class NavMesh {
     }
 
     public NavArea findNearestArea(final double x, final double y, final double z) {
+        if (this.areas.isEmpty()) {
+            return null;
+        }
+        final Map<Long, List<NavArea>> grid = this.spatialGrid();
+        final int bx = ((int) Math.floor(x)) >> GRID_SHIFT;
+        final int bz = ((int) Math.floor(z)) >> GRID_SHIFT;
+
+        // Fast path: check current 8x8 bucket first for direct containment.
+        final List<NavArea> home = grid.get(bucketKey(bx, bz));
         NavArea best = null;
         double bestDistSq = Double.MAX_VALUE;
-        for (final NavArea area : this.areas.values()) {
-            if (area.contains(x, y, z)) {
-                return area;
+        if (home != null) {
+            for (final NavArea area : home) {
+                if (area.contains(x, y, z)) {
+                    return area;
+                }
+                final double d2 = area.distanceSquaredTo(x, y, z);
+                if (d2 < bestDistSq) {
+                    bestDistSq = d2;
+                    best = area;
+                }
             }
+        }
+        // Check 3x3 surrounding buckets (24x24 block neighborhood).
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                if (dx == 0 && dz == 0) {
+                    continue;
+                }
+                final List<NavArea> bucket = grid.get(bucketKey(bx + dx, bz + dz));
+                if (bucket == null) {
+                    continue;
+                }
+                for (final NavArea area : bucket) {
+                    if (area.contains(x, y, z)) {
+                        return area;
+                    }
+                    final double d2 = area.distanceSquaredTo(x, y, z);
+                    if (d2 < bestDistSq) {
+                        bestDistSq = d2;
+                        best = area;
+                    }
+                }
+            }
+        }
+        if (best != null) {
+            return best;
+        }
+        // Fallback full scan if far outside any baked bucket.
+        for (final NavArea area : this.areas.values()) {
             final double distSq = area.distanceSquaredTo(x, y, z);
             if (distSq < bestDistSq) {
                 bestDistSq = distSq;
@@ -391,13 +496,26 @@ public final class NavMesh {
         if (flag == null || flag.isBlank()) {
             return List.of();
         }
+        if (this.clusterCache == null) {
+            this.clusterCache = new java.util.HashMap<>();
+        }
+        final List<FlagCluster> cached = this.clusterCache.get(flag);
+        if (cached != null) {
+            return cached;
+        }
+        final List<NavArea> flagAreas = this.areasWithFlag(flag);
+        if (flagAreas.isEmpty()) {
+            this.clusterCache.put(flag, List.of());
+            return List.of();
+        }
         final Map<Integer, NavArea> tagged = new LinkedHashMap<>();
-        for (final NavArea area : this.areas.values()) {
-            if (area.flags().contains(flag) && !area.flags().contains("AVOID")) {
+        for (final NavArea area : flagAreas) {
+            if (!area.flags().contains("AVOID")) {
                 tagged.put(area.id(), area);
             }
         }
         if (tagged.isEmpty()) {
+            this.clusterCache.put(flag, List.of());
             return List.of();
         }
         final java.util.Set<Integer> visited = new java.util.HashSet<>(tagged.size());
@@ -450,7 +568,9 @@ public final class NavMesh {
                     sumZ / sumWeight
             ));
         }
-        return clusters;
+        final List<FlagCluster> result = List.copyOf(clusters);
+        this.clusterCache.put(flag, result);
+        return result;
     }
 
     /**

@@ -65,6 +65,7 @@ public final class BotManager {
     private final Map<UUID, ManagedBot> bots = new LinkedHashMap<>();
     private final Map<UUID, Integer> pendingDespawnTicks = new HashMap<>();
     private final AtomicInteger nameCounter = new AtomicInteger(0);
+    private volatile boolean brainlinkEnabled;
 
     public BotManager(final Path configRoot) {
         this.navMeshes = new NavMeshManager(configRoot.resolve("nav"));
@@ -82,6 +83,19 @@ public final class BotManager {
 
     public Collection<ManagedBot> bots() {
         return Collections.unmodifiableCollection(this.bots.values());
+    }
+
+    public boolean isBrainlinkEnabled() {
+        return this.brainlinkEnabled;
+    }
+
+    public void setBrainlinkEnabled(final boolean enabled) {
+        this.brainlinkEnabled = enabled;
+        if (!enabled) {
+            for (final ManagedBot entry : this.bots.values()) {
+                entry.brain().clearBrainlinkOverrides();
+            }
+        }
     }
 
     public Optional<ManagedBot> findByName(final String name) {

@@ -110,6 +110,9 @@ final class BotBrainUtilityAndFireTest {
             assertTrue(cur.hearingRange() > prev.hearingRange());
             assertTrue(cur.hurtTurnWindowTicks() > prev.hurtTurnWindowTicks());
             assertTrue(cur.hurtReactionTicks() < prev.hurtReactionTicks());
+            assertEquals(0, cur.lowLightReactionPenaltyTicks(10));
+            assertTrue(cur.lowLightReactionPenaltyTicks(5) < prev.lowLightReactionPenaltyTicks(5));
+            assertTrue(cur.lowLightReactionPenaltyTicks(2) < prev.lowLightReactionPenaltyTicks(2));
             assertTrue(cur.ambushDisciplineChance() > prev.ambushDisciplineChance());
             assertTrue(cur.gunshotHearingRange() > prev.gunshotHearingRange());
             assertTrue(cur.reloadHearingRange() > prev.reloadHearingRange());
