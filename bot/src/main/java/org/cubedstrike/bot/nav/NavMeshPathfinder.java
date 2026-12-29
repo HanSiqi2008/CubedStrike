@@ -103,8 +103,13 @@ public final class NavMeshPathfinder {
                 final double noiseMult = routeNoiseSeed == 0L
                         ? 1.0d
                         : macroSectorCostMultiplier(routeNoiseSeed, next);
+                // Mild preference (12% discount) for key CHOKE_POINT corridors so bots naturally
+                // favor contested map lanes without taking large detours.
+                final double chokeDiscount = (next.id() != goal.id() && next.flags().contains("CHOKE_POINT"))
+                        ? 0.88d
+                        : 1.0d;
                 final double tentativeG = currentG
-                        + stepDist * conn.type().costMultiplier() * noiseMult
+                        + stepDist * conn.type().costMultiplier() * noiseMult * chokeDiscount
                         + danger
                         + avoidPenalty;
                 if (tentativeG < gScore.getOrDefault(next.id(), Double.MAX_VALUE)) {

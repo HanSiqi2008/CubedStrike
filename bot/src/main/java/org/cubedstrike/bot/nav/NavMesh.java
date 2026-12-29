@@ -372,6 +372,87 @@ public final class NavMesh {
     public record SplitResult(List<NavArea> created, NavArea focus) {
     }
 
+    public record FlagCluster(
+            int colorId,
+            List<NavArea> areas,
+            double centerX,
+            double centerY,
+            double centerZ
+    ) {
+    }
+
+    /**
+     * Groups all non-AVOID areas carrying {@code flag} into connected logical spot clusters
+     * via BFS flood-fill coloring (connected by a NavConnection OR horizontally adjacent
+     * within 1.5 blocks vertically). Eliminates selection-weight bias when a single logical
+     * tactical spot spans multiple small fragmented NavAreas.
+     */
+    public List<FlagCluster> findFlagClusters(final String flag) {
+        if (flag == null || flag.isBlank()) {
+            return List.of();
+        }
+        final Map<Integer, NavArea> tagged = new LinkedHashMap<>();
+        for (final NavArea area : this.areas.values()) {
+            if (area.flags().contains(flag) && !area.flags().contains("AVOID")) {
+                tagged.put(area.id(), area);
+            }
+        }
+        if (tagged.isEmpty()) {
+            return List.of();
+        }
+        final java.util.Set<Integer> visited = new java.util.HashSet<>(tagged.size());
+        final List<FlagCluster> clusters = new ArrayList<>();
+        int nextColor = 1;
+
+        for (final NavArea seed : tagged.values()) {
+            if (!visited.add(seed.id())) {
+                continue;
+            }
+            final List<NavArea> component = new ArrayList<>();
+            final java.util.ArrayDeque<NavArea> queue = new java.util.ArrayDeque<>();
+            queue.add(seed);
+
+            while (!queue.isEmpty()) {
+                final NavArea cur = queue.poll();
+                component.add(cur);
+                for (final NavArea cand : tagged.values()) {
+                    if (visited.contains(cand.id())) {
+                        continue;
+                    }
+                    final boolean linked = cur.connectionTo(cand.id()).isPresent()
+                            || cand.connectionTo(cur.id()).isPresent();
+                    final boolean touching = Math.abs(cur.y() - cand.y()) <= 1.5d
+                            && areHorizontallyAdjacent(cur, cand);
+                    if (linked || touching) {
+                        visited.add(cand.id());
+                        queue.add(cand);
+                    }
+                }
+            }
+
+            double sumWeight = 0.0d;
+            double sumX = 0.0d;
+            double sumY = 0.0d;
+            double sumZ = 0.0d;
+            for (final NavArea a : component) {
+                final double w = Math.max(1.0d,
+                        (a.maxX() - a.minX() + 1.0d) * (a.maxZ() - a.minZ() + 1.0d));
+                sumWeight += w;
+                sumX += a.centerX() * w;
+                sumY += a.y() * w;
+                sumZ += a.centerZ() * w;
+            }
+            clusters.add(new FlagCluster(
+                    nextColor++,
+                    List.copyOf(component),
+                    sumX / sumWeight,
+                    sumY / sumWeight,
+                    sumZ / sumWeight
+            ));
+        }
+        return clusters;
+    }
+
     /**
      * Carves a single 1x1 cell {@code (cellX, cellZ)} out of {@code areaId} into its own
      * non-overlapping {@link NavArea} and partitions the remainder into up to 4 non-overlapping

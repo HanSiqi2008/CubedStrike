@@ -439,4 +439,30 @@ final class NavMeshBakerTest {
                 0.0, 1.6, 0.0, 0.0, 0.5, 20.0, lowBox);
         assertFalse(blocked.isPresent(), "Solver must abort when all trajectories collide nearby");
     }
+
+    @Test
+    void flagClustersMergeAdjacentFragmentsIntoEqualWeightClusters() {
+        // Logical spot A: 1 big area at X[0..3] Z[0..3].
+        final NavArea spotA = new NavArea(1, 0, 3, 0, 3, 0.0d, "");
+        spotA.flags().add("SNIPER_SPOT");
+
+        // Logical spot B (far away at X=20..22): 6 adjacent 1x1 fragmented areas all tagged SNIPER_SPOT.
+        final List<NavArea> all = new java.util.ArrayList<>();
+        all.add(spotA);
+        int id = 2;
+        for (int x = 20; x <= 22; x++) {
+            for (int z = 0; z <= 1; z++) {
+                final NavArea frag = new NavArea(id++, x, x, z, z, 0.0d, "");
+                frag.flags().add("SNIPER_SPOT");
+                all.add(frag);
+            }
+        }
+        final NavMesh mesh = new NavMesh("cluster_test", all);
+        final List<NavMesh.FlagCluster> clusters = mesh.findFlagClusters("SNIPER_SPOT");
+
+        assertEquals(2, clusters.size(),
+                "1 big area and 6 adjacent fragments must color into exactly 2 equal-weight clusters");
+        final int sizesSum = clusters.get(0).areas().size() + clusters.get(1).areas().size();
+        assertEquals(7, sizesSum);
+    }
 }
