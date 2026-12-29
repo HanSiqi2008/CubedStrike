@@ -35,7 +35,7 @@ public final class NeoForgeCombatActionGuard implements CombatActionGuard {
         if (!PlatformSpecializedRegistry.isActiveCombatActionGuard(this)) {
             return;
         }
-        if (!(event.getEntity() instanceof ServerPlayer player)) {
+        if (!(event.getEntity() instanceof ServerPlayer player) || player.isCreative()) {
             return;
         }
         final ItemStack stack = event.getItemStack();
@@ -51,7 +51,7 @@ public final class NeoForgeCombatActionGuard implements CombatActionGuard {
         if (!PlatformSpecializedRegistry.isActiveCombatActionGuard(this)) {
             return;
         }
-        if (!(event.getEntity() instanceof ServerPlayer player)) {
+        if (!(event.getEntity() instanceof ServerPlayer player) || player.isCreative()) {
             return;
         }
         final ItemStack stack = player.getMainHandItem();

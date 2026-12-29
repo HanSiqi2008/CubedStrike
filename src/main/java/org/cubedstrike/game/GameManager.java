@@ -1338,7 +1338,7 @@ public final class GameManager {
 
     public CombatActionResult handleCombatAction(final CombatActionContext context) {
         final ServerPlayer player = Sponge.server().player(context.playerId()).orElse(null);
-        if (player == null) {
+        if (player == null || player.gameMode().get().equals(GameModes.CREATIVE.get())) {
             return CombatActionResult.ALLOW;
         }
         final ArenaRuntime arena = this.arenaFor(player).orElse(null);

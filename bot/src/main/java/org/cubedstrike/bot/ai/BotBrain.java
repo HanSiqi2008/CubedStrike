@@ -142,6 +142,8 @@ public final class BotBrain {
     private BotPosition lastKnownEnemyPos;
     private long targetFirstSeenMs;
     private long targetLastSeenMs;
+    private int targetFirstSeenTick;
+    private int targetLastSeenTick = -1000;
     private boolean engageAimHead;
     private int engageAimSwitchTick;
     private int fireCooldownTicks;
@@ -151,6 +153,8 @@ public final class BotBrain {
     private boolean secondaryDepleted;
     private int doorInteractCooldownTicks;
     private BotPosition reloadCoverPos;
+    private Boolean reloadCoverDecision;
+    private Boolean ambushDisciplineDecision;
     private int activeThrowSlot = -1;
     private BotPosition throwTargetPos;
     private String throwIntent = "";
@@ -434,26 +438,37 @@ public final class BotBrain {
             }
         }
 
-        // 1. Server-assisted perception with fairness filters (every 2 ticks, or immediately when hit).
-        final boolean recentlyHurt = (this.bot.tickCount - this.bot.lastHurtTick()) <= 50;
+        // 1. Server-assisted perception with fairness filters (GOD scans every tick; others every 2 ticks or when hit).
+        final int hurtAge = this.bot.tickCount - this.bot.lastHurtTick();
+        final boolean recentlyHurt = hurtAge <= this.difficulty.hurtTurnWindowTicks()
+                && (this.difficulty != BotDifficulty.SIMPLE || hurtAge >= 8);
         if (recentlyHurt && this.bot.lastHurtSourcePos() != null && this.targetEnemyId == null) {
             final Vec3 hurtPos = this.bot.lastHurtSourcePos();
             this.lastKnownEnemyPos = new BotPosition(hurtPos.x, hurtPos.y, hurtPos.z);
         }
         BotPlayerSnapshot visibleEnemy = null;
-        if (!flashed && (this.tickCounter % 2 == 0 || this.targetEnemyId != null || recentlyHurt)) {
+        if (!flashed && (this.difficulty == BotDifficulty.GOD
+                || this.tickCounter % 2 == 0
+                || this.targetEnemyId != null
+                || recentlyHurt)) {
             final List<ActiveSmokeSnapshot> smokes = this.collectActiveSmokes(bridge, arena, nowMs);
             visibleEnemy = this.findVisibleEnemy(arena, self, smokes, nowMs);
         }
 
         if (visibleEnemy != null) {
-            if (!visibleEnemy.uuid().equals(this.targetEnemyId)) {
+            final boolean newTarget = !visibleEnemy.uuid().equals(this.targetEnemyId);
+            final boolean reacquiredAfterBreak = (this.tickCounter - this.targetLastSeenTick) > 6;
+            if (newTarget || reacquiredAfterBreak) {
                 this.targetEnemyId = visibleEnemy.uuid();
                 this.targetFirstSeenMs = nowMs;
-                this.engageAimSwitchTick = 0;
-                this.fireCooldownTicks = 0;
+                this.targetFirstSeenTick = this.tickCounter;
+                if (newTarget) {
+                    this.engageAimSwitchTick = 0;
+                    this.fireCooldownTicks = 0;
+                }
             }
             this.targetLastSeenMs = nowMs;
+            this.targetLastSeenTick = this.tickCounter;
             this.lastKnownEnemyPos = visibleEnemy.position();
             this.lastContactTick = this.tickCounter;
             if (this.reservedSpotKey != null) {
@@ -479,6 +494,7 @@ public final class BotBrain {
         }
 
         this.reloadCoverPos = null;
+        this.reloadCoverDecision = null;
         this.weapons.setAiming(this.bot, false);
 
         // 3. Flashed behavior: back away / hold fire until flash wears off.
@@ -619,10 +635,15 @@ public final class BotBrain {
             this.emptyReloadAttempts = 0;
         }
         this.reloadCoverPos = null;
+        this.reloadCoverDecision = null;
 
-        final float effectiveHeadBias = Mth.clamp(
-                this.difficulty.headshotBias() + this.personality.headshotBiasDelta(), 0.05f, 0.95f);
-        final float effectiveAimNoise = this.difficulty.aimNoiseDegrees()
+        final boolean isGod = this.difficulty == BotDifficulty.GOD;
+        final float effectiveHeadBias = isGod
+                ? 1.0f
+                : Mth.clamp(this.difficulty.headshotBias() + this.personality.headshotBiasDelta(), 0.05f, 0.95f);
+        final float effectiveAimNoise = isGod
+                ? 0.0f
+                : this.difficulty.aimNoiseDegrees()
                 * this.personality.aimNoiseMultiplier() * this.individualAimFactor;
         if (this.tickCounter >= this.engageAimSwitchTick) {
             this.engageAimHead = this.random.nextFloat() < effectiveHeadBias;
@@ -657,8 +678,7 @@ public final class BotBrain {
         // instead of jump-peeking or charging out the instant they hear/spot an enemy.
         final boolean holdingCamp = this.isHoldingStaticCampSpot(navMesh);
         final long engageAgeMs = Math.max(0L, nowMs - this.targetFirstSeenMs);
-        final boolean highDiff = this.difficulty == BotDifficulty.HARD
-                || this.difficulty == BotDifficulty.PROFESSIONAL;
+        final boolean highDiff = this.difficulty.isHighTier();
         final boolean jumpPeekWindow = highDiff
                 && !holdingCamp
                 && this.personality != BotPersonality.SNIPER
@@ -746,15 +766,14 @@ public final class BotBrain {
                 this.weapons.setAiming(this.bot, false);
             }
 
-            final long effectiveReactionMs = Math.round(
-                    this.difficulty.reactionTimeMs() * this.personality.reactionMultiplier());
-            final boolean reacted = (nowMs - this.targetFirstSeenMs) >= effectiveReactionMs;
+            final int requiredReactionTicks = this.difficulty.reactionTicks();
+            final boolean reacted = (this.tickCounter - this.targetFirstSeenTick) >= requiredReactionTicks;
             final float distTol = dist < 6.0d ? 7.5f : (dist < 14.0d ? 4.5f : 3.0f);
-            final float alignTol = Math.max(distTol, effectiveAimNoise * 2.2f);
+            final float alignTol = isGod ? 2.5f : Math.max(distTol, effectiveAimNoise * 2.2f);
             if (!teammateBlocking && reacted && this.aim.isAligned(targetYaw, targetPitch, alignTol)) {
                 if (this.fireCooldownTicks <= 0) {
                     this.weapons.shoot(this.bot, input.pitch, input.yaw);
-                    this.fireCooldownTicks = this.difficulty == BotDifficulty.PROFESSIONAL ? 2 : 3;
+                    this.fireCooldownTicks = this.difficulty.fireCooldownTicks();
                 } else {
                     this.fireCooldownTicks--;
                 }
@@ -836,6 +855,7 @@ public final class BotBrain {
                     case NORMAL -> 0.65d;
                     case HARD -> 0.85d;
                     case PROFESSIONAL -> 0.95d;
+                    case GOD -> 1.00d;
                 };
                 this.c4SaveForTBlastDecision = this.random.nextDouble() < saveProb;
             }
@@ -883,6 +903,7 @@ public final class BotBrain {
                         case NORMAL -> 0.55d;
                         case HARD -> 0.80d;
                         case PROFESSIONAL -> 0.95d;
+                        case GOD -> 1.00d;
                     };
                     this.c4SaveForTeammateDecision = this.random.nextDouble() < prob;
                 }
@@ -907,6 +928,7 @@ public final class BotBrain {
                         case NORMAL -> 0.60d;
                         case HARD -> 0.85d;
                         case PROFESSIONAL -> 0.95d;
+                        case GOD -> 1.00d;
                     };
                     this.c4SaveForNoTimeDecision = this.random.nextDouble() < prob;
                 }
@@ -1047,16 +1069,23 @@ public final class BotBrain {
         final boolean holdingCampSpot = this.reservedSpotKey != null
                 && (this.reservedSpotKey.contains("|SNIPER_SPOT|")
                 || this.reservedSpotKey.contains("|RAT_SPOT|"));
-        // Calm ambush discipline: if already holding a RAT_SPOT/SNIPER_SPOT, do not impulsively
-        // abandon cover to chase footsteps/lastKnownEnemyPos; stay crouched and hold the angle.
+        // Calm ambush discipline scaled by difficulty: higher-difficulty bots holding a
+        // RAT_SPOT/SNIPER_SPOT stay crouched and hold the angle instead of impulsively chasing footsteps.
         if (this.lastKnownEnemyPos != null) {
             if (holdingCampSpot && this.roundAssignedGoal != null
                     && horizontalDistSq(this.bot.getX(), this.bot.getZ(),
                     this.roundAssignedGoal.x(), this.roundAssignedGoal.z()) < 4.0d) {
-                return this.roundAssignedGoal;
+                if (this.ambushDisciplineDecision == null) {
+                    this.ambushDisciplineDecision =
+                            this.random.nextDouble() < this.difficulty.ambushDisciplineChance();
+                }
+                if (Boolean.TRUE.equals(this.ambushDisciplineDecision)) {
+                    return this.roundAssignedGoal;
+                }
             }
             return this.lastKnownEnemyPos;
         }
+        this.ambushDisciplineDecision = null;
         // T after C4 is planted: pick a nearby guard spot 4-8 blocks away from the C4 obsidian
         // instead of standing directly on top of the planted block.
         if ("T".equals(self.team())
@@ -1077,6 +1106,7 @@ public final class BotBrain {
                 case NORMAL -> 140;
                 case HARD -> 100;
                 case PROFESSIONAL -> 70;
+                case GOD -> 40;
             };
             if (ticksSinceContact >= quietThresholdTicks) {
                 final TeamIntel intel = TEAM_INTEL.get(arena.arenaName() + "|" + self.team());
@@ -1096,6 +1126,7 @@ public final class BotBrain {
                             case NORMAL -> intel.teammateDied() ? 0.55d : 0.35d;
                             case HARD -> intel.teammateDied() ? 0.75d : 0.55d;
                             case PROFESSIONAL -> intel.teammateDied() ? 0.85d : 0.70d;
+                            case GOD -> intel.teammateDied() ? 0.95d : 0.85d;
                         };
                         if (this.random.nextDouble() < rotateChance) {
                             if (this.reservedSpotKey != null) {
@@ -1866,7 +1897,7 @@ public final class BotBrain {
         final float moveYaw = AimController.computeYaw(dx, dz);
         float desiredLookYaw = moveYaw;
         if (linkType == NavLinkType.WALK
-                && (this.difficulty == BotDifficulty.HARD || this.difficulty == BotDifficulty.PROFESSIONAL)
+                && this.difficulty.isHighTier()
                 && navMesh != null
                 && horizDistSq > 2.25d) {
             final Float angleCheckYaw = this.resolveExpertPreAimYaw(navMesh, moveYaw);
@@ -1933,8 +1964,7 @@ public final class BotBrain {
                 && horizDistSq > 20.0d
                 && this.bot.onGround()
                 && !this.bot.onClimbable()
-                && (this.difficulty == BotDifficulty.HARD
-                || this.difficulty == BotDifficulty.PROFESSIONAL)) {
+                && this.difficulty.isHighTier()) {
             final double dist = Math.sqrt(horizDistSq);
             final BlockPos curHead = this.bot.blockPosition().above(2);
             final BlockPos aheadHead = BlockPos.containing(
@@ -2393,9 +2423,11 @@ public final class BotBrain {
                 final List<Double> candidateWeights = new java.util.ArrayList<>();
                 this.collectVisibleFlagYawCandidates(level, eye, navMesh, "CHOKE_POINT",
                         1.0d, 16.0d, 36.0d * 36.0d, null, candidateYaws, candidateWeights);
-                if (this.difficulty == BotDifficulty.HARD || this.difficulty == BotDifficulty.PROFESSIONAL) {
-                    final double ratWeight = this.difficulty == BotDifficulty.PROFESSIONAL ? 1.4d : 0.9d;
-                    final double sniperWeight = this.difficulty == BotDifficulty.PROFESSIONAL ? 1.2d : 0.8d;
+                if (this.difficulty.isHighTier()) {
+                    final double ratWeight = this.difficulty == BotDifficulty.GOD
+                            ? 1.8d : (this.difficulty == BotDifficulty.PROFESSIONAL ? 1.4d : 0.9d);
+                    final double sniperWeight = this.difficulty == BotDifficulty.GOD
+                            ? 1.6d : (this.difficulty == BotDifficulty.PROFESSIONAL ? 1.2d : 0.8d);
                     this.collectVisibleFlagYawCandidates(level, eye, navMesh, "RAT_SPOT",
                             ratWeight, 9.0d, 32.0d * 32.0d, null, candidateYaws, candidateWeights);
                     this.collectVisibleFlagYawCandidates(level, eye, navMesh, "SNIPER_SPOT",
@@ -2497,8 +2529,10 @@ public final class BotBrain {
             final Vec3 eye = this.bot.getEyePosition();
             final List<Float> yaws = new java.util.ArrayList<>();
             final List<Double> weights = new java.util.ArrayList<>();
-            final double ratW = this.difficulty == BotDifficulty.PROFESSIONAL ? 1.5d : 1.0d;
-            final double sniperW = this.difficulty == BotDifficulty.PROFESSIONAL ? 1.2d : 0.8d;
+            final double ratW = this.difficulty == BotDifficulty.GOD
+                    ? 1.8d : (this.difficulty == BotDifficulty.PROFESSIONAL ? 1.5d : 1.0d);
+            final double sniperW = this.difficulty == BotDifficulty.GOD
+                    ? 1.6d : (this.difficulty == BotDifficulty.PROFESSIONAL ? 1.2d : 0.8d);
             this.collectVisibleFlagYawCandidates(level, eye, navMesh, "RAT_SPOT",
                     ratW, 12.0d, 22.0d * 22.0d, moveYaw, yaws, weights);
             this.collectVisibleFlagYawCandidates(level, eye, navMesh, "SNIPER_SPOT",
@@ -2905,28 +2939,44 @@ public final class BotBrain {
                 continue;
             }
 
-            // Focus-fire weighting: strongly prefer finishing the currently engaged target
-            // or wounded enemies instead of splitting damage across multiple pushers.
+            // Difficulty-scaled focus-fire weighting: higher difficulties aggressively finish
+            // current targets and wounded enemies instead of splitting damage.
             double priorityMult = 1.0d;
             if (other.uuid().equals(this.targetEnemyId)) {
-                priorityMult *= 0.45d;
+                priorityMult *= switch (this.difficulty) {
+                    case SIMPLE -> 0.85d;
+                    case NORMAL -> 0.70d;
+                    case HARD -> 0.55d;
+                    case PROFESSIONAL -> 0.45d;
+                    case GOD -> 0.30d;
+                };
             }
-            final net.minecraft.world.entity.Entity entity = level.getEntity(other.uuid());
-            if (entity instanceof net.minecraft.world.entity.LivingEntity living && living.getHealth() < 12.0f) {
-                priorityMult *= 0.70d;
+            if (this.difficulty != BotDifficulty.SIMPLE) {
+                final net.minecraft.world.entity.Entity entity = level.getEntity(other.uuid());
+                if (entity instanceof net.minecraft.world.entity.LivingEntity living && living.getHealth() < 12.0f) {
+                    priorityMult *= switch (this.difficulty) {
+                        case SIMPLE -> 1.00d;
+                        case NORMAL -> 0.88d;
+                        case HARD -> 0.78d;
+                        case PROFESSIONAL -> 0.70d;
+                        case GOD -> 0.55d;
+                    };
+                }
             }
             final double score = distSq * priorityMult;
             if (score >= bestScore) {
                 continue;
             }
 
-            // FOV check: allow close-range hearing for non-sneaking enemies, and allow 360-degree
-            // turn-around awareness if this enemy just shot/damaged us within the last 2.5 seconds.
+            // FOV check: difficulty-scaled footstep hearing radius & hurt-turn response window.
             final float yawToEnemy = AimController.computeYaw(dx, dz);
             final float yawDiff = Math.abs(Mth.wrapDegrees(yawToEnemy - this.bot.getYRot()));
+            final double hearRange = this.difficulty.hearingRange();
             final boolean heardClose = this.difficulty.hearingEnabled()
-                    && !other.sneaking() && distSq <= 18.0d * 18.0d;
-            final boolean recentAttacker = (this.bot.tickCount - this.bot.lastHurtTick()) <= 50
+                    && !other.sneaking() && distSq <= hearRange * hearRange;
+            final int hurtAge = this.bot.tickCount - this.bot.lastHurtTick();
+            final boolean recentAttacker = hurtAge <= this.difficulty.hurtTurnWindowTicks()
+                    && (this.difficulty != BotDifficulty.SIMPLE || hurtAge >= 8)
                     && other.uuid().equals(this.bot.lastHurtAttackerId());
             if (yawDiff > halfFov && !heardClose && !recentAttacker) {
                 continue;
@@ -3058,7 +3108,10 @@ public final class BotBrain {
             final NavMesh navMesh
     ) {
         final BotInputState input = this.bot.input();
-        if (navMesh != null && this.reloadCoverPos == null) {
+        if (this.reloadCoverDecision == null) {
+            this.reloadCoverDecision = this.random.nextDouble() < this.difficulty.reloadCoverChance();
+        }
+        if (Boolean.TRUE.equals(this.reloadCoverDecision) && navMesh != null && this.reloadCoverPos == null) {
             this.reloadCoverPos = this.findCoverFromEnemy(navMesh, enemy);
         }
         if (this.reloadCoverPos != null) {
@@ -3139,6 +3192,13 @@ public final class BotBrain {
             final long nowMs
     ) {
         if (this.throwCooldownTicks > 0 || this.bot.isMiningBlock()) {
+            return false;
+        }
+        // Difficulty-scaled utility willingness: lower difficulties hesitate to deploy utility
+        // and re-check after a short delay instead of throwing grenades immediately every window.
+        if (this.difficulty.tacticalUtilityChance() < 1.0d
+                && this.random.nextDouble() >= this.difficulty.tacticalUtilityChance()) {
+            this.throwCooldownTicks = 25;
             return false;
         }
         final List<ActiveSmokeSnapshot> smokes = this.collectActiveSmokes(bridge, arena, nowMs);
@@ -3508,7 +3568,8 @@ public final class BotBrain {
             if (mateDist < 8.0d) {
                 return false;
             }
-            if (mateDist < 24.0d && this.hasLineOfSight(level, mateEye, flashPos)) {
+            if (this.difficulty != BotDifficulty.SIMPLE
+                    && mateDist < 24.0d && this.hasLineOfSight(level, mateEye, flashPos)) {
                 final net.minecraft.world.entity.Entity mateEntity = level.getEntity(other.uuid());
                 final float yawToFlash = AimController.computeYaw(
                         flashPos.x - mateEye.x, flashPos.z - mateEye.z);
@@ -3618,7 +3679,7 @@ public final class BotBrain {
     }
 
     private void refreshFireHazards() {
-        if (this.tickCounter - this.lastFireScanTick < 4) {
+        if (this.tickCounter - this.lastFireScanTick < this.difficulty.fireScanIntervalTicks()) {
             return;
         }
         this.lastFireScanTick = this.tickCounter;
@@ -3785,6 +3846,7 @@ public final class BotBrain {
             case NORMAL -> 1.5f;
             case HARD -> 0.6f;
             case PROFESSIONAL -> 0.15f;
+            case GOD -> 0.0f;
         };
     }
 
@@ -3810,6 +3872,10 @@ public final class BotBrain {
                 minLobPitch = -80.0f;
                 pitchStep = 1.5f;
             }
+            case GOD -> {
+                minLobPitch = -82.0f;
+                pitchStep = 1.0f;
+            }
             default -> {
                 minLobPitch = -60.0f;
                 pitchStep = 3.5f;
@@ -3822,6 +3888,13 @@ public final class BotBrain {
         final double bounceFactor = isMolotov ? 0.55d : 0.70d;
         final int fuseTicks = isFlash ? 58 : (isHe ? 72 : 85);
 
+        final int bankShotLevel = switch (this.difficulty) {
+            case SIMPLE -> 0;
+            case NORMAL -> 1;
+            case HARD -> 2;
+            case PROFESSIONAL, GOD -> 3;
+        };
+
         return BallisticSolver.solveBounceThrow(
                 eye.x, eye.y, eye.z,
                 target.x(), target.y() + 0.25d, target.z(),
@@ -3833,6 +3906,7 @@ public final class BotBrain {
                 fuseTicks,
                 minLobPitch,
                 pitchStep,
+                bankShotLevel,
                 (x1, y1, z1, x2, y2, z2) -> {
                     final BlockHitResult hit = level.clip(new ClipContext(
                             new Vec3(x1, y1, z1),
@@ -4033,7 +4107,7 @@ public final class BotBrain {
         this.throwPredictedLanding = null;
         this.throwTrajectory = List.of();
         this.throwHoldTicks = 0;
-        this.throwCooldownTicks = 120;
+        this.throwCooldownTicks = this.difficulty.throwCooldownTicks();
         this.equipBestWeapon();
         this.weapons.onEquipSlot(this.bot, this.bot.getInventory().selected);
     }
@@ -4052,6 +4126,8 @@ public final class BotBrain {
         this.lastKnownEnemyPos = null;
         this.targetFirstSeenMs = 0L;
         this.targetLastSeenMs = 0L;
+        this.targetFirstSeenTick = 0;
+        this.targetLastSeenTick = -1000;
         this.engageAimSwitchTick = 0;
     }
 

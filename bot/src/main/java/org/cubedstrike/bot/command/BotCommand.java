@@ -82,7 +82,7 @@ public final class BotCommand {
                                                         final BotDifficulty diff = BotDifficulty.parseOrDefault(arg3, null);
                                                         if (diff == null) {
                                                             ctx.getSource().sendFailure(Component.literal(
-                                                                    "[CSBot] 无效难度 '" + arg3 + "'，可选: simple / normal / hard / professional（或直接填数量 1..10）。"));
+                                                                    "[CSBot] 无效难度 '" + arg3 + "'，可选: simple / normal / hard / professional / god（或直接填数量 1..10）。"));
                                                             return 0;
                                                         }
                                                         return addBots(ctx.getSource(), manager, bridgeSupplier.get(),
@@ -95,7 +95,7 @@ public final class BotCommand {
                                                             final BotDifficulty diff = BotDifficulty.parseOrDefault(diffRaw, null);
                                                             if (diff == null) {
                                                                 ctx.getSource().sendFailure(Component.literal(
-                                                                        "[CSBot] 无效难度 '" + diffRaw + "'，可选: simple / normal / hard / professional。"));
+                                                                        "[CSBot] 无效难度 '" + diffRaw + "'，可选: simple / normal / hard / professional / god。"));
                                                                 return 0;
                                                             }
                                                             return addBots(ctx.getSource(), manager, bridgeSupplier.get(),
@@ -441,7 +441,7 @@ public final class BotCommand {
     ) {
         final BotDifficulty diff = BotDifficulty.parseOrDefault(level, null);
         if (diff == null) {
-            source.sendFailure(Component.literal("[CSBot] 无效难度，可选: simple / normal / hard / professional"));
+            source.sendFailure(Component.literal("[CSBot] 无效难度，可选: simple / normal / hard / professional / god"));
             return 0;
         }
         final int count = manager.setArenaDifficulty(arena, diff);

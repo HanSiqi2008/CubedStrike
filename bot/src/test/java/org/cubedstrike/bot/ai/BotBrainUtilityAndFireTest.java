@@ -73,4 +73,105 @@ final class BotBrainUtilityAndFireTest {
         assertFalse(AimController.isWithinYawCone(0.0f, 150.0f, 100.0f));
         assertFalse(AimController.isWithinYawCone(-170.0f, 10.0f, 100.0f));
     }
+
+    @Test
+    void difficultyTiersAreMonotonicAndGodIsMaxedOut() {
+        assertEquals(BotDifficulty.GOD, BotDifficulty.parseOrDefault("god", null));
+        assertEquals(BotDifficulty.GOD, BotDifficulty.parseOrDefault("MAX", null));
+        assertEquals(0L, BotDifficulty.GOD.reactionTimeMs());
+        assertEquals(8, BotDifficulty.SIMPLE.reactionTicks());
+        assertEquals(6, BotDifficulty.NORMAL.reactionTicks());
+        assertEquals(5, BotDifficulty.HARD.reactionTicks());
+        assertEquals(4, BotDifficulty.PROFESSIONAL.reactionTicks());
+        assertEquals(0, BotDifficulty.GOD.reactionTicks());
+        assertEquals(0.0f, BotDifficulty.GOD.aimNoiseDegrees());
+        assertEquals(1.0f, BotDifficulty.GOD.headshotBias());
+        assertEquals(1, BotDifficulty.GOD.fireCooldownTicks());
+        assertEquals(1, BotDifficulty.GOD.fireScanIntervalTicks());
+        assertTrue(BotDifficulty.GOD.isHighTier());
+
+        final BotDifficulty[] order = {
+                BotDifficulty.SIMPLE, BotDifficulty.NORMAL,
+                BotDifficulty.HARD, BotDifficulty.PROFESSIONAL, BotDifficulty.GOD
+        };
+        for (int i = 1; i < order.length; i++) {
+            final BotDifficulty prev = order[i - 1];
+            final BotDifficulty cur = order[i];
+            assertTrue(cur.reactionTimeMs() < prev.reactionTimeMs());
+            assertTrue(cur.fovDegrees() > prev.fovDegrees());
+            assertTrue(cur.maxTurnSpeedDegPerSec() > prev.maxTurnSpeedDegPerSec());
+            assertTrue(cur.aimNoiseDegrees() < prev.aimNoiseDegrees());
+            assertTrue(cur.headshotBias() > prev.headshotBias());
+            assertTrue(cur.fireCooldownTicks() < prev.fireCooldownTicks());
+            assertTrue(cur.throwCooldownTicks() < prev.throwCooldownTicks());
+            assertTrue(cur.tacticalUtilityChance() > prev.tacticalUtilityChance());
+            assertTrue(cur.reloadCoverChance() > prev.reloadCoverChance());
+            assertTrue(cur.fireScanIntervalTicks() < prev.fireScanIntervalTicks());
+            assertTrue(cur.hearingRange() > prev.hearingRange());
+            assertTrue(cur.hurtTurnWindowTicks() > prev.hurtTurnWindowTicks());
+            assertTrue(cur.ambushDisciplineChance() > prev.ambushDisciplineChance());
+        }
+    }
+
+    @Test
+    void ballisticSolverFindsLateralWallBankShotAroundBlockedCorner() {
+        // Enclosed L-shaped corridor (floor y=0, low ceiling y=4):
+        // Bot stands at (0, 1.62, 0), target is around a corner at (10, 0.25, 10).
+        // Direct line is blocked by a thick pillar/wall covering x in [2..8], z in [2..8],
+        // while a solid side wall at x = -4 (or z = 12) lets a bank shot bounce cleanly around the corner.
+        final BallisticSolver.RaycastCollider cornerCollider = (x1, y1, z1, x2, y2, z2) -> {
+            // Check floor y <= 0
+            if (y2 <= 0.0d && y1 > 0.0d) {
+                final double t = (0.0d - y1) / (y2 - y1);
+                return new BallisticSolver.HitInfo(
+                        x1 + (x2 - x1) * t, 0.0d, z1 + (z2 - z1) * t, 0.0d, 1.0d, 0.0d);
+            }
+            // Low ceiling at y >= 4 blocks any over-the-wall lob.
+            if (y2 >= 4.0d && y1 < 4.0d) {
+                final double t = (4.0d - y1) / (y2 - y1);
+                return new BallisticSolver.HitInfo(
+                        x1 + (x2 - x1) * t, 4.0d, z1 + (z2 - z1) * t, 0.0d, -1.0d, 0.0d);
+            }
+            // Far side wall along z = 12.0 (facing -Z) allows banking right toward (10, 0.25, 10).
+            if (z2 >= 12.0d && z1 < 12.0d) {
+                final double t = (12.0d - z1) / (z2 - z1);
+                return new BallisticSolver.HitInfo(
+                        x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, 12.0d, 0.0d, 0.0d, -1.0d);
+            }
+            // Inner corner divider blocking direct line from (0,0) to (10,10): x in [3..12], z in [3..8].
+            if (x2 >= 3.0d && x2 <= 12.0d && z2 >= 3.0d && z2 <= 8.0d) {
+                return new BallisticSolver.HitInfo(x2, y2, z2, 0.0d, 0.0d, -1.0d);
+            }
+            return null;
+        };
+
+        // Without bank-shot search (bankShotLevel = 0), direct/lob fails due to inner wall + ceiling.
+        final var noBank = BallisticSolver.solveBounceThrow(
+                0.0d, 1.62d, 0.0d,
+                10.0d, 0.25d, 10.0d,
+                BallisticSolver.DEFAULT_INITIAL_SPEED,
+                BallisticSolver.DEFAULT_GRAVITY,
+                BallisticSolver.DEFAULT_DRAG,
+                false, 0.70d, 72,
+                -80.0f, 2.0f,
+                0,
+                cornerCollider);
+        assertTrue(noBank.isEmpty(), "Direct vertical plane should be blocked by wall and ceiling");
+
+        // With bank-shot search enabled (bankShotLevel = 3), solver finds a lateral bounce off z=12.
+        final var bank = BallisticSolver.solveBounceThrow(
+                0.0d, 1.62d, 0.0d,
+                10.0d, 0.25d, 10.0d,
+                BallisticSolver.DEFAULT_INITIAL_SPEED,
+                BallisticSolver.DEFAULT_GRAVITY,
+                BallisticSolver.DEFAULT_DRAG,
+                false, 0.70d, 72,
+                -80.0f, 2.0f,
+                3,
+                cornerCollider);
+        assertTrue(bank.isPresent(), "Bank-shot search should bounce off the z=12 wall into the corner");
+        final float directYaw = AimController.computeYaw(10.0d, 10.0d);
+        assertTrue(Math.abs(AimController.wrapDegrees(bank.get().yaw() - directYaw)) >= 8.0f,
+                "Bank-shot yaw should aim away from the direct line toward the reflection wall");
+    }
 }

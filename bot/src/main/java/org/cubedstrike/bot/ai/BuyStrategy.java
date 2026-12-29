@@ -81,6 +81,7 @@ public final class BuyStrategy {
             case NORMAL -> 0.35d;
             case HARD -> 0.65d;
             case PROFESSIONAL -> 0.85d;
+            case GOD -> 0.95d;
         };
         final boolean ecoSave = !hasPrimaryWeapon
                 && !savingForAwp
@@ -149,6 +150,7 @@ public final class BuyStrategy {
                 case NORMAL -> 0.50d;
                 case HARD -> 0.75d;
                 case PROFESSIONAL -> 0.90d;
+                case GOD -> 1.00d;
             };
             if (random.nextDouble() < defuserChance) {
                 final ShopCatalogItem defuser = findBestAffordable(catalog, "SPECIAL", budget);
@@ -159,16 +161,27 @@ public final class BuyStrategy {
             }
         }
 
-        // 6. Utility (throwables) for HARD/PROFESSIONAL or SUPPORT/LURKER bots with spare money.
+        // 6. Utility (throwables) scaled by difficulty (GOD stocks up to 3 grenades if affordable).
         if (!ecoSave && (difficulty.useUtility() || role == BotPersonality.SUPPORT || role == BotPersonality.LURKER)
                 && budget >= 300) {
-            final int utilBudget = budget;
-            final List<ShopCatalogItem> utils = catalog.stream()
-                    .filter(item -> item.inventoryType().equalsIgnoreCase("THROWABLE"))
-                    .filter(item -> item.price() <= utilBudget)
-                    .toList();
-            if (!utils.isEmpty()) {
-                chosen.add(utils.get(random.nextInt(utils.size())).id());
+            final int maxGrenades = switch (difficulty) {
+                case SIMPLE, NORMAL -> 1;
+                case HARD -> 1;
+                case PROFESSIONAL -> 2;
+                case GOD -> 3;
+            };
+            for (int g = 0; g < maxGrenades && budget >= 300; g++) {
+                final int utilBudget = budget;
+                final List<ShopCatalogItem> utils = catalog.stream()
+                        .filter(item -> item.inventoryType().equalsIgnoreCase("THROWABLE"))
+                        .filter(item -> item.price() <= utilBudget)
+                        .toList();
+                if (utils.isEmpty()) {
+                    break;
+                }
+                final ShopCatalogItem picked = utils.get(random.nextInt(utils.size()));
+                chosen.add(picked.id());
+                budget -= picked.price();
             }
         }
 
