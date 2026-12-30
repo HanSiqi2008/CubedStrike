@@ -235,8 +235,29 @@ public final class CsBotPlayer extends ServerPlayer {
         // Apply virtual inputs BEFORE doTick() so LivingEntity#aiStep() (invoked inside doTick())
         // executes travel(), jumpFromGround(), gravity, collisions, and pushEntities() ONCE per tick
         // at exact vanilla player speed.
+        final double prevX = this.getX();
+        final double prevY = this.getY();
+        final double prevZ = this.getZ();
         this.applyBotInputs();
         this.doTick();
+        if (!this.isAlive()) {
+            return;
+        }
+        // Vanilla ServerPlayer overrides checkFallDamage() to a no-op and instead relies on
+        // ServerGamePacketListenerImpl#handleMovePlayer calling doCheckFallDamage(). Because
+        // fake players have no client sending move packets, drive doCheckFallDamage() here.
+        if (this.frozen || this.gameMode.getGameModeForPlayer() == GameType.SPECTATOR) {
+            this.resetFallDistance();
+        } else {
+            final double moveDx = this.getX() - prevX;
+            final double moveDy = this.getY() - prevY;
+            final double moveDz = this.getZ() - prevZ;
+            if (Math.abs(moveDy) > 10.0d || Math.abs(moveDx) > 10.0d || Math.abs(moveDz) > 10.0d) {
+                this.resetFallDistance();
+            } else {
+                this.doCheckFallDamage(moveDx, moveDy, moveDz, this.onGround());
+            }
+        }
         if (!this.isAlive()) {
             return;
         }

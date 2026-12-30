@@ -996,10 +996,11 @@ public final class BotBrain {
             this.engageAimHead = this.random.nextFloat() < effectiveHeadBias;
             this.engageAimSwitchTick = this.tickCounter + 12;
         }
-        final double targetYOffset = this.engageAimHead
-                ? (enemy.sneaking() ? 1.25d : 1.55d)
-                : (enemy.sneaking() ? 0.90d : 1.15d);
-        final double dy = (enemy.y() + targetYOffset) - this.bot.getEyeY();
+        final ServerLevel engageLevel = this.bot.serverLevel();
+        final double targetAimY = this.engageAimHead
+                ? resolvePlayerHeadY(engageLevel, enemy)
+                : resolvePlayerChestY(engageLevel, enemy);
+        final double dy = targetAimY - this.bot.getEyeY();
 
         final float targetYaw = AimController.computeYaw(dx, dz);
         final float targetPitch = AimController.computePitch(dx, dy, dz);
@@ -1022,7 +1023,7 @@ public final class BotBrain {
         // Friendly-fire safety: check if a living teammate is directly in our line of fire.
         // If so, hold fire and strafe sideways to clear the lane instead of shooting teammates.
         final float clearStrafeDir = this.teammateBlockingFireStrafe(
-                arena, self, enemy.x(), enemy.y() + targetYOffset, enemy.z());
+                arena, self, enemy.x(), targetAimY, enemy.z());
         final boolean teammateBlocking = clearStrafeDir != 0.0f;
 
         // Movement during combat driven by difficulty + personality archetype.
@@ -2607,12 +2608,14 @@ public final class BotBrain {
                     waypointZ = step.z();
                 }
             } else if ((linkType == NavLinkType.DROP || linkType == NavLinkType.JUMP) && targetArea != null) {
-                // Pull DROP/JUMP waypoints slightly inside targetArea so bots walk cleanly off ledges
-                // or jump solidly onto raised platforms instead of stalling on the shared portal edge.
-                final double innerMinX = targetArea.minX() + 0.5d;
-                final double innerMaxX = targetArea.maxX() + 0.5d;
-                final double innerMinZ = targetArea.minZ() + 0.5d;
-                final double innerMaxZ = targetArea.maxZ() + 0.5d;
+                // Pull DROP/JUMP waypoints well inside targetArea so the bot's trailing foot
+                // (0.30 half-width) clears the upper ledge cleanly instead of snagging on the rim.
+                final double inset = (linkType == NavLinkType.DROP && this.bot.getY() > targetArea.y() + 0.85d)
+                        ? 0.85d : 0.5d;
+                final double innerMinX = Math.min(targetArea.centerX(), targetArea.minX() + inset);
+                final double innerMaxX = Math.max(targetArea.centerX(), targetArea.maxX() + 1.0d - inset);
+                final double innerMinZ = Math.min(targetArea.centerZ(), targetArea.minZ() + inset);
+                final double innerMaxZ = Math.max(targetArea.centerZ(), targetArea.maxZ() + 1.0d - inset);
                 waypointX = Mth.clamp(step.x(), innerMinX, innerMaxX);
                 waypointY = targetArea.y();
                 waypointZ = Mth.clamp(step.z(), innerMinZ, innerMaxZ);
@@ -2626,7 +2629,7 @@ public final class BotBrain {
         final double dx = waypointX - this.bot.getX();
         final double dz = waypointZ - this.bot.getZ();
         final double horizDistSq = dx * dx + dz * dz;
-        if (isFinalStep && horizDistSq < 0.45d) {
+        if (isFinalStep && horizDistSq < 0.45d && Math.abs(this.bot.getY() - waypointY) <= 1.2d) {
             input.resetMovement();
             // Auto-crouch when holding a hand-authored RAT_SPOT (off-angle camp spot).
             if (navMesh != null) {
@@ -2794,7 +2797,12 @@ public final class BotBrain {
         final boolean jumpForLink = isGapJump
                 ? (this.bot.onGround() && (gapAhead || (waypointY > this.bot.getY() + 0.35d && horizDistSq <= 2.25d)))
                 : (linkType == NavLinkType.JUMP);
+        final boolean dropRimUnstick = linkType == NavLinkType.DROP
+                && this.bot.onGround()
+                && this.bot.getY() > waypointY + 0.85d
+                && this.bot.stuckTicks() >= 4;
         input.jumping = jumpForLink
+                || dropRimUnstick
                 || sprintJump
                 || this.bot.isInWater()
                 || (linkType != NavLinkType.WALK && linkType != NavLinkType.JUMP
@@ -3929,8 +3937,8 @@ public final class BotBrain {
                 continue;
             }
 
-            final Vec3 targetHead = new Vec3(other.x(), other.y() + (other.sneaking() ? 1.25d : 1.55d), other.z());
-            final Vec3 targetChest = new Vec3(other.x(), other.y() + 1.0d, other.z());
+            final Vec3 targetHead = new Vec3(other.x(), resolvePlayerHeadY(level, other), other.z());
+            final Vec3 targetChest = new Vec3(other.x(), resolvePlayerChestY(level, other), other.z());
 
             // Point-blank contact (<= 2.4m): players standing right next to each other inside
             // smoke can still see silhouettes and engage instead of blindly ignoring each other.
@@ -4096,7 +4104,7 @@ public final class BotBrain {
             final BotPlayerSnapshot enemy
     ) {
         final ServerLevel level = this.bot.serverLevel();
-        final Vec3 enemyEye = new Vec3(enemy.x(), enemy.y() + 1.55d, enemy.z());
+        final Vec3 enemyEye = new Vec3(enemy.x(), resolvePlayerHeadY(this.bot.serverLevel(), enemy), enemy.z());
         BotPosition best = null;
         double bestDistSq = Double.MAX_VALUE;
         for (final org.cubedstrike.bot.nav.NavArea area : navMesh.areas()) {
@@ -4784,7 +4792,7 @@ public final class BotBrain {
                     || !other.team().equals(self.team())) {
                 continue;
             }
-            final Vec3 mateEye = new Vec3(other.x(), other.y() + 1.55d, other.z());
+            final Vec3 mateEye = new Vec3(other.x(), resolvePlayerHeadY(level, other), other.z());
             final double mateDist = mateEye.distanceTo(flashPos);
             if (mateDist < 8.0d) {
                 return false;
@@ -5900,6 +5908,32 @@ public final class BotBrain {
         this.targetLastSeenTick = -1000;
         this.targetLightPenaltyTicks = 0;
         this.engageAimSwitchTick = 0;
+    }
+
+    private static double resolvePlayerHeadY(
+            final ServerLevel level,
+            final BotPlayerSnapshot target
+    ) {
+        if (level != null && target != null) {
+            final net.minecraft.world.entity.Entity e = level.getEntity(target.uuid());
+            if (e instanceof net.minecraft.world.entity.LivingEntity living && living.isAlive()) {
+                return living.getEyeY() - 0.05d * living.getScale();
+            }
+        }
+        return target == null ? 0.0d : target.y() + (target.sneaking() ? 1.25d : 1.55d);
+    }
+
+    private static double resolvePlayerChestY(
+            final ServerLevel level,
+            final BotPlayerSnapshot target
+    ) {
+        if (level != null && target != null) {
+            final net.minecraft.world.entity.Entity e = level.getEntity(target.uuid());
+            if (e instanceof net.minecraft.world.entity.LivingEntity living && living.isAlive()) {
+                return living.getBoundingBox().minY + living.getBbHeight() * 0.62d;
+            }
+        }
+        return target == null ? 0.0d : target.y() + (target.sneaking() ? 0.90d : 1.15d);
     }
 
     private static BotPlayerSnapshot findPlayer(final ArenaBotSnapshot arena, final UUID id) {
