@@ -216,6 +216,14 @@ public final class BotCommand {
                                 .executes(ctx -> giveNavTool(ctx.getSource(), manager, "select")))
                         .then(Commands.literal("split")
                                 .executes(ctx -> giveNavTool(ctx.getSource(), manager, "split"))))
+                .then(Commands.literal("analyze")
+                        .executes(ctx -> analyzeNav(ctx.getSource(), manager, bridgeSupplier.get(), null, false))
+                        .then(Commands.argument("arena", StringArgumentType.word())
+                                .executes(ctx -> analyzeNav(ctx.getSource(), manager, bridgeSupplier.get(),
+                                        StringArgumentType.getString(ctx, "arena"), false))
+                                .then(Commands.literal("preview")
+                                        .executes(ctx -> analyzeNav(ctx.getSource(), manager, bridgeSupplier.get(),
+                                                StringArgumentType.getString(ctx, "arena"), true)))))
                 // /csbot nav bake [arena]
                 .then(Commands.literal("bake")
                         .executes(ctx -> bakeNav(ctx.getSource(), manager, bridgeSupplier.get(), null))
@@ -783,6 +791,40 @@ public final class BotCommand {
         return 0;
     }
 
+    private static String pointSummary(NavMesh mesh) {
+        final var counts = new java.util.TreeMap<String, Integer>();
+        for (var point : mesh.points()) counts.merge(point.type(), 1, Integer::sum);
+        return mesh.points().size() + " 个战术点 " + counts;
+    }
+
+    private static int analyzeNav(CommandSourceStack source, BotManager manager, BotHostBridge bridge,
+                                  String explicitArena, boolean preview) {
+        if (bridge == null) {
+            source.sendFailure(Component.literal("[CSBot] 主插件桥接未就绪"));
+            return 0;
+        }
+        String arena = resolveArenaName(source, manager, bridge, explicitArena);
+        if (arena == null) return 0;
+        var snapshot = bridge.arenaSnapshot(arena);
+        var level = snapshot.flatMap(s -> manager.resolveArenaLevel(source.getServer(), s));
+        if (level.isEmpty()) {
+            source.sendFailure(Component.literal("[CSBot] 竞技场不存在或世界未加载"));
+            return 0;
+        }
+        try {
+            final long start = System.currentTimeMillis();
+            var result = manager.navMeshes().analyze(level.get(), snapshot.orElseThrow(), preview);
+            if (!preview) manager.navEditors().notifyMeshChanged(arena);
+            source.sendSuccess(() -> Component.literal("[CSBot] " + arena
+                    + (preview ? " 预览，未保存 " : " 已保存 ") + pointSummary(result.mesh())
+                    + "，耗时 " + (System.currentTimeMillis()-start) + " ms"), false);
+            return 1;
+        } catch (IOException e) {
+            source.sendFailure(Component.literal("[CSBot] 分析失败 " + e.getMessage()));
+            return 0;
+        }
+    }
+
     private static int bakeNav(
             final CommandSourceStack source,
             final BotManager manager,
@@ -820,7 +862,8 @@ public final class BotCommand {
                     .orElse("");
             source.sendSuccess(() -> Component.literal(
                     "[CSBot] 导航网格烘焙完成: " + arena + " (" + result.mesh().areaCount()
-                            + " 个区域, 耗时 " + elapsed + " ms" + backupNote + ")"), false);
+                            + " 个区域, 剔除 " + result.rejectedLinks() + " 条连接, "
+                            + pointSummary(result.mesh()) + ", 耗时 " + elapsed + " ms" + backupNote + ")"), false);
             return 1;
         } catch (final IOException error) {
             source.sendFailure(Component.literal("[CSBot] 导航网格烘焙/保存失败: " + error.getMessage()));

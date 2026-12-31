@@ -34,7 +34,7 @@ public final class NavMeshManager {
     private static final Logger LOGGER = LoggerFactory.getLogger(NavMeshManager.class);
     private static final double MIN_PLAYER_CLEARANCE = 0.62d;
 
-    public record BakeResult(NavMesh mesh, Optional<Path> backupFile) {
+    public record BakeResult(NavMesh mesh, Optional<Path> backupFile, int rejectedLinks) {
     }
 
     public record FloodFillResult(List<NavArea> addedAreas, int bridgedConnections, String diagnostic) {
@@ -88,7 +88,10 @@ public final class NavMeshManager {
             final ServerLevel level,
             final ArenaBotSnapshot snapshot
     ) throws IOException {
-        final Optional<Path> backup = this.backupIfExists(snapshot.arenaName());
+        final Optional<NavMesh> previous = this.get(snapshot.arenaName());
+        if (previous.isEmpty() && Files.exists(fileFor(snapshot.arenaName()))) {
+            throw new IOException("旧导航文件无法读取，已取消覆盖");
+        }
         final List<NavMeshBaker.SeedPoint> seeds = collectSeeds(snapshot);
         final NavMeshBaker.WalkabilitySampler sampler = createLevelSampler(level);
         final List<NavMeshBaker.BombSiteZone> bombSites = collectBombSites(snapshot);
@@ -99,10 +102,42 @@ public final class NavMeshManager {
                 NavMeshBaker.DEFAULT_MAX_CELLS,
                 bombSites
         );
+        if (mesh.areaCount() == 0) throw new IOException("未烘焙出可行走区域，已保留旧图");
         applyTacticalTags(mesh, snapshot);
-        this.loaded.put(snapshot.arenaName(), mesh);
-        NavMeshCodec.save(mesh, this.fileFor(snapshot.arenaName()));
-        return new BakeResult(mesh, backup);
+        previous.ifPresent(mesh::inheritAnnotations);
+        final int rejected = TraversalCheck.prune(mesh, (x, y, z) ->
+                !level.getBlockCollisions(null, new AABB(x-0.299, y+0.001, z-0.299,
+                        x+0.299, y+1.799, z+0.299)).iterator().hasNext());
+        return analyzeAndSave(level, mesh, rejected, false);
+    }
+
+    public BakeResult analyze(ServerLevel level, ArenaBotSnapshot snapshot, boolean preview) throws IOException {
+        NavMesh mesh = get(snapshot.arenaName()).orElseThrow(() -> new IOException("请先烘焙导航网格"));
+        if (mesh.areaCount() == 0) throw new IOException("导航网格为空");
+        return analyzeAndSave(level, mesh, 0, preview);
+    }
+
+    private BakeResult analyzeAndSave(ServerLevel level, NavMesh mesh, int rejected, boolean preview)
+            throws IOException {
+        if (mesh.areasWithFlag("CT_SPAWN").isEmpty() || mesh.areasWithFlag("T_SPAWN").isEmpty()) {
+            throw new IOException("缺少 CT_SPAWN 或 T_SPAWN，已取消写入");
+        }
+        // World reads stay on the server thread. Never publish partial results to active bots.
+        final String arena = mesh.arenaName();
+        final var points = TacticalAnalyzer.analyze(mesh, (x,y,z,u,v,w) ->
+                level.clip(new net.minecraft.world.level.ClipContext(
+                        new net.minecraft.world.phys.Vec3(x,y,z), new net.minecraft.world.phys.Vec3(u,v,w),
+                        net.minecraft.world.level.ClipContext.Block.COLLIDER,
+                        net.minecraft.world.level.ClipContext.Fluid.NONE,
+                        net.minecraft.world.phys.shapes.CollisionContext.empty())).getType()
+                        != net.minecraft.world.phys.HitResult.Type.MISS);
+        final NavMesh next = new NavMesh(arena, List.copyOf(mesh.areas()));
+        next.replacePoints(points);
+        if (preview) return new BakeResult(next, Optional.empty(), rejected);
+        final Optional<Path> backup = backupIfExists(arena);
+        NavMeshCodec.save(next, fileFor(arena));
+        loaded.put(arena, next);
+        return new BakeResult(next, backup, rejected);
     }
 
     /**
