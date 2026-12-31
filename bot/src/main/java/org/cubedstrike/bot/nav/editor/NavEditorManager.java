@@ -115,6 +115,10 @@ public final class NavEditorManager {
                 return;
             }
             player.resetFallDistance();
+            session.markerPoint = p;
+            session.markerWorld = player.serverLevel().dimension();
+            session.markerStart = this.tickCounter;
+            NavPacketRenderer.tickMarker(player, session, this.tickCounter);
             player.sendSystemMessage(Component.literal("§b已传送 " + previous.label() + "\n"
                     + new AreaQuery(previous.area(), 0).panels(mesh).get(previous.index()+1)));
         }
@@ -504,8 +508,12 @@ public final class NavEditorManager {
         this.tickCounter++;
         // A held tool must work even before the first /nav show or click.
         if (bridge == null) {
-            sessions.forEach((id, session) ->
-                    NavPacketRenderer.clearQuery(server.getPlayerList().getPlayer(id), session));
+            sessions.forEach((id, session) -> {
+                var viewer = server.getPlayerList().getPlayer(id);
+                NavPacketRenderer.clearQuery(viewer, session);
+                NavPacketRenderer.clearMarker(viewer, session);
+                session.querySelection = null;
+            });
             return;
         }
         for (ServerPlayer online : server.getPlayerList().getPlayers()) {
@@ -538,6 +546,7 @@ public final class NavEditorManager {
                 this.sessions.remove(entry.getKey());
                 continue;
             }
+            NavPacketRenderer.tickMarker(viewer, session, this.tickCounter);
             final boolean holdingSplitTool = this.isSplitTool(viewer.getMainHandItem());
             final boolean holdingQuery = isQueryTool(viewer.getMainHandItem())
                     && bridge.hasPermission(viewer.getUUID(), org.cubedstrike.bot.command.BotCommand.PERM_MANAGEMENT);
@@ -620,6 +629,7 @@ public final class NavEditorManager {
             NavPacketRenderer.clearMemory(viewer, entry.getValue());
             NavPacketRenderer.clearSplitPreview(viewer, entry.getValue());
             NavPacketRenderer.clearQuery(viewer, entry.getValue());
+            NavPacketRenderer.clearMarker(viewer, entry.getValue());
         }
         this.sessions.clear();
     }

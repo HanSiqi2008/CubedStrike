@@ -38,6 +38,10 @@ public final class NavEditorSession {
     final List<Integer> queryIds = new ArrayList<>(1);
     int queryArea = -1;
     PointCursor querySelection;
+    final List<Integer> markerIds = new ArrayList<>(2);
+    org.cubedstrike.bot.nav.TacticalPoint markerPoint;
+    net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> markerWorld;
+    int markerStart;
     long queryRevision = -1;
     List<String> queryPanels = List.of();
     net.minecraft.world.phys.Vec3 queryPosition;

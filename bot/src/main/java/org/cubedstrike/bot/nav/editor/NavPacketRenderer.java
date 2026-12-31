@@ -164,6 +164,36 @@ public final class NavPacketRenderer {
         }
     }
 
+    static void clearMarker(ServerPlayer viewer, NavEditorSession session) {
+        if (viewer != null && viewer.connection != null) trimPool(viewer, session.markerIds, 0);
+        session.markerIds.clear();
+        session.markerWorld = null;
+        session.markerPoint = null;
+    }
+
+    static void tickMarker(ServerPlayer viewer, NavEditorSession session, int tick) {
+        var p = session.markerPoint;
+        if (p == null) return;
+        int age = tick - session.markerStart;
+        if (age >= 100 || !viewer.serverLevel().dimension().equals(session.markerWorld)) {
+            clearMarker(viewer, session);
+            return;
+        }
+        if (age % 5 != 0) return;
+        boolean alternate = (age / 5) % 2 != 0;
+        // Both shapes use the same pool. Keep the facing bar below eye level.
+        int[] cursors = {0, 0};
+        upsertCube(viewer, viewer.serverLevel(), p.x(), p.y()+0.18, p.z(), 0.36f,
+                alternate ? "minecraft:lime_concrete" : "minecraft:cyan_concrete",
+                alternate ? 0x88FF22 : 0x00FFFF, session.markerIds, cursors);
+        cursors[0] = cursors[1];
+        var dir = Vec3.directionFromRotation(p.pitch(), p.yaw());
+        upsertSegment(viewer, viewer.serverLevel(), p.x(), p.y()+0.18, p.z(),
+                p.x()+dir.x*2.0, p.y()+0.18+dir.y*2.0, p.z()+dir.z*2.0, 0.085f,
+                alternate ? "minecraft:orange_concrete" : "minecraft:yellow_concrete",
+                alternate ? 0xFF8800 : 0xFFFF22, session.markerIds, cursors);
+    }
+
     static void clearQuery(ServerPlayer viewer, NavEditorSession session) {
         if (viewer != null && viewer.connection != null) {
             trimPool(viewer, session.queryIds, 0);
