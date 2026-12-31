@@ -134,7 +134,9 @@ public final class BotBrain {
     private int pathIndex;
     private BotPosition currentGoal;
     private final Map<Integer, Double> localAreaPenalties = new HashMap<>();
-    private final Map<Integer, Integer> ladderVisitTick = new HashMap<>();
+    private int ladderTarget = -1;
+    private double ladderRemaining;
+    private int ladderProgressTick;
     private int pathReplanCooldown;
     private int conservativeNavTicks;
     private int stuckEscapeTicks;
@@ -430,7 +432,7 @@ public final class BotBrain {
                 this.liveTicks = 0;
                 this.buyRetryCooldown = 0;
                 this.localAreaPenalties.clear();
-                this.ladderVisitTick.clear();
+                this.ladderTarget = -1;
                 this.stuckEscapeTicks = 0;
                 this.consecutiveGoalStucks = 0;
                 this.stuckEscapeTarget = null;
@@ -904,6 +906,10 @@ public final class BotBrain {
         final double x = this.ledge.correctionX(this.bot.getX(), velocity.x);
         final double z = this.ledge.correctionZ(this.bot.getZ(), velocity.z);
         this.applyWorldMoveInput(x, z, input, (float) Math.min(1.0d, Math.hypot(x, z) * 12.0d));
+        if (step.linkType() == NavLinkType.DROP && this.bot.onGround() && this.bot.horizontalCollision) {
+            this.handleDynamicObstacleAhead(step.x() - this.bot.getX(), step.z() - this.bot.getZ(), input);
+            if (input.jumping) this.ledge.reset();
+        }
         return true;
     }
 
@@ -980,6 +986,7 @@ public final class BotBrain {
                 ? this.currentPath.get(this.pathIndex).linkType()
                 : null;
         final boolean onActiveLadderStep = activeStepType == NavLinkType.LADDER;
+        if (!onActiveLadderStep) ladderTarget = -1;
         final boolean onActiveDropStep = activeStepType == NavLinkType.DROP;
 
         // Trigger immediate replan if knocked significantly off the vertical plane of the current step,
@@ -1032,7 +1039,7 @@ public final class BotBrain {
                 if (step.linkType() == NavLinkType.LADDER) {
                     final org.cubedstrike.bot.nav.NavArea stepArea =
                             navMesh == null ? null : navMesh.area(step.targetAreaId());
-                    reached = stepArea != null
+                    reached = stepArea != null && Math.abs(this.bot.getY() - stepArea.y()) < 0.4
                             && stepArea.contains(this.bot.getX(), this.bot.getY(), this.bot.getZ());
                 } else if (step.linkType() == NavLinkType.DROP || step.linkType() == NavLinkType.JUMP) {
                     final org.cubedstrike.bot.nav.NavArea stepArea =
@@ -1075,23 +1082,20 @@ public final class BotBrain {
             final org.cubedstrike.bot.nav.NavArea targetArea =
                     navMesh == null ? null : navMesh.area(step.targetAreaId());
             if (linkType == NavLinkType.LADDER) {
-                // Detect ladder climb-and-fall loops: if we re-enter the same ladder step
-                // within 25 seconds (500 ticks) after previously starting it, penalize this
-                // ladder area heavily for the rest of the round so the bot takes stairs/ramps.
-                final Integer prevTick = this.ladderVisitTick.get(step.targetAreaId());
-                if (prevTick != null && (this.tickCounter - prevTick) > 30
-                        && (this.tickCounter - prevTick) < 500
-                        && Math.abs(this.bot.getY() - step.y()) > 1.0d) {
-                    this.localAreaPenalties.merge(step.targetAreaId(), 150.0d, Double::sum);
+                // Only penalize a stalled link. Long continuous descents are not re-entries.
+                double remaining = Math.abs(step.y() - this.bot.getY());
+                if (ladderTarget != step.targetAreaId() || remaining < ladderRemaining - 0.2
+                        || !this.bot.onClimbable()) {
+                    ladderTarget = step.targetAreaId();
+                    ladderRemaining = remaining;
+                    ladderProgressTick = this.tickCounter;
+                } else if (this.tickCounter - ladderProgressTick > 45) {
+                    this.localAreaPenalties.merge(ladderTarget, 150.0d, Double::sum);
                     this.currentPath = List.of();
-                    this.ladderVisitTick.put(step.targetAreaId(), this.tickCounter);
+                    ladderTarget = -1;
                     input.resetMovement();
                     return;
                 }
-                if (prevTick == null || (this.tickCounter - prevTick) >= 500) {
-                    this.ladderVisitTick.put(step.targetAreaId(), this.tickCounter);
-                }
-
                 // Dedicated ladder traversal: steer to ladder column center while climbing,
                 // then step onto the CLOSEST point of targetArea (not distant center) so we
                 // never step sideways off a narrow ledge and fall back down.
@@ -1133,7 +1137,7 @@ public final class BotBrain {
         final double dz = waypointZ - this.bot.getZ();
         final double horizDistSq = dx * dx + dz * dz;
         final boolean crossing = linkType == NavLinkType.JUMP || linkType == NavLinkType.DROP;
-        if (!crossing && isFinalStep && horizDistSq < 0.45d && Math.abs(this.bot.getY() - waypointY) <= 1.2d) {
+        if (!crossing && linkType != NavLinkType.LADDER && isFinalStep && horizDistSq < 0.45d && Math.abs(this.bot.getY() - waypointY) <= 1.2d) {
             input.resetMovement();
             // Auto-crouch when holding a hand-authored RAT_SPOT (off-angle camp spot).
             if (navMesh != null) {
@@ -1147,6 +1151,17 @@ public final class BotBrain {
             return;
         }
 
+        if (linkType == NavLinkType.LADDER && waypointY < this.bot.getY() - 0.35d) {
+            // Vanilla converts horizontal collisions on a ladder into upward velocity.
+            input.resetMovement();
+            if (!this.bot.onClimbable() || this.bot.onGround()) {
+                this.applyWorldMoveInput(dx, dz, input, 0.65f);
+            } else {
+                Vec3 v = this.bot.getDeltaMovement();
+                this.bot.setDeltaMovement(0, Math.min(0, v.y), 0);
+            }
+            return;
+        }
         final float moveYaw = AimController.computeYaw(dx, dz);
         float desiredLookYaw = moveYaw;
         final int navHurtAge = this.bot.tickCount - this.bot.lastHurtTick();
@@ -1245,6 +1260,12 @@ public final class BotBrain {
         if (crossing) {
             final boolean gap = BotNavigationMotor.isLedgeGapAhead(this.bot, moveLevel, steerX, steerZ);
             final double rise = waypointY - this.bot.getY();
+            if (linkType == NavLinkType.DROP && this.bot.onGround() && !gap) {
+                input.resetMovement();
+                this.applyWorldMoveInput(steerX, steerZ, input, 1.0f);
+                this.handleDynamicObstacleAhead(dx, dz, input);
+                if (input.jumping) return;
+            }
             final var phase = this.ledge.begin(linkType, this.tickCounter, this.bot.onGround(),
                     gap, rise, horizDist, waypointX, waypointZ);
             input.resetMovement();
@@ -1298,13 +1319,11 @@ public final class BotBrain {
             if (waypointY > this.bot.getY() + 0.2d) {
                 input.jumping = true;
                 input.forwardImpulse = horizDistSq > 0.04d ? 0.85f : 0.35f;
-            } else if (waypointY < this.bot.getY() - 0.35d) {
-                input.jumping = false;
-                input.forwardImpulse = horizDistSq > 0.04d ? 0.65f : 0.0f;
             } else {
-                input.jumping = this.bot.onClimbable();
-                input.forwardImpulse = 1.0f;
+                input.jumping = false;
+                this.applyWorldMoveInput(dx, dz, input, 1.0f);
             }
+            return;
         } else if (this.bot.onClimbable()) {
             if (waypointY > this.bot.getY() + 0.4d) {
                 input.jumping = true;
