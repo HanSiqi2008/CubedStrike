@@ -15,6 +15,13 @@ record AreaQuery(NavArea area, double distance) {
         return hit == null ? null : new AreaQuery(hit, (hit.y() + 0.06 - y) / dy);
     }
 
+    private static boolean utility(TacticalPoint p) {
+        return switch (p.type()) {
+            case "SMOKE_SPOT", "FLASH_SPOT", "HE_SPOT", "MOLOTOV_SPOT" -> true;
+            default -> false;
+        };
+    }
+
     // Display 0 and displays 1..N also form the chat transcript in the same order.
     List<String> panels(NavMesh mesh) {
         var rows = new ArrayList<String>();
@@ -31,15 +38,23 @@ record AreaQuery(NavArea area, double distance) {
             info.append(String.format(Locale.ROOT, "\n§7→ §f#%d %s (%.2f, %.2f, %.2f)",
                     c.targetAreaId(), c.type(), c.portalX(), c.portalY(), c.portalZ()));
         }
+        // Impact anchors belong to the destination. Reverse links are informational only.
+        for (var target : mesh.points()) {
+            if (utility(target) && target.watchAreas().contains(area.id())) {
+                info.append(String.format(Locale.ROOT, "\n§b投掷目标 §f%s → #%d (%.2f, %.2f, %.2f)",
+                        target.type(), target.areaId(), target.x(), target.y(), target.z()));
+            }
+        }
         rows.add(info.toString());
         for (TacticalPoint p : points) {
             rows.add(String.format(Locale.ROOT,
-                    "§d[%d] %s\n§f%s %s %s\n%.2f, %.2f, %.2f\n朝向 %.1f° / %.1f°"
+                    "§d[%d] %s\n§f%s %s %s\n%s%.2f, %.2f, %.2f\n朝向 %.1f° / %.1f°"
                     + "\n§e评分 %.2f  掩护 %.2f\n§f视距 %.1f  撤退 %s\n§b%s\n§f%s",
                     rows.size(), p.type(), p.generated() ? "自动" : "手动", p.team(), p.crouch() ? "蹲" : "站",
+                    utility(p) ? "投掷目标 #" + p.areaId() + "\n" : "",
                     p.x(), p.y(), p.z(), p.yaw(), p.pitch(), p.score(), p.cover(), p.sightRange(),
                     p.escapeArea() < 0 ? "无" : "#" + p.escapeArea(),
-                    p.type().matches("(SMOKE|FLASH|HE|MOLOTOV)_SPOT") ? "投掷来源" : "观察区域", p.watchAreas()));
+                    utility(p) ? "投掷来源" : "观察区域", p.watchAreas()));
         }
         return List.copyOf(rows);
     }

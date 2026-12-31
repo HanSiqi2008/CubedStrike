@@ -45,6 +45,22 @@ class AreaQueryTest {
     }
 
     @Test
+    void utilityReportsBothEndsWithoutCountingTargetsTwice() {
+        var from = new NavArea(132, 0, 2, 0, 2, 80, "");
+        var to = new NavArea(3, 10, 12, 0, 2, 80, "");
+        var mesh = new NavMesh("test", List.of(from, to));
+        mesh.replacePoints(List.of(new TacticalPoint("SMOKE_SPOT", 3, 11, 80, 1, 0, 0, false,
+                "ANY", 1, 0, 10, List.of(132), -1, true)));
+        var source = new AreaQuery(from, 2).panels(mesh);
+        assertEquals(1, source.size());
+        assertTrue(source.getFirst().contains("战术点 0"));
+        assertTrue(source.getFirst().contains("投掷目标 §fSMOKE_SPOT → #3"));
+        String target = new AreaQuery(to, 2).describe(mesh);
+        assertTrue(target.contains("投掷目标 #3"));
+        assertTrue(target.contains("投掷来源") && target.contains("[132]"));
+    }
+
+    @Test
     void oneFrameWinsWhenStatesOverlap() {
         assertEquals(AreaQuery.Frame.FOCUSED, AreaQuery.frame(4,4,true,4));
         assertEquals(AreaQuery.Frame.FOCUSED, AreaQuery.frame(4,4,false,4));
