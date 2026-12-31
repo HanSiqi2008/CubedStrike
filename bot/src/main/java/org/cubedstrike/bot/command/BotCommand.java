@@ -1103,7 +1103,7 @@ public final class BotCommand {
                 continue;
             }
             if (!sb.isEmpty()) {
-                sb.append('\n');
+                sb.append("\n§8────────────────────────§r\n");
             }
             sb.append("[CSBot] Area #").append(area.id())
                     .append(" place=").append(area.placeName().isEmpty() ? "<none>" : area.placeName())

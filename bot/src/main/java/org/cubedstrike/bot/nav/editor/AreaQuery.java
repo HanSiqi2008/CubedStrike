@@ -60,7 +60,7 @@ record AreaQuery(NavArea area, double distance) {
     }
 
     String describe(NavMesh mesh) {
-        return String.join("\n", panels(mesh));
+        return String.join("\n§8────────────────────────§r\n", panels(mesh));
     }
 
     // Offsets and scales are relative to camera distance. TextDisplay grows upwards

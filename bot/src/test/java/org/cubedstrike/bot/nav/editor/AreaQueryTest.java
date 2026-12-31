@@ -34,8 +34,9 @@ class AreaQueryTest {
         var query = AreaQuery.cast(mesh,1,66,1,0,-1,0);
         var panels = query.panels(mesh);
         String chat = query.describe(mesh);
+        assertEquals(panels.size() - 1, chat.lines().filter(line -> line.startsWith("§8──")).count());
         assertEquals(2, panels.size());
-        assertEquals(String.join("\n", panels), chat);
+        assertEquals(String.join("\n§8────────────────────────§r\n", panels), chat);
         assertTrue(panels.getFirst().contains("STAIR") && panels.getFirst().contains("#2 DROP"));
         assertTrue(panels.get(1).contains("HOLD_B") && panels.get(1).contains("手动 CT"));
         assertTrue(panels.get(1).contains("0.75") && panels.get(1).contains("观察区域"));
