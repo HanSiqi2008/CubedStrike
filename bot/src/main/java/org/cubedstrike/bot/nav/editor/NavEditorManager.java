@@ -12,6 +12,7 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.CustomData;
+import net.minecraft.world.item.component.ItemLore;
 import net.minecraft.world.item.component.Unbreakable;
 import net.minecraft.world.phys.Vec3;
 import org.cubedstrike.api.bot.ArenaBotSnapshot;
@@ -21,6 +22,7 @@ import org.cubedstrike.bot.nav.NavMesh;
 import org.cubedstrike.bot.nav.NavMeshManager;
 
 import java.util.Map;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -33,6 +35,30 @@ public final class NavEditorManager {
     private static final String TOOL_TAG = "CubedStrikeNavTool";
     private static final String SPLIT_TOOL_TAG = "CubedStrikeNavSplitTool";
     private static final String QUERY_TOOL_TAG = "CubedStrikeNavQueryTool";
+
+    private enum ToolLabel {
+        SELECT("SelectTool", "右键  选中或取消选中区域", "Shift + 右键  切换单选与多选", "左键  清空选区"),
+        SPLIT("SplitTool", "左键  沿预览线拆分", "右键  在同一区域选两点框选拆分", "Shift + 右键  清空顶点"),
+        INSPECT("InspectTool", "瞄准  查看区域详情", "首次左键  选中战术点", "再次左键  传送并选择下一点", "右键  将区域详情发到聊天框");
+
+        final Component title;
+        final ItemLore lore;
+
+        ToolLabel(String name, String... hints) {
+            title = upright(name);
+            lore = new ItemLore(List.of(hints).stream()
+                    .map(hint -> upright("§e" + hint.replace("  ", "  §7"))).toList());
+        }
+
+        private static Component upright(String text) {
+            return BotMessages.message(text).copy().withStyle(style -> style.withItalic(false));
+        }
+
+        void apply(ItemStack stack) {
+            stack.set(DataComponents.CUSTOM_NAME, title);
+            stack.set(DataComponents.LORE, lore);
+        }
+    }
 
     public record SplitAim(
             NavArea area,
@@ -84,7 +110,7 @@ public final class NavEditorManager {
         tag.putBoolean(QUERY_TOOL_TAG, true);
         stack.set(DataComponents.CUSTOM_DATA, CustomData.of(tag));
         stack.set(DataComponents.UNBREAKABLE, new Unbreakable(true));
-        stack.set(DataComponents.CUSTOM_NAME, BotMessages.message("InspectTool"));
+        ToolLabel.INSPECT.apply(stack);
         return stack;
     }
 
@@ -157,8 +183,7 @@ public final class NavEditorManager {
         tag.putBoolean(TOOL_TAG, true);
         stack.set(DataComponents.CUSTOM_DATA, CustomData.of(tag));
         stack.set(DataComponents.UNBREAKABLE, new Unbreakable(true));
-        stack.set(DataComponents.CUSTOM_NAME,
-                BotMessages.message("SelectTool"));
+        ToolLabel.SELECT.apply(stack);
         return stack;
     }
 
@@ -168,8 +193,7 @@ public final class NavEditorManager {
         tag.putBoolean(SPLIT_TOOL_TAG, true);
         stack.set(DataComponents.CUSTOM_DATA, CustomData.of(tag));
         stack.set(DataComponents.UNBREAKABLE, new Unbreakable(true));
-        stack.set(DataComponents.CUSTOM_NAME,
-                BotMessages.message("SplitTool"));
+        ToolLabel.SPLIT.apply(stack);
         return stack;
     }
 
@@ -523,10 +547,12 @@ public final class NavEditorManager {
             boolean inspect = isQueryTool(held);
             boolean split = isSplitTool(held);
             var name = held.get(DataComponents.CUSTOM_NAME);
-            if (name != null && name.getString().startsWith("§") && name.getString().matches("§[be6]Nav (QueryTool|选择工具|拆分工具) .*")
-                    && (inspect || split || isNavTool(held))) {
-                held.set(DataComponents.CUSTOM_NAME, BotMessages.message(
-                        inspect ? "InspectTool" : split ? "SplitTool" : "SelectTool"));
+            if (name != null && !held.has(DataComponents.LORE) && (inspect || split || isNavTool(held))) {
+                var label = inspect ? ToolLabel.INSPECT : split ? ToolLabel.SPLIT : ToolLabel.SELECT;
+                String old = name.getString();
+                if (old.equals(label.title.getString()) || old.matches("§[be6]Nav (QueryTool|选择工具|拆分工具) .*")) {
+                    label.apply(held);
+                }
             }
             if (inspect || split) {
                 session(online.getUUID());
