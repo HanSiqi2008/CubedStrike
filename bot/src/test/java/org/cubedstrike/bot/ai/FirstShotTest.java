@@ -20,6 +20,21 @@ class FirstShotTest {
         }
     }
 
+    @Test void shortOcclusionKeepsReactionButStillRequiresClearAim() {
+        assertFalse(FirstShot.needsConfirmation(false, 6));
+        assertTrue(FirstShot.needsConfirmation(false, 7));
+        assertTrue(FirstShot.needsConfirmation(true, 1));
+        var gate = new FirstShot();
+        gate.acquire(0, BotDifficulty.PROFESSIONAL, 0);
+        assertFalse(gate.ready(3, true));
+        assertFalse(gate.ready(6, true));
+        assertFalse(gate.ready(7, true));
+        assertTrue(gate.ready(8, true));
+        gate.accepted();
+        assertFalse(gate.ready(12, false));
+        assertTrue(gate.ready(13, true));
+    }
+
     @Test void lateAlignmentMustSettleWithoutFriendlyObstruction() {
         var gate = new FirstShot();
         gate.acquire(0, BotDifficulty.PROFESSIONAL, 0);

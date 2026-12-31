@@ -123,8 +123,7 @@ public final class BotCombatController {
             final int tickCounter
     ) {
         final boolean newTarget = !enemy.uuid().equals(this.targetEnemyId);
-        final boolean reacquiredAfterBreak = (tickCounter - this.targetLastSeenTick) > 1;
-        if (newTarget || reacquiredAfterBreak) {
+        if (FirstShot.needsConfirmation(newTarget, tickCounter - this.targetLastSeenTick)) {
             this.targetEnemyId = enemy.uuid();
             this.targetFirstSeenMs = nowMs;
             this.targetFirstSeenTick = tickCounter;
