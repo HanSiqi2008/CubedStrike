@@ -595,7 +595,10 @@ public final class BotBrain {
         }
         BotPlayerSnapshot visibleEnemy = null;
         if (!flashed && (this.difficulty == BotDifficulty.GOD
+                || this.difficulty == BotDifficulty.PROFESSIONAL
                 || this.tickCounter % 2 == 0
+                || !this.perception.activeFireHazards().isEmpty()
+                || this.bot.isOnFire()
                 || this.combat.targetEnemyId() != null
                 || recentlyHurt)) {
             visibleEnemy = this.findVisibleEnemy(arena, self, activeSmokes, nowMs);
@@ -864,9 +867,6 @@ public final class BotBrain {
         return this.tactics.isHoldingStaticCampSpot(this.bot, navMesh);
     }
 
-    private void navigateToward(
-            final BotPosition goal,
-            final NavMesh navMesh,
     private boolean continueCrossing(final NavMesh mesh, final BotInputState input) {
         if (mesh == null || this.pathIndex >= this.currentPath.size()) {
             this.ledge.reset();
@@ -906,6 +906,9 @@ public final class BotBrain {
         return true;
     }
 
+    private void navigateToward(
+            final BotPosition goal,
+            final NavMesh navMesh,
             final boolean sneak,
             final ArenaBotSnapshot arena
     ) {
@@ -1260,15 +1263,15 @@ public final class BotBrain {
         input.sprinting = !input.sneaking && horizDistSq > 9.0d && input.forwardImpulse > 0.70f;
         // High-difficulty sprint-jumping (MC bhop) on long open straightaways with clear headroom ahead.
         final boolean sprintJump;
-        if (input.sprinting
-                && linkType == NavLinkType.WALK
-                && horizDistSq > 20.0d
         final boolean approachingLedge = this.pathIndex + 1 < this.currentPath.size()
                 && (this.currentPath.get(this.pathIndex + 1).linkType() == NavLinkType.JUMP
                 || this.currentPath.get(this.pathIndex + 1).linkType() == NavLinkType.DROP);
+        if (input.sprinting
+                && linkType == NavLinkType.WALK
+                && !approachingLedge
+                && horizDistSq > 20.0d
                 && this.bot.onGround()
                 && !this.bot.onClimbable()
-                && !approachingLedge
                 && this.difficulty.isHighTier()) {
             final double dist = Math.sqrt(horizDistSq);
             final BlockPos curHead = this.bot.blockPosition().above(2);
@@ -2249,7 +2252,8 @@ public final class BotBrain {
             this.tactics.clearRoundAssignedGoal();
         }
         this.combat.evacuateFireHazard(
-                this.bot, this.aim, this.perception, this.motor, this.difficulty, this.strafeOffset, navMesh);
+                this.bot, this.aim, this.perception, this.motor, this.difficulty, this.strafeOffset, navMesh,
+                this.tickCounter);
     }
 
     private void clearCombatTarget() {

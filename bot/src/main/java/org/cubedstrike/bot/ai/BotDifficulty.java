@@ -14,7 +14,7 @@ public enum BotDifficulty {
             4, 180, 0.50d, 0.45d, 10, 14.0d, 35, 0.55d),
     HARD(250L, 105.0f, 310.0f, 0.65f, 0.60f, true, true, true, true,
             3, 130, 0.80d, 0.80d, 6, 18.0d, 50, 0.85d),
-    PROFESSIONAL(200L, 118.0f, 430.0f, 0.22f, 0.85f, true, true, true, true,
+    PROFESSIONAL(150L, 118.0f, 540.0f, 0.22f, 0.85f, true, true, true, true,
             2, 100, 0.95d, 0.95d, 4, 22.0d, 60, 0.95d),
     GOD(0L, 150.0f, 1800.0f, 0.0f, 1.0f, true, true, true, true,
             1, 55, 1.00d, 1.00d, 1, 28.0d, 80, 1.00d);

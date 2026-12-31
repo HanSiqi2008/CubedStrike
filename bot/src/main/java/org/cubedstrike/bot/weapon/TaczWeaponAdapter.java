@@ -159,10 +159,16 @@ public final class TaczWeaponAdapter implements WeaponAdapter {
         try {
             final Supplier<Float> pitchSup = () -> pitch;
             final Supplier<Float> yawSup = () -> yaw;
-            this.shootMethod.invoke(op, pitchSup, yawSup);
-            return true;
+            final Object result = this.shootMethod.invoke(op, pitchSup, yawSup);
+            return ShotResult.accepted(result);
         } catch (final Throwable ignored) {
             return false;
+        }
+    }
+
+    static final class ShotResult {
+        static boolean accepted(final Object result) {
+            return result instanceof Enum<?> status && "SUCCESS".equals(status.name());
         }
     }
 

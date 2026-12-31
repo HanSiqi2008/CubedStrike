@@ -82,7 +82,7 @@ final class BotBrainUtilityAndFireTest {
         assertEquals(8, BotDifficulty.SIMPLE.reactionTicks());
         assertEquals(6, BotDifficulty.NORMAL.reactionTicks());
         assertEquals(5, BotDifficulty.HARD.reactionTicks());
-        assertEquals(4, BotDifficulty.PROFESSIONAL.reactionTicks());
+        assertEquals(3, BotDifficulty.PROFESSIONAL.reactionTicks());
         assertEquals(0, BotDifficulty.GOD.reactionTicks());
         assertEquals(0.0f, BotDifficulty.GOD.aimNoiseDegrees());
         assertEquals(1.0f, BotDifficulty.GOD.headshotBias());

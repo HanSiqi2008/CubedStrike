@@ -46,6 +46,7 @@ public final class BotCombatController {
     private boolean engageAimHead;
     private int engageAimSwitchTick;
     private int fireCooldownTicks;
+    private final ExpertBurst expertBurst = new ExpertBurst();
     private int reloadCooldownTicks;
     private int emptyReloadAttempts;
     private boolean primaryDepleted;
@@ -81,6 +82,7 @@ public final class BotCombatController {
         this.primaryDepleted = false;
         this.secondaryDepleted = false;
         this.fireCooldownTicks = 0;
+        this.expertBurst.reset();
         this.reloadCooldownTicks = 0;
     }
 
@@ -209,7 +211,9 @@ public final class BotCombatController {
             this.engageAimSwitchTick = tickCounter + 12;
         }
         final ServerLevel engageLevel = bot.serverLevel();
-        final double targetAimY = this.engageAimHead
+        final boolean expert = difficulty == BotDifficulty.PROFESSIONAL;
+        final boolean aimHead = expert ? perception.preferVisibleHead(this.engageAimHead) : this.engageAimHead;
+        final double targetAimY = aimHead
                 ? BotPerception.resolvePlayerHeadY(engageLevel, enemy)
                 : BotPerception.resolvePlayerChestY(engageLevel, enemy);
         final double dy = targetAimY - bot.getEyeY();
@@ -245,7 +249,9 @@ public final class BotCombatController {
                 && engageAgeMs < 320L
                 && bot.onGround();
 
-        if (perception.isPositionInFire(bot, bot.getX(), bot.getY(), bot.getZ(), 0.2d)) {
+        final boolean escapingFire = perception.isPositionInFire(bot, bot.getX(), bot.getY(), bot.getZ(), 0.25d);
+        if (escapingFire) {
+            bot.setSprinting(false);
             final double[] away = perception.computeAwayFromFireVector(bot);
             BotNavigationMotor.applyWorldMoveInput(away[0], away[1], input, 1.0f);
             input.sprinting = false;
@@ -269,6 +275,9 @@ public final class BotCombatController {
             input.sprinting = false;
             input.sneaking = true;
             input.jumping = false;
+        } else if (expert && dist > 6.0d && weapons.isGun(held)) {
+            input.resetMovement();
+            input.sneaking = dist >= 22.0d || personality == BotPersonality.SNIPER;
         } else if (jumpPeekWindow && personality.aggression() >= 0.50f) {
             input.forwardImpulse = 0.25f;
             input.strafeImpulse = strafeOffset >= 0.0d ? 0.95f : -0.95f;
@@ -312,15 +321,22 @@ public final class BotCombatController {
                 this.reloadCooldownTicks--;
             }
 
-            weapons.setAiming(bot, shouldUseAdsForGun(difficulty, personality, heldCheck, dist));
+            weapons.setAiming(bot, !escapingFire && shouldUseAdsForGun(difficulty, personality, heldCheck, dist));
 
             final boolean reacted = (tickCounter - this.targetFirstSeenTick) >= requiredReactionTicks;
             final float distTol = dist < 6.0d ? 7.5f : (dist < 14.0d ? 4.5f : 3.0f);
-            final float alignTol = isGod ? 2.5f : Math.max(distTol, effectiveAimNoise * 2.2f);
+            final float alignTol = expert
+                    ? (float) Math.toDegrees(Math.atan2(0.23d, Math.max(2.0d, dist)))
+                    : isGod ? 2.5f : Math.max(distTol, effectiveAimNoise * 2.2f);
             if (!teammateBlocking && reacted && aim.isAligned(targetYaw, targetPitch, alignTol)) {
-                if (this.fireCooldownTicks <= 0) {
-                    weapons.shoot(bot, input.pitch, input.yaw);
-                    this.fireCooldownTicks = difficulty.fireCooldownTicks();
+                if (expert) {
+                    if (this.expertBurst.ready(tickCounter) && weapons.shoot(bot, input.pitch, input.yaw)) {
+                        this.expertBurst.fired(tickCounter, dist);
+                    }
+                } else if (this.fireCooldownTicks <= 0) {
+                    if (weapons.shoot(bot, input.pitch, input.yaw)) {
+                        this.fireCooldownTicks = difficulty.fireCooldownTicks();
+                    }
                 } else {
                     this.fireCooldownTicks--;
                 }
@@ -393,8 +409,9 @@ public final class BotCombatController {
         if (teammateBlockingFireStrafe(bot, arena, self, aimPoint.x, aimPoint.y, aimPoint.z) == 0.0f
                 && aim.isAligned(targetYaw, targetPitch, 8.0f)) {
             if (this.fireCooldownTicks <= 0) {
-                weapons.shoot(bot, input.pitch, input.yaw);
-                this.fireCooldownTicks = Math.max(3, difficulty.fireCooldownTicks() + 1);
+                if (weapons.shoot(bot, input.pitch, input.yaw)) {
+                    this.fireCooldownTicks = Math.max(3, difficulty.fireCooldownTicks() + 1);
+                }
             } else {
                 this.fireCooldownTicks--;
             }
@@ -531,9 +548,22 @@ public final class BotCombatController {
             final BotNavigationMotor motor,
             final BotDifficulty difficulty,
             final double strafeOffset,
-            final NavMesh navMesh
+            final NavMesh navMesh,
+            final int tick
     ) {
         final BotInputState input = bot.input();
+        // Keep the last sightline through brief occlusion. Only the normal visual
+        // engagement branch may fire, never this movement-only fallback.
+        if (this.targetEnemyId != null && tick - this.targetLastSeenTick <= 6) {
+            final double[] away = perception.computeAwayFromFireVector(bot);
+            bot.setSprinting(false);
+            input.resetMovement();
+            input.yaw = aim.yaw();
+            input.pitch = aim.pitch();
+            BotNavigationMotor.applyWorldMoveInput(away[0], away[1], input, 1.0f);
+            BotNavigationMotor.handleDynamicObstacleAhead(bot, away[0], away[1], input, strafeOffset);
+            return;
+        }
         if (navMesh != null) {
             BotPosition bestSafe = null;
             double bestDistSq = Double.MAX_VALUE;

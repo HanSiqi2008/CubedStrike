@@ -47,6 +47,14 @@ import java.util.concurrent.ConcurrentHashMap;
  * reloads, C4 plant/defuse), live smoke/fire/flash/HE hazard scanning, and team visibility memory.
  */
 public final class BotPerception {
+    // Updated alongside the winning candidate in findVisibleEnemy.
+    private boolean visibleHead;
+    private boolean visibleChest;
+
+    boolean preferVisibleHead(final boolean preferHead) {
+        return visibleHead && (preferHead || !visibleChest);
+    }
+
 
     public enum SoundKind {
         FOOTSTEP,
@@ -202,6 +210,8 @@ public final class BotPerception {
             final boolean chestVisible = (pointBlank || !isOccludedBySmoke(eyePos, targetChest, smokes, nowMs))
                     && hasLineOfSight(bot, level, eyePos, targetChest);
             if (headVisible || chestVisible) {
+                this.visibleHead = headVisible;
+                this.visibleChest = chestVisible;
                 bestScore = score;
                 best = other;
             }
