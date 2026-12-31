@@ -47,6 +47,7 @@ public final class BotCombatController {
     private int engageAimSwitchTick;
     private int fireCooldownTicks;
     private final ExpertBurst expertBurst = new ExpertBurst();
+    private final FirstShot firstShot = new FirstShot();
     private int reloadCooldownTicks;
     private int emptyReloadAttempts;
     private boolean primaryDepleted;
@@ -122,13 +123,14 @@ public final class BotCombatController {
             final int tickCounter
     ) {
         final boolean newTarget = !enemy.uuid().equals(this.targetEnemyId);
-        final boolean reacquiredAfterBreak = (tickCounter - this.targetLastSeenTick) > 6;
+        final boolean reacquiredAfterBreak = (tickCounter - this.targetLastSeenTick) > 1;
         if (newTarget || reacquiredAfterBreak) {
             this.targetEnemyId = enemy.uuid();
             this.targetFirstSeenMs = nowMs;
             this.targetFirstSeenTick = tickCounter;
             this.targetLightPenaltyTicks = perception.computeTargetLightPenaltyTicks(
                     bot, enemy, tickCounter, difficulty);
+            this.firstShot.acquire(tickCounter, difficulty, this.targetLightPenaltyTicks);
             if (newTarget) {
                 this.engageAimSwitchTick = 0;
                 this.fireCooldownTicks = 0;
@@ -331,18 +333,20 @@ public final class BotCombatController {
 
             weapons.setAiming(bot, !escapingFire && shouldUseAdsForGun(difficulty, personality, heldCheck, dist));
 
-            final boolean reacted = (tickCounter - this.targetFirstSeenTick) >= requiredReactionTicks;
             final float distTol = dist < 6.0d ? 7.5f : (dist < 14.0d ? 4.5f : 3.0f);
             final float alignTol = expert
                     ? (float) Math.toDegrees(Math.atan2(0.29d, Math.clamp(dist, 2.0d, 42.0d)))
                     : isGod ? 2.5f : Math.max(distTol, effectiveAimNoise * 2.2f);
-            if (!teammateBlocking && reacted && aim.isAligned(targetYaw, targetPitch, alignTol)) {
+            if (this.firstShot.ready(tickCounter,
+                    !teammateBlocking && aim.isAligned(targetYaw, targetPitch, alignTol))) {
                 if (expert) {
                     if (this.expertBurst.ready(tickCounter) && weapons.shoot(bot, input.pitch, input.yaw)) {
+                        this.firstShot.accepted();
                         this.expertBurst.fired(tickCounter, dist);
                     }
                 } else if (this.fireCooldownTicks <= 0) {
                     if (weapons.shoot(bot, input.pitch, input.yaw)) {
+                        this.firstShot.accepted();
                         this.fireCooldownTicks = difficulty.fireCooldownTicks();
                     }
                 } else {
