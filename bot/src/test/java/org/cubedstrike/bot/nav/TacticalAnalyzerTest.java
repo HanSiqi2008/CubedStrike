@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package org.cubedstrike.bot.nav;
+
+import org.junit.jupiter.api.Test;
+import java.util.List;
+import static org.junit.jupiter.api.Assertions.*;
+
+class TacticalAnalyzerTest {
+    static NavMesh corridor() {
+        var a = new NavArea(1, 0, 0, 0, 0, 0, "");
+        var b = new NavArea(2, 10, 10, 0, 0, 0, "");
+        var c = new NavArea(3, 20, 20, 0, 0, 0, "");
+        a.flags().add("T_SPAWN");
+        c.flags().add("CT_SPAWN");
+        c.flags().add("BOMB_SITE");
+        c.setPlaceName("SITE_A");
+        var mesh = new NavMesh("test", List.of(a,b,c));
+        mesh.addOrUpdateConnection(1,2,NavLinkType.WALK,true);
+        mesh.addOrUpdateConnection(2,3,NavLinkType.WALK,true);
+        return mesh;
+    }
+
+    @Test
+    void contestedNarrowPassAndCover() {
+        var mesh = corridor();
+        var points = TacticalAnalyzer.analyze(mesh, (x,y,z,u,v,w) -> w > 1);
+        for (String type : List.of("CHOKE_POINT","ENCOUNTER","COVER","RAT_SPOT","HOLD_A","SMOKE_SPOT","HE_SPOT")) {
+            assertTrue(points.stream().anyMatch(p -> p.type().equals(type) && p.areaId()==2), type);
+        }
+        mesh.replacePoints(points);
+        assertEquals(points,TacticalAnalyzer.analyze(mesh,(x,y,z,u,v,w) -> w > 1));
+        assertTrue(TacticalAnalyzer.analyze(mesh,(x,y,z,u,v,w) -> true).isEmpty());
+    }
+
+    @Test
+    void respectsOneWayAndAvoid() {
+        var mesh = corridor();
+        mesh.removeConnection(2,1,false);
+        assertFalse(TacticalAnalyzer.arrivals(mesh,"CT_SPAWN").containsKey(1));
+        mesh.area(2).flags().add("AVOID");
+        assertTrue(TacticalAnalyzer.analyze(mesh,(x,y,z,u,v,w) -> false).isEmpty());
+    }
+}
