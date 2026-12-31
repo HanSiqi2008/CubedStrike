@@ -212,7 +212,8 @@ public final class BotCombatController {
         }
         final ServerLevel engageLevel = bot.serverLevel();
         final boolean expert = difficulty == BotDifficulty.PROFESSIONAL;
-        final boolean aimHead = expert ? perception.preferVisibleHead(this.engageAimHead) : this.engageAimHead;
+        final boolean aimHead = perception.preferVisibleHead(this.engageAimHead
+                && (isGod || dist < 32 || personality == BotPersonality.SNIPER));
         final double targetAimY = aimHead
                 ? BotPerception.resolvePlayerHeadY(engageLevel, enemy)
                 : BotPerception.resolvePlayerChestY(engageLevel, enemy);
@@ -269,15 +270,22 @@ public final class BotCombatController {
             input.sprinting = dist > 3.5d;
             input.sneaking = false;
             input.jumping = false;
-        } else if (holdingCamp) {
-            input.forwardImpulse = 0.0f;
-            input.strafeImpulse = 0.0f;
-            input.sprinting = false;
-            input.sneaking = true;
-            input.jumping = false;
-        } else if (expert && dist > 6.0d && weapons.isGun(held)) {
+        } else if (holdingCamp || (expert && dist > 6.0d && weapons.isGun(held))) {
             input.resetMovement();
-            input.sneaking = dist >= 22.0d || personality == BotPersonality.SNIPER;
+            // Stop for the opening burst. Re-peek only with floor support and clear space.
+            int cycle = engageTicks - requiredReactionTicks;
+            boolean shift = cycle >= 8 && cycle % 24 >= 18 && bot.onGround();
+            if (shift) {
+                float side = cycle / 24 % 2 == 0 ? 1 : -1;
+                double rad = Math.toRadians(input.yaw);
+                double sx = Math.cos(rad)*side, sz = Math.sin(rad)*side;
+                var ahead = bot.getBoundingBox().move(sx*0.65, 0, sz*0.65);
+                if (engageLevel.noCollision(bot, ahead) && !engageLevel.noCollision(bot, ahead.move(0,-0.35,0))
+                        && !perception.isPositionInFire(bot,bot.getX()+sx,bot.getY(),bot.getZ()+sz,0.5)) {
+                    input.strafeImpulse = 0.65f*side;
+                }
+            }
+            input.sneaking = !shift && dist < 22 && holdingCamp;
         } else if (jumpPeekWindow && personality.aggression() >= 0.50f) {
             input.forwardImpulse = 0.25f;
             input.strafeImpulse = strafeOffset >= 0.0d ? 0.95f : -0.95f;
@@ -326,7 +334,7 @@ public final class BotCombatController {
             final boolean reacted = (tickCounter - this.targetFirstSeenTick) >= requiredReactionTicks;
             final float distTol = dist < 6.0d ? 7.5f : (dist < 14.0d ? 4.5f : 3.0f);
             final float alignTol = expert
-                    ? (float) Math.toDegrees(Math.atan2(0.23d, Math.max(2.0d, dist)))
+                    ? (float) Math.toDegrees(Math.atan2(0.29d, Math.clamp(dist, 2.0d, 42.0d)))
                     : isGod ? 2.5f : Math.max(distTol, effectiveAimNoise * 2.2f);
             if (!teammateBlocking && reacted && aim.isAligned(targetYaw, targetPitch, alignTol)) {
                 if (expert) {

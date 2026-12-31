@@ -160,7 +160,7 @@ public final class BotPerception {
             final double dy = (other.y() + 1.4d) - eyePos.y;
             final double dz = other.z() - eyePos.z;
             final double distSq = dx * dx + dy * dy + dz * dz;
-            if (distSq > 64.0d * 64.0d) {
+            if (distSq > 128.0d * 128.0d) {
                 continue;
             }
 

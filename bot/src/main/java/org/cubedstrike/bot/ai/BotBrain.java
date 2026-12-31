@@ -124,6 +124,8 @@ public final class BotBrain {
     private int prepareTicks;
     private int liveTicks;
     private int buyRetryCooldown;
+    private final RecentTrail trail = new RecentTrail();
+    private boolean trackingClue;
     private float watchYaw;
     private float watchPitch;
     private int nextWatchSwitchTick;
@@ -439,6 +441,8 @@ public final class BotBrain {
                 this.conservativeNavTicks = 0;
                 this.preAimYaw = null;
                 this.nextPreAimScanTick = 0;
+                this.trail.clear();
+                this.nextWatchSwitchTick = 0;
                 this.combat.resetForNewRound();
                 this.utility.resetForNewRound(this.bot);
             }
@@ -472,6 +476,7 @@ public final class BotBrain {
         // LIVE or CHECK phase
         this.bot.setFrozen(false);
         this.liveTicks++;
+        this.trail.record(this.bot.getX(), this.bot.getY(), this.bot.getZ(), this.tickCounter);
         this.utility.decrementCooldown();
         this.refreshFireHazards();
         final long nowMs = System.currentTimeMillis();
@@ -1698,17 +1703,21 @@ public final class BotBrain {
      * Smoothly faces an open sightline, doorway portal, or planted C4 while holding a position
      * or waiting in PREPARE so bots never stand staring blankly into a wall.
      */
+    private boolean recentlyWalked(float yaw) {
+        return this.trail.behind(this.bot.getX(), this.bot.getY(), this.bot.getZ(), yaw);
+    }
+
     private void aimAtOpenWatchAngle(
             final ArenaBotSnapshot arena,
             final NavMesh navMesh
     ) {
         if (this.tickCounter >= this.nextWatchSwitchTick) {
-            this.nextWatchSwitchTick = this.tickCounter + 50 + this.random.nextInt(50);
+            this.nextWatchSwitchTick = this.tickCounter + 23 + this.random.nextInt(15);
             Float chosenYaw = null;
 
             // 0. If we have a recent enemy visual/audio clue, lock watch angle on it.
             final BotPosition knownEnemy = this.combat.lastKnownEnemyPos();
-            if (knownEnemy != null) {
+            if (knownEnemy != null && System.currentTimeMillis() - this.combat.targetLastSeenMs() <= 2500) {
                 final double dx = knownEnemy.x() - this.bot.getX();
                 final double dz = knownEnemy.z() - this.bot.getZ();
                 if (dx * dx + dz * dz > 1.0d) {
@@ -1725,8 +1734,9 @@ public final class BotBrain {
                 }
             }
 
-            // 1. If C4 is planted, watch the C4 position.
-            if (chosenYaw == null && arena != null && arena.c4() != null
+            this.trackingClue = chosenYaw != null;
+            // Periodically check the objective without ignoring the approaches.
+            if (chosenYaw == null && this.tickCounter / 30 % 3 == 0 && arena != null && arena.c4() != null
                     && arena.c4().state() == C4BotSnapshot.State.PLANTED
                     && arena.c4().position() != null) {
                 final BotPosition c4 = arena.c4().position();
@@ -1738,13 +1748,15 @@ public final class BotBrain {
             }
 
             this.watchPitch = 0;
-            if (chosenYaw == null && navMesh != null && this.currentGoal != null) {
+            if (chosenYaw == null && navMesh != null && this.currentGoal != null
+                    && this.tickCounter / 30 % 3 != 2) {
                 for (final var p : navMesh.points()) {
                     if (!(p.type().startsWith("HOLD_") || p.type().equals("MID_CONTROL")
                             || p.type().equals("RAT_SPOT") || p.type().equals("SNIPER_SPOT"))) continue;
                     if (horizontalDistSq(p.x(), p.z(), this.currentGoal.x(), this.currentGoal.z()) < 0.01
                             && horizontalDistSq(p.x(), p.z(), this.bot.getX(), this.bot.getZ()) < 2
                             && Math.abs(this.bot.getY() - p.y()) < 0.5) {
+                        if (recentlyWalked(p.yaw())) continue;
                         chosenYaw = p.yaw();
                         this.watchPitch = p.pitch();
                         break;
@@ -1831,6 +1843,7 @@ public final class BotBrain {
                 float bestYaw = this.bot.getYRot();
                 double bestDistSq = -1.0d;
                 for (final float yaw : candidateYaws) {
+                    if (recentlyWalked(yaw)) continue;
                     final double rad = Math.toRadians(yaw);
                     final double dirX = -Math.sin(rad);
                     final double dirZ = Math.cos(rad);
@@ -1853,7 +1866,8 @@ public final class BotBrain {
         }
 
         this.aim.stepToward(
-                this.watchYaw, this.watchPitch,
+                this.watchYaw + (this.trackingClue ? 0 : (float) Math.sin(this.tickCounter * 0.13) * 10),
+                this.watchPitch,
                 this.difficulty.maxTurnSpeedDegPerSec() * 0.55f, 0.0f, null);
         this.bot.input().yaw = this.aim.yaw();
         this.bot.input().pitch = this.aim.pitch();
@@ -1897,7 +1911,7 @@ public final class BotBrain {
             }
             this.preAimYaw = yaws.isEmpty() ? null : this.pickWeightedYaw(yaws, weights);
         }
-        if (this.preAimYaw != null && Math.abs(Mth.wrapDegrees(this.preAimYaw - moveYaw)) > 75.0f) {
+        if (this.preAimYaw != null && (recentlyWalked(this.preAimYaw) || Math.abs(Mth.wrapDegrees(this.preAimYaw - moveYaw)) > 75.0f)) {
             this.preAimYaw = null;
         }
         return this.preAimYaw;
@@ -1923,6 +1937,7 @@ public final class BotBrain {
                 continue;
             }
             final float yaw = AimController.computeYaw(dx, dz);
+            if (recentlyWalked(yaw)) continue;
             if (forwardConeYaw != null && Math.abs(Mth.wrapDegrees(yaw - forwardConeYaw)) > 65.0f) {
                 continue;
             }
@@ -2196,6 +2211,7 @@ public final class BotBrain {
                 continue;
             }
             final float yaw = AimController.computeYaw(dx, dz);
+            if (recentlyWalked(yaw)) continue;
             if (forwardConeYaw != null && !AimController.isWithinYawCone(forwardConeYaw, yaw, 70.0f)) {
                 continue;
             }
