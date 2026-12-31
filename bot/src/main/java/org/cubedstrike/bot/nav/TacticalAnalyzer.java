@@ -157,7 +157,7 @@ public final class TacticalAnalyzer {
                         .min(Comparator.comparingDouble(b -> t.get(b.id()))).orElse(far);
                 if (gate != null && x == gate.x() && z == gate.z()) {
                     // Face through the gate, using a visible downstream step on an attack lane.
-                    NavArea forward = downstream(routes, a, views, x, z);
+                    NavArea forward = downstream(routes, a, views, x, z, eye, solid);
                     spot.add(candidates, "CHOKE_POINT", forward != null ? forward : approach, gate.score());
                 }
                 if (center && contact != null && views.contains(contact)) {
@@ -186,10 +186,11 @@ public final class TacticalAnalyzer {
                     }
                 }
                 if (ct.containsKey(a.id()) && cover > 0 && escape >= 0) {
-                    var site = sites.stream().filter(s -> s.placeName().matches("SITE_[A-Z]") && distance(a,s) < 18
+                    var site = sites.stream().filter(s -> s.placeName().matches("SITE_[A-Z]") && (distance(a,s) < 18
+                            || (distance(a,s) <= 23 && cover >= 0.5 && views.contains(s)))
                             && Math.abs(a.y()-s.y()) < 5).min(Comparator.comparingDouble(s -> distance(a,s)));
                     site.ifPresent(s -> spot.add(candidates, "HOLD_" + s.placeName().substring(5),
-                            approach, cover + (18-distance(a,s))/36));
+                            approach, cover + Math.max(0,18-distance(a,s))/36));
                 }
             }
         }
@@ -224,14 +225,24 @@ public final class TacticalAnalyzer {
         return List.copyOf(result);
     }
 
-    private static NavArea downstream(RouteAnalysis routes, NavArea area, List<NavArea> views, double x, double z) {
+    private static NavArea downstream(RouteAnalysis routes, NavArea area, List<NavArea> views, double x, double z, double eye,
+                                      BallisticSolver.SegmentCollision solid) {
         NavArea best = null;
+        NavArea portalTarget = null;
         double bestScore = Double.NEGATIVE_INFINITY;
         for (var lane : routes.lanes) {
             if (!lane.team().equals("T")) continue;
             var path = lane.path();
             for (int i = 0; i < path.size(); i++) {
                 if (path.get(i).area() != area) continue;
+                if (i+1 < path.size()) {
+                    NavArea exit = path.get(i+1).area();
+                    var edge = area.connectionTo(exit.id()).orElseThrow();
+                    if (Math.hypot(edge.portalX()-x,edge.portalZ()-z) > 0.75
+                            && !solid.isBlocked(x,eye,z,edge.portalX(),area.y()+1.35,edge.portalZ())) {
+                        portalTarget = exit;
+                    }
+                }
                 for (int j = i+1; j < path.size() && j <= i+6; j++) {
                     NavArea next = path.get(j).area();
                     double d = Math.hypot(next.centerX()-x, next.centerZ()-z);
@@ -244,7 +255,7 @@ public final class TacticalAnalyzer {
                 }
             }
         }
-        return best;
+        return best != null ? best : portalTarget;
     }
 
     // Adjacent fragments that immediately rejoin are a single exit from a small area.
@@ -253,7 +264,8 @@ public final class TacticalAnalyzer {
         for (var edge : area.connections()) {
             NavArea next = mesh.area(edge.targetAreaId());
             if (!usable(next)) continue;
-            if (exits.stream().anyMatch(b -> distance(b,next) <= 4
+            if (area.maxX()-area.minX() < 4 && area.maxZ()-area.minZ() < 4
+                    && exits.stream().anyMatch(b -> distance(b,next) <= 4
                     && b.connectionTo(next.id()).isPresent() && next.connectionTo(b.id()).isPresent())) continue;
             exits.add(next);
         }
@@ -304,6 +316,13 @@ public final class TacticalAnalyzer {
                           double range, List<Integer> watch, int escape, boolean crouch) {
         void add(List<TacticalPoint> list, String type, NavArea target, double score) {
             double dx = target.centerX()-x, dz = target.centerZ()-z;
+            if (type.equals("CHOKE_POINT") && !watch.contains(target.id())) {
+                var portal = a.connectionTo(target.id()).orElse(null);
+                if (portal != null) {
+                    dx = portal.portalX()-x;
+                    dz = portal.portalZ()-z;
+                }
+            }
             float yaw = (float)Math.toDegrees(Math.atan2(-dx, dz));
             float pitch = (float)-Math.toDegrees(Math.atan2(target.y()+1.35-eye, Math.hypot(dx,dz)));
             var directed = new ArrayList<>(watch);
