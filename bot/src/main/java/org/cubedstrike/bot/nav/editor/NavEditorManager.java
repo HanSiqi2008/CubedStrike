@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package org.cubedstrike.bot.nav.editor;
 
+import org.cubedstrike.bot.command.BotMessages;
+
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
@@ -82,7 +84,7 @@ public final class NavEditorManager {
         tag.putBoolean(QUERY_TOOL_TAG, true);
         stack.set(DataComponents.CUSTOM_DATA, CustomData.of(tag));
         stack.set(DataComponents.UNBREAKABLE, new Unbreakable(true));
-        stack.set(DataComponents.CUSTOM_NAME, Component.literal("§bNav QueryTool §7(左键巡点 / 右键打印区域详情)"));
+        stack.set(DataComponents.CUSTOM_NAME, BotMessages.message("InspectTool"));
         return stack;
     }
 
@@ -100,7 +102,7 @@ public final class NavEditorManager {
         var mesh = resolveArenaAtPlayer(player, bridge).flatMap(navMeshes::get).orElse(null);
         if (mesh == null) {
             session.querySelection = null;
-            player.displayClientMessage(Component.literal("§e当前世界没有导航网格"), true);
+            player.displayClientMessage(BotMessages.message("§e当前世界没有导航网格"), true);
             return;
         }
         // Capture the requested area before teleport changes the camera.
@@ -111,7 +113,7 @@ public final class NavEditorManager {
             var p = previous.point();
             player.teleportTo(player.serverLevel(), p.x(), p.y(), p.z(), p.yaw(), p.pitch());
             if (player.distanceToSqr(p.x(), p.y(), p.z()) > 0.01) {
-                player.sendSystemMessage(Component.literal("§c传送未完成，保留当前点位"));
+                player.sendSystemMessage(BotMessages.message("[CSBot] §c传送失败"));
                 return;
             }
             player.resetFallDistance();
@@ -119,7 +121,7 @@ public final class NavEditorManager {
             session.markerWorld = player.serverLevel().dimension();
             session.markerStart = this.tickCounter;
             NavPacketRenderer.tickMarker(player, session, this.tickCounter);
-            player.sendSystemMessage(Component.literal("§b已传送 " + previous.label() + "\n"
+            player.sendSystemMessage(BotMessages.message("[CSBot] §b已传送 " + previous.label() + "\n"
                     + new AreaQuery(previous.area(), 0).panels(mesh).get(previous.index()+1)));
         }
         // After teleport the player may be looking horizontally, missing every nav plane.
@@ -129,7 +131,7 @@ public final class NavEditorManager {
         String message = target == null ? "§e请瞄准 32 格内的区域"
                 : session.querySelection == null ? "§eArea #" + target.id() + " 没有战术点"
                 : "§a下次左键传送至 " + session.querySelection.label();
-        player.displayClientMessage(Component.literal(message), true);
+        player.displayClientMessage(BotMessages.message(message), true);
     }
 
     public void onQuery(ServerPlayer player, BotHostBridge bridge) {
@@ -139,14 +141,14 @@ public final class NavEditorManager {
         var arena = resolveArenaAtPlayer(player, bridge);
         var mesh = arena.flatMap(navMeshes::get);
         if (mesh.isEmpty()) {
-            player.sendSystemMessage(Component.literal(arena.isEmpty()
-                    ? "§c[CSBot] 当前维度不是竞技场。" : "§c[CSBot] 当前竞技场没有导航网格。"));
+            player.sendSystemMessage(BotMessages.message(arena.isEmpty()
+                    ? "§c[CSBot] 当前维度不是竞技场" : "§c[CSBot] 当前竞技场没有导航网格"));
             return;
         }
         var hit = query(player, mesh.get());
-        player.sendSystemMessage(Component.literal(hit == null
-                ? "§e[CSBot] 准星未命中 32 格内的区域。"
-                : hit.describe(mesh.get())));
+        player.sendSystemMessage(BotMessages.message(hit == null
+                ? "§e[CSBot] 准星未命中 32 格内的区域"
+                : "[CSBot] " + hit.describe(mesh.get())));
     }
 
     public ItemStack createNavTool() {
@@ -156,7 +158,7 @@ public final class NavEditorManager {
         stack.set(DataComponents.CUSTOM_DATA, CustomData.of(tag));
         stack.set(DataComponents.UNBREAKABLE, new Unbreakable(true));
         stack.set(DataComponents.CUSTOM_NAME,
-                Component.literal("§eNav 选择工具 §7(右键选区 / Shift+右键切换多选 / 左键清空)"));
+                BotMessages.message("SelectTool"));
         return stack;
     }
 
@@ -167,7 +169,7 @@ public final class NavEditorManager {
         stack.set(DataComponents.CUSTOM_DATA, CustomData.of(tag));
         stack.set(DataComponents.UNBREAKABLE, new Unbreakable(true));
         stack.set(DataComponents.CUSTOM_NAME,
-                Component.literal("§6Nav 拆分工具 §7(左键轴向切 / 右键两点框选切 / Shift+右键清空)"));
+                BotMessages.message("SplitTool"));
         return stack;
     }
 
@@ -255,22 +257,22 @@ public final class NavEditorManager {
         session.setLastRightClickTick(player.tickCount);
         if (player.isShiftKeyDown()) {
             final boolean multi = session.toggleMultiSelectMode();
-            player.displayClientMessage(Component.literal(
+            player.displayClientMessage(BotMessages.message(
                     "[CSBot] 选择模式已切换为: " + (multi ? "§a多选" : "§e单选")
-                            + " §7(已选 " + session.selectedAreaIds().size() + " 个)"), true);
+                            + " §7已选 " + session.selectedAreaIds().size() + " 个"), true);
             session.bumpRevision();
             return;
         }
 
         final Optional<String> arenaOpt = this.resolveArenaAtPlayer(player, bridge);
         if (arenaOpt.isEmpty()) {
-            player.displayClientMessage(Component.literal("§c[CSBot] 当前维度不是竞技场。"), true);
+            player.displayClientMessage(BotMessages.message("§c[CSBot] 当前维度不是竞技场"), true);
             return;
         }
         final Optional<NavMesh> meshOpt = this.navMeshes.get(arenaOpt.get());
         if (meshOpt.isEmpty()) {
-            player.displayClientMessage(Component.literal(
-                    "§c[CSBot] 竞技场 '" + arenaOpt.get() + "' 尚未加载/烘焙导航网格。"), true);
+            player.displayClientMessage(BotMessages.message(
+                    "§c[CSBot] 竞技场 '" + arenaOpt.get() + "' 尚未加载/烘焙导航网格"), true);
             return;
         }
         final NavMesh mesh = meshOpt.get();
@@ -283,23 +285,23 @@ public final class NavEditorManager {
                     eye.y, look.x, look.y, look.z);
         }
         if (target == null) {
-            player.displayClientMessage(Component.literal("§c[CSBot] 附近无可选 Area。"), true);
+            player.displayClientMessage(BotMessages.message("§c[CSBot] 附近无可选 Area"), true);
             return;
         }
         final boolean added = session.selectInteractive(target.id());
         session.setCurrentArena(arenaOpt.get());
         session.bumpRevision();
-        player.displayClientMessage(Component.literal(
+        player.displayClientMessage(BotMessages.message(
                 "[CSBot] " + (added ? "§a已选中" : "§e已取消选中")
                         + " Area #" + target.id()
-                        + " §7(已选: " + session.selectedAreaIds() + ")"), true);
+                        + " §7已选 " + session.selectedAreaIds().size()), true);
     }
 
     public void onPlayerLeftClickTool(final ServerPlayer player) {
         final NavEditorSession session = this.session(player.getUUID());
         session.clearSelection();
         session.bumpRevision();
-        player.displayClientMessage(Component.literal("§e[CSBot] 已清空选区。"), true);
+        player.displayClientMessage(BotMessages.message("§e[CSBot] 已清空选区"), true);
     }
 
     public SplitAim computeSplitAim(final ServerPlayer player, final NavMesh mesh) {
@@ -373,31 +375,31 @@ public final class NavEditorManager {
 
         final Optional<String> arenaOpt = this.resolveArenaAtPlayer(player, bridge);
         if (arenaOpt.isEmpty()) {
-            player.displayClientMessage(Component.literal("§c[CSBot] 当前维度不是竞技场。"), true);
+            player.displayClientMessage(BotMessages.message("§c[CSBot] 当前维度不是竞技场"), true);
             return;
         }
         final Optional<NavMesh> meshOpt = this.navMeshes.get(arenaOpt.get());
         if (meshOpt.isEmpty()) {
-            player.displayClientMessage(Component.literal(
-                    "§c[CSBot] 竞技场 '" + arenaOpt.get() + "' 尚未加载/烘焙导航网格。"), true);
+            player.displayClientMessage(BotMessages.message(
+                    "§c[CSBot] 竞技场 '" + arenaOpt.get() + "' 尚未加载/烘焙导航网格"), true);
             return;
         }
         final NavMesh mesh = meshOpt.get();
         final SplitAim aim = this.computeSplitAim(player, mesh);
         if (aim == null) {
-            player.displayClientMessage(Component.literal("§c[CSBot] 朝向处无 NavArea。"), true);
+            player.displayClientMessage(BotMessages.message("§c[CSBot] 朝向处无 NavArea"), true);
             return;
         }
         if (!aim.canAxisSplit()) {
-            player.displayClientMessage(Component.literal(
-                    "§e[CSBot] Area #" + aim.area().id() + " 为 1x1，无法继续轴向拆分。"), true);
+            player.displayClientMessage(BotMessages.message(
+                    "§e[CSBot] Area #" + aim.area().id() + " 为 1x1，无法继续轴向拆分"), true);
             return;
         }
         final int oldId = aim.area().id();
         final Optional<NavMesh.SplitResult> resOpt = mesh.splitAreaAxis(
                 oldId, aim.splitAlongX(), aim.splitCoord());
         if (resOpt.isEmpty()) {
-            player.displayClientMessage(Component.literal("§c[CSBot] 轴向拆分失败。"), true);
+            player.displayClientMessage(BotMessages.message("§c[CSBot] 轴向拆分失败"), true);
             return;
         }
         final NavMesh.SplitResult res = resOpt.get();
@@ -408,7 +410,7 @@ public final class NavEditorManager {
         session.selectInteractive(res.focus().id());
         session.setCurrentArena(arenaOpt.get());
         this.notifyMeshChanged(mesh.arenaName());
-        player.displayClientMessage(Component.literal(
+        player.displayClientMessage(BotMessages.message(
                 "§a[CSBot] 已沿 " + (aim.splitAlongX() ? "X=" : "Z=") + aim.splitCoord()
                         + " 拆分 #" + oldId + " → #" + res.created().get(0).id()
                         + " / #" + res.created().get(1).id()), true);
@@ -426,41 +428,41 @@ public final class NavEditorManager {
 
         if (player.isShiftKeyDown()) {
             session.clearSplitCorner1();
-            player.displayClientMessage(Component.literal("§e[CSBot] 已清空区域拆分顶点。"), true);
+            player.displayClientMessage(BotMessages.message("§e[CSBot] 已清空区域拆分顶点"), true);
             return;
         }
 
         final Optional<String> arenaOpt = this.resolveArenaAtPlayer(player, bridge);
         if (arenaOpt.isEmpty()) {
-            player.displayClientMessage(Component.literal("§c[CSBot] 当前维度不是竞技场。"), true);
+            player.displayClientMessage(BotMessages.message("§c[CSBot] 当前维度不是竞技场"), true);
             return;
         }
         final Optional<NavMesh> meshOpt = this.navMeshes.get(arenaOpt.get());
         if (meshOpt.isEmpty()) {
-            player.displayClientMessage(Component.literal(
-                    "§c[CSBot] 竞技场 '" + arenaOpt.get() + "' 尚未加载/烘焙导航网格。"), true);
+            player.displayClientMessage(BotMessages.message(
+                    "§c[CSBot] 竞技场 '" + arenaOpt.get() + "' 尚未加载/烘焙导航网格"), true);
             return;
         }
         final NavMesh mesh = meshOpt.get();
         final SplitAim aim = this.computeSplitAim(player, mesh);
         if (aim == null) {
-            player.displayClientMessage(Component.literal("§c[CSBot] 朝向处无 NavArea。"), true);
+            player.displayClientMessage(BotMessages.message("§c[CSBot] 朝向处无 NavArea"), true);
             return;
         }
 
         if (!session.hasSplitCorner1()) {
             session.setSplitCorner1(aim.area().id(), aim.cellX(), aim.cellZ());
             session.setCurrentArena(arenaOpt.get());
-            player.displayClientMessage(Component.literal(
+            player.displayClientMessage(BotMessages.message(
                     "§b[CSBot] 已设拆分顶点1 (" + aim.cellX() + ", " + aim.cellZ()
                             + ") [Area #" + aim.area().id() + "]，再次右键选第2顶点"), true);
             return;
         }
 
         if (aim.area().id() != session.splitTargetAreaId()) {
-            player.displayClientMessage(Component.literal(
-                    "§c[CSBot] 只能切同一个 Area（顶点1在 #" + session.splitTargetAreaId()
-                            + "，Shift+右键清空）"), true);
+            player.displayClientMessage(BotMessages.message(
+                    "§c[CSBot] 请选择 Area #" + session.splitTargetAreaId()
+                            + " 内的第二个顶点"), true);
             return;
         }
 
@@ -472,8 +474,8 @@ public final class NavEditorManager {
         if (minX <= target.minX() && maxX >= target.maxX()
                 && minZ <= target.minZ() && maxZ >= target.maxZ()) {
             session.clearSplitCorner1();
-            player.displayClientMessage(Component.literal(
-                    "§e[CSBot] 选定范围覆盖整个 Area #" + target.id() + "，无需拆分（已清空顶点）。"), true);
+            player.displayClientMessage(BotMessages.message(
+                    "§e[CSBot] 选定范围覆盖整个 Area #" + target.id() + "，无需拆分"), true);
             return;
         }
 
@@ -481,7 +483,7 @@ public final class NavEditorManager {
         final Optional<NavMesh.SplitResult> resOpt = mesh.splitAreaBox(oldId, minX, maxX, minZ, maxZ);
         session.clearSplitCorner1();
         if (resOpt.isEmpty()) {
-            player.displayClientMessage(Component.literal("§c[CSBot] 区域拆分失败。"), true);
+            player.displayClientMessage(BotMessages.message("§c[CSBot] 区域拆分失败"), true);
             return;
         }
         final NavMesh.SplitResult res = resOpt.get();
@@ -490,10 +492,10 @@ public final class NavEditorManager {
         session.setCurrentArena(arenaOpt.get());
         this.notifyMeshChanged(mesh.arenaName());
         final NavArea f = res.focus();
-        player.displayClientMessage(Component.literal(
+        player.displayClientMessage(BotMessages.message(
                 "§a[CSBot] 已从 #" + oldId + " 拆出 #" + f.id()
                         + " [" + f.minX() + ".." + f.maxX() + "]x[" + f.minZ() + ".." + f.maxZ()
-                        + "]（共 " + res.created().size() + " 块）"), true);
+                        + "] 共 " + res.created().size() + " 块"), true);
     }
 
     public void onPlayerLogout(final UUID playerId) {
@@ -517,7 +519,16 @@ public final class NavEditorManager {
             return;
         }
         for (ServerPlayer online : server.getPlayerList().getPlayers()) {
-            if (isQueryTool(online.getMainHandItem()) || isSplitTool(online.getMainHandItem())) {
+            var held = online.getMainHandItem();
+            boolean inspect = isQueryTool(held);
+            boolean split = isSplitTool(held);
+            var name = held.get(DataComponents.CUSTOM_NAME);
+            if (name != null && name.getString().startsWith("§") && name.getString().matches("§[be6]Nav (QueryTool|选择工具|拆分工具) .*")
+                    && (inspect || split || isNavTool(held))) {
+                held.set(DataComponents.CUSTOM_NAME, BotMessages.message(
+                        inspect ? "InspectTool" : split ? "SplitTool" : "SelectTool"));
+            }
+            if (inspect || split) {
                 session(online.getUUID());
             }
         }

@@ -99,14 +99,14 @@ public final class BotCommand {
                                                             return addBots(ctx.getSource(), manager, bridgeSupplier.get(),
                                                                     arena, team, BotDifficulty.NORMAL, count);
                                                         }
-                                                        ctx.getSource().sendFailure(Component.literal(
-                                                                "[CSBot] 数量必须在 1..10 之间。"));
+                                                        ctx.getSource().sendFailure(BotMessages.error(
+                                                                "[CSBot] 数量必须在 1..10 之间"));
                                                         return 0;
                                                     } catch (final NumberFormatException ignored) {
                                                         final BotDifficulty diff = BotDifficulty.parseOrDefault(arg3, null);
                                                         if (diff == null) {
-                                                            ctx.getSource().sendFailure(Component.literal(
-                                                                    "[CSBot] 无效难度 '" + arg3 + "'，可选: simple / normal / hard / professional / god（或直接填数量 1..10）。"));
+                                                            ctx.getSource().sendFailure(BotMessages.error(
+                                                                    "[CSBot] 无效难度 '" + arg3 + "'\n可选难度 simple / normal / hard / professional / god"));
                                                             return 0;
                                                         }
                                                         return addBots(ctx.getSource(), manager, bridgeSupplier.get(),
@@ -118,8 +118,8 @@ public final class BotCommand {
                                                             final String diffRaw = StringArgumentType.getString(ctx, "difficultyOrCount");
                                                             final BotDifficulty diff = BotDifficulty.parseOrDefault(diffRaw, null);
                                                             if (diff == null) {
-                                                                ctx.getSource().sendFailure(Component.literal(
-                                                                        "[CSBot] 无效难度 '" + diffRaw + "'，可选: simple / normal / hard / professional / god。"));
+                                                                ctx.getSource().sendFailure(BotMessages.error(
+                                                                        "[CSBot] 无效难度 '" + diffRaw + "'\n可选难度 simple / normal / hard / professional / god"));
                                                                 return 0;
                                                             }
                                                             return addBots(ctx.getSource(), manager, bridgeSupplier.get(),
@@ -157,7 +157,7 @@ public final class BotCommand {
                         .executes(ctx -> {
                             manager.navMeshes().reloadAll();
                             ctx.getSource().sendSuccess(
-                                    () -> Component.literal("[CSBot] 已重载导航网格缓存。"), false);
+                                    () -> BotMessages.message("[CSBot] 已重载导航网格缓存"), false);
                             return 1;
                         }))
                 .then(buildNavSubtree(manager, bridgeSupplier))
@@ -216,8 +216,10 @@ public final class BotCommand {
                                 .executes(ctx -> giveNavTool(ctx.getSource(), manager, "select")))
                         .then(Commands.literal("split")
                                 .executes(ctx -> giveNavTool(ctx.getSource(), manager, "split")))
+                        .then(Commands.literal("inspect")
+                                .executes(ctx -> giveNavTool(ctx.getSource(), manager, "inspect")))
                         .then(Commands.literal("query")
-                                .executes(ctx -> giveNavTool(ctx.getSource(), manager, "query"))))
+                                .executes(ctx -> giveNavTool(ctx.getSource(), manager, "inspect"))))
                 .then(Commands.literal("analyze")
                         .executes(ctx -> analyzeNav(ctx.getSource(), manager, bridgeSupplier.get(), null, false))
                         .then(Commands.argument("arena", StringArgumentType.word())
@@ -262,7 +264,7 @@ public final class BotCommand {
                         .executes(ctx -> {
                             manager.navMeshes().reloadAll();
                             ctx.getSource().sendSuccess(
-                                    () -> Component.literal("[CSBot] 已重载导航网格。"), false);
+                                    () -> BotMessages.message("[CSBot] 已重载导航网格"), false);
                             return 1;
                         }))
                 // /csbot nav optimize
@@ -463,7 +465,7 @@ public final class BotCommand {
             final int count
     ) {
         if (bridge == null) {
-            source.sendFailure(Component.literal("[CSBot] CubedStrike 主插件桥接未就绪。"));
+            source.sendFailure(BotMessages.error("[CSBot] CubedStrike 主插件桥接未就绪"));
             return 0;
         }
         final MinecraftServer server = source.getServer();
@@ -474,14 +476,14 @@ public final class BotCommand {
             if (res.success()) {
                 ok++;
             } else {
-                source.sendFailure(Component.literal("[CSBot] 添加失败: " + res.message()));
+                source.sendFailure(BotMessages.error("[CSBot] 添加失败: " + res.message()));
                 break;
             }
         }
         final int added = ok;
         if (added > 0) {
-            source.sendSuccess(() -> Component.literal(
-                    "[CSBot] 已向竞技场 '" + arena + "' 添加 " + added + " 名 Bot [" + difficulty + "]。"), false);
+            source.sendSuccess(() -> BotMessages.message(
+                    "[CSBot] 已向竞技场 '" + arena + "' 添加 " + added + " 名 Bot [" + difficulty + "]"), false);
         }
         return added;
     }
@@ -493,8 +495,8 @@ public final class BotCommand {
             final String arena
     ) {
         final int kicked = manager.kickAllInArena(source.getServer(), bridge, arena);
-        source.sendSuccess(() -> Component.literal(
-                "[CSBot] 已从竞技场 '" + arena + "' 移除 " + kicked + " 名 Bot。"), false);
+        source.sendSuccess(() -> BotMessages.message(
+                "[CSBot] 已从竞技场 '" + arena + "' 移除 " + kicked + " 名 Bot"), false);
         return kicked;
     }
 
@@ -510,11 +512,11 @@ public final class BotCommand {
         }
         final Optional<BotManager.ManagedBot> opt = manager.findByName(target);
         if (opt.isEmpty()) {
-            source.sendFailure(Component.literal("[CSBot] 未找到 Bot: " + target));
+            source.sendFailure(BotMessages.error("[CSBot] 未找到 Bot: " + target));
             return 0;
         }
         manager.removeBot(source.getServer(), bridge, opt.get().player().getUUID());
-        source.sendSuccess(() -> Component.literal("[CSBot] 已移除 Bot: " + target), false);
+        source.sendSuccess(() -> BotMessages.message("[CSBot] 已移除 Bot: " + target), false);
         return 1;
     }
 
@@ -526,18 +528,18 @@ public final class BotCommand {
     ) {
         final BotDifficulty diff = BotDifficulty.parseOrDefault(level, null);
         if (diff == null) {
-            source.sendFailure(Component.literal("[CSBot] 无效难度，可选: simple / normal / hard / professional / god"));
+            source.sendFailure(BotMessages.error("[CSBot] 无效难度\n可选难度 simple / normal / hard / professional / god"));
             return 0;
         }
         final int count = manager.setArenaDifficulty(arena, diff);
-        source.sendSuccess(() -> Component.literal(
+        source.sendSuccess(() -> BotMessages.message(
                 "[CSBot] 已将 '" + arena + "' 中 " + count + " 名 Bot 难度设为 " + diff), false);
         return count;
     }
 
     private static int listBots(final CommandSourceStack source, final BotManager manager) {
         if (manager.bots().isEmpty()) {
-            reply(source, "[CSBot] 当前无在线 Bot。");
+            reply(source, "[CSBot] 当前无在线 Bot");
             return 0;
         }
         final StringBuilder sb = new StringBuilder("[CSBot] 在线 Bot (")
@@ -560,7 +562,7 @@ public final class BotCommand {
     ) {
         final Optional<BotManager.ManagedBot> opt = manager.findByName(botName);
         if (opt.isEmpty()) {
-            source.sendFailure(Component.literal("[CSBot] 未找到 Bot: " + botName));
+            source.sendFailure(BotMessages.error("[CSBot] 未找到 Bot: " + botName));
             return 0;
         }
         final BotManager.ManagedBot entry = opt.get();
@@ -584,9 +586,8 @@ public final class BotCommand {
         final NavEditorSession session = manager.navEditors().session(player.getUUID());
         final boolean next = explicit != null ? explicit : !session.showEnabled();
         manager.navEditors().setShow(player, next);
-        source.sendSuccess(() -> Component.literal(
-                "[CSBot] 交互式 Nav 显示已" + (next ? "开启" : "关闭")
-                        + "（仅对你可见，当前递归深度 maxdepth=" + session.showMaxDepth() + "）。"), false);
+        source.sendSuccess(() -> BotMessages.message(
+                "[CSBot] Nav 显示已" + (next ? "启用 maxdepth=" + session.showMaxDepth() : "禁用")), false);
         return 1;
     }
 
@@ -602,9 +603,8 @@ public final class BotCommand {
         final NavEditorSession session = manager.navEditors().session(player.getUUID());
         final boolean next = explicit != null ? explicit : !session.debugEnabled();
         manager.navEditors().setDebug(player, next);
-        source.sendSuccess(() -> Component.literal(
-                "[CSBot] 寻路 DebugView 已" + (next ? "开启" : "关闭")
-                        + "（仅对你可见：Bot 头顶状态 + 期望路径折线 + 目标标记）。"), false);
+        source.sendSuccess(() -> BotMessages.message(
+                "[CSBot] 寻路调试已" + (next ? "启用" : "禁用")), false);
         return 1;
     }
 
@@ -621,10 +621,8 @@ public final class BotCommand {
         final NavEditorSession session = manager.navEditors().session(player.getUUID());
         final boolean next = explicit != null ? explicit : !session.memoryEnabled();
         manager.navEditors().setMemory(player, next, team);
-        source.sendSuccess(() -> Component.literal(
-                "[CSBot] 视野记忆 MemoryView 已" + (next ? "开启" : "关闭")
-                        + "（队伍视角: " + session.memoryTeam()
-                        + " | 绿=刚清扫 黄=衰减 红=未清扫 | 紫=队内报点 青/金=听觉线索）。"), false);
+        source.sendSuccess(() -> BotMessages.message(
+                "[CSBot] 视野记忆已" + (next ? "启用 team=" + session.memoryTeam() : "禁用")), false);
         return 1;
     }
 
@@ -644,9 +642,8 @@ public final class BotCommand {
         }
         session.setShowMaxDepth(depth);
         session.bumpRevision();
-        source.sendSuccess(() -> Component.literal(
-                "[CSBot] 已设置 Nav 显示递归深度 maxdepth=" + session.showMaxDepth()
-                        + (autoOpened ? "（已自动开启 nav show）" : "（已实时刷新）")), false);
+        source.sendSuccess(() -> BotMessages.message(
+                "[CSBot] Nav 显示" + (autoOpened ? "已启用 " : " ") + "maxdepth=" + session.showMaxDepth()), false);
         return 1;
     }
 
@@ -666,9 +663,8 @@ public final class BotCommand {
         }
         session.setGlowMaxDepth(depth);
         session.bumpRevision();
-        source.sendSuccess(() -> Component.literal(
-                "[CSBot] 已设置 Nav 线框发光最大深度 glowdepth=" + session.glowMaxDepth()
-                        + (autoOpened ? "（已自动开启 nav show）" : "（已实时刷新）")), false);
+        source.sendSuccess(() -> BotMessages.message(
+                "[CSBot] Nav 显示" + (autoOpened ? "已启用 " : " ") + "glowdepth=" + session.glowMaxDepth()), false);
         return 1;
     }
 
@@ -685,8 +681,8 @@ public final class BotCommand {
         final boolean next = explicit != null ? explicit : !session.showConnections();
         session.setShowConnections(next);
         session.bumpRevision();
-        source.sendSuccess(() -> Component.literal(
-                "[CSBot] Nav 连接显示已" + (next ? "开启" : "关闭") + "。"), false);
+        source.sendSuccess(() -> BotMessages.message(
+                "[CSBot] Nav 连接显示已" + (next ? "启用" : "禁用") + ""), false);
         return 1;
     }
 
@@ -699,33 +695,25 @@ public final class BotCommand {
         if (player == null) {
             return 0;
         }
-        if ("query".equals(mode)) {
-            if (!player.getInventory().add(manager.navEditors().createQueryTool())) {
-                source.sendFailure(Component.literal("[CSBot] 背包已满，请留出一个空位。"));
-                return 0;
-            }
-            source.sendSuccess(() -> Component.literal("[CSBot] 已发放 QueryTool，左键选点并巡检，右键打印区域详情。"), false);
-        } else if ("select".equals(mode)) {
-            player.getInventory().add(manager.navEditors().createNavTool());
-            source.sendSuccess(() -> Component.literal(
-                    "[CSBot] 已发放 Nav 选择工具（金剑：右键选区 / Shift+右键切换多选 / 左键清空）。"), false);
-        } else if ("split".equals(mode)) {
-            player.getInventory().add(manager.navEditors().createSplitTool());
-            source.sendSuccess(() -> Component.literal(
-                    "[CSBot] 已发放 Nav 拆分工具（金斧：左键轴向拆分 / 右键两点框选拆分 / Shift+右键清空）。"), false);
-        } else {
-            int free = 0;
-            for (var stack : player.getInventory().items) if (stack.isEmpty()) free++;
-            if (free < 3) {
-                source.sendFailure(Component.literal("[CSBot] 工具组需要 3 个空位，单独领取重锤请用 /csbot nav tool query"));
-                return 0;
-            }
-            player.getInventory().add(manager.navEditors().createNavTool());
-            player.getInventory().add(manager.navEditors().createSplitTool());
-            player.getInventory().add(manager.navEditors().createQueryTool());
-            source.sendSuccess(() -> Component.literal(
-                    "[CSBot] 已发放金剑（选择）、金斧（拆分）、重锤（查询）。"), false);
+        var editor = manager.navEditors();
+        var tools = switch (mode) {
+            case "select" -> List.of(editor.createNavTool());
+            case "split" -> List.of(editor.createSplitTool());
+            case "inspect" -> List.of(editor.createQueryTool());
+            default -> List.of(editor.createNavTool(), editor.createSplitTool(), editor.createQueryTool());
+        };
+        int free = 0;
+        for (var stack : player.getInventory().items) if (stack.isEmpty()) free++;
+        if (free < tools.size()) {
+            source.sendFailure(BotMessages.error("[CSBot] 背包需要 " + tools.size() + " 个空位"));
+            return 0;
         }
+        var lines = new java.util.StringJoiner("\n");
+        for (var tool : tools) {
+            lines.add("[CSBot] 已发放 " + tool.getHoverName().getString());
+            player.getInventory().add(tool);
+        }
+        reply(source, lines.toString());
         return 1;
     }
 
@@ -741,7 +729,7 @@ public final class BotCommand {
         }
         final Optional<String> arenaOpt = manager.navEditors().resolveArenaAtPlayer(player, bridge);
         if (arenaOpt.isEmpty()) {
-            source.sendFailure(Component.literal("[CSBot] 当前维度不是竞技场，无法执行 floodfill。"));
+            source.sendFailure(BotMessages.error("[CSBot] 当前维度不是竞技场，无法执行 floodfill"));
             return 0;
         }
         final String arena = arenaOpt.get();
@@ -755,7 +743,7 @@ public final class BotCommand {
             final String detail = result.diagnostic() == null || result.diagnostic().isEmpty()
                     ? "脚下不可站立或已被现有 NavArea 覆盖"
                     : result.diagnostic();
-            source.sendFailure(Component.literal(
+            source.sendFailure(BotMessages.error(
                     "[CSBot] 未能从 (" + sx + ", " + String.format(Locale.ROOT, "%.2f", exactY) + ", " + sz
                             + ") 填充新 Area：" + detail));
             return 0;
@@ -763,11 +751,10 @@ public final class BotCommand {
         manager.navEditors().notifyMeshChanged(arena);
         final int firstId = result.addedAreas().getFirst().id();
         final int lastId = result.addedAreas().getLast().id();
-        source.sendSuccess(() -> Component.literal(
-                "[CSBot] 已从 (" + sx + ", " + sy + ", " + sz + ") FloodFill 新增 "
-                        + result.addedAreas().size() + " 个 Area (#" + firstId + "..#" + lastId
-                        + ")，自动桥接边界连接 " + result.bridgedConnections()
-                        + " 条。请用 /csbot nav conn add 连接跑酷入口，并 /csbot nav save 保存。"), false);
+        source.sendSuccess(() -> BotMessages.message(
+                "[CSBot] FloodFill 新增 " + result.addedAreas().size()
+                        + " 个区域 #" + firstId + "..#" + lastId
+                        + "\n新增边界连接 " + result.bridgedConnections() + " 条\n保存 /csbot nav save"), false);
         return result.addedAreas().size();
     }
 
@@ -784,7 +771,7 @@ public final class BotCommand {
         }
         final Optional<String> arenaOpt = manager.navEditors().resolveArenaAtPlayer(player, bridge);
         if (arenaOpt.isEmpty()) {
-            source.sendFailure(Component.literal("[CSBot] 当前维度不是竞技场，无法执行 localbake。"));
+            source.sendFailure(BotMessages.error("[CSBot] 当前维度不是竞技场，无法执行 localbake"));
             return 0;
         }
         final String arena = arenaOpt.get();
@@ -795,13 +782,13 @@ public final class BotCommand {
             if (added > 0) {
                 manager.navEditors().notifyMeshChanged(arena);
             }
-            source.sendSuccess(() -> Component.literal(
-                    "[CSBot] localbake HIGH_DROP（半径 " + radius + " 格）完成，新增 "
+            source.sendSuccess(() -> BotMessages.message(
+                    "[CSBot] HIGH_DROP 半径 " + radius + " 格\n新增 "
                             + added + " 条高空 DROP 连接"
-                            + (added > 0 ? "（记得 /csbot nav save 保存）。" : "。")), false);
+                            + (added > 0 ? "\n保存 /csbot nav save" : "")), false);
             return added;
         }
-        source.sendFailure(Component.literal(
+        source.sendFailure(BotMessages.error(
                 "[CSBot] 未知 localbake 模式 '" + modeRaw + "'，当前支持: HIGH_DROP"));
         return 0;
     }
@@ -810,14 +797,14 @@ public final class BotCommand {
         final var counts = new java.util.TreeMap<String, Integer>();
         for (var point : mesh.points()) counts.merge(point.type(), 1, Integer::sum);
         int unreachable = org.cubedstrike.bot.nav.TacticalAnalyzer.unreachableCount(mesh);
-        return mesh.points().size() + " 个战术点 " + counts
-                + (unreachable == 0 ? "" : "，双方出生点均不可达的区域数 " + unreachable);
+        return mesh.points().size() + " 个战术点" + (counts.isEmpty() ? "" : "\n" + String.join("\n", counts.entrySet().stream().map(Object::toString).toList()))
+                + (unreachable == 0 ? "" : "\n双方均不可达的区域 " + unreachable);
     }
 
     private static int analyzeNav(CommandSourceStack source, BotManager manager, BotHostBridge bridge,
                                   String explicitArena, boolean preview) {
         if (bridge == null) {
-            source.sendFailure(Component.literal("[CSBot] 主插件桥接未就绪"));
+            source.sendFailure(BotMessages.error("[CSBot] 主插件桥接未就绪"));
             return 0;
         }
         String arena = resolveArenaName(source, manager, bridge, explicitArena);
@@ -825,20 +812,20 @@ public final class BotCommand {
         var snapshot = bridge.arenaSnapshot(arena);
         var level = snapshot.flatMap(s -> manager.resolveArenaLevel(source.getServer(), s));
         if (level.isEmpty()) {
-            source.sendFailure(Component.literal("[CSBot] 竞技场不存在或世界未加载"));
+            source.sendFailure(BotMessages.error("[CSBot] 竞技场不存在或世界未加载"));
             return 0;
         }
         try {
             final long start = System.currentTimeMillis();
             var result = manager.navMeshes().analyze(level.get(), snapshot.orElseThrow(), preview,
-                    message -> source.sendSuccess(() -> Component.literal("[CSBot] " + message), false));
+                    message -> source.sendSuccess(() -> BotMessages.message("[CSBot] " + message), false));
             if (!preview) manager.navEditors().notifyMeshChanged(arena);
-            source.sendSuccess(() -> Component.literal("[CSBot] " + arena
-                    + (preview ? " 预览，未保存 " : " 已保存 ") + pointSummary(result.mesh())
-                    + "，耗时 " + (System.currentTimeMillis()-start) + " ms"), false);
+            source.sendSuccess(() -> BotMessages.message("[CSBot] " + arena
+                    + (preview ? " 预览，未保存\n" : " 已保存\n") + pointSummary(result.mesh())
+                    + "\n耗时 " + (System.currentTimeMillis()-start) + " ms"), false);
             return 1;
         } catch (IOException e) {
-            source.sendFailure(Component.literal("[CSBot] 分析失败 " + e.getMessage()));
+            source.sendFailure(BotMessages.error("[CSBot] 分析失败 " + e.getMessage()));
             return 0;
         }
     }
@@ -850,7 +837,7 @@ public final class BotCommand {
             final String explicitArena
     ) {
         if (bridge == null) {
-            source.sendFailure(Component.literal("[CSBot] CubedStrike 主插件桥接未就绪。"));
+            source.sendFailure(BotMessages.error("[CSBot] CubedStrike 主插件桥接未就绪"));
             return 0;
         }
         final String arena = resolveArenaName(source, manager, bridge, explicitArena);
@@ -859,33 +846,33 @@ public final class BotCommand {
         }
         final Optional<ArenaBotSnapshot> snapOpt = bridge.arenaSnapshot(arena);
         if (snapOpt.isEmpty()) {
-            source.sendFailure(Component.literal("[CSBot] 竞技场不存在: " + arena));
+            source.sendFailure(BotMessages.error("[CSBot] 竞技场不存在: " + arena));
             return 0;
         }
         final Optional<ServerLevel> levelOpt = manager.resolveArenaLevel(source.getServer(), snapOpt.get());
         if (levelOpt.isEmpty()) {
-            source.sendFailure(Component.literal(
+            source.sendFailure(BotMessages.error(
                     "[CSBot] 竞技场世界未加载: " + snapOpt.get().worldKey()));
             return 0;
         }
-        source.sendSuccess(() -> Component.literal(
-                "[CSBot] 开始烘焙竞技场 '" + arena + "' 导航网格（如存在旧文件将自动备份）..."), false);
+        source.sendSuccess(() -> BotMessages.message(
+                "[CSBot] 开始烘焙竞技场 '" + arena + "' 导航网格..."), false);
         final long startMs = System.currentTimeMillis();
         try {
             final NavMeshManager.BakeResult result = manager.navMeshes().bake(levelOpt.get(), snapOpt.get(),
-                    message -> source.sendSuccess(() -> Component.literal("[CSBot] " + message), false));
+                    message -> source.sendSuccess(() -> BotMessages.message("[CSBot] " + message), false));
             final long elapsed = System.currentTimeMillis() - startMs;
             manager.navEditors().notifyMeshChanged(arena);
             final String backupNote = result.backupFile()
-                    .map(p -> "，已自动备份旧文件: " + p.getFileName())
+                    .map(p -> "\n备份 " + p.getFileName())
                     .orElse("");
-            source.sendSuccess(() -> Component.literal(
-                    "[CSBot] 导航网格烘焙完成: " + arena + " (" + result.mesh().areaCount()
-                            + " 个区域, 剔除 " + result.rejectedLinks() + " 条连接, "
-                            + pointSummary(result.mesh()) + ", 耗时 " + elapsed + " ms" + backupNote + ")"), false);
+            source.sendSuccess(() -> BotMessages.message(
+                    "[CSBot] 烘焙完成 " + arena + "\n" + result.mesh().areaCount()
+                            + " 个区域\n剔除 " + result.rejectedLinks() + " 条连接\n"
+                            + pointSummary(result.mesh()) + "\n耗时 " + elapsed + " ms" + backupNote), false);
             return 1;
         } catch (final IOException error) {
-            source.sendFailure(Component.literal("[CSBot] 导航网格烘焙/保存失败: " + error.getMessage()));
+            source.sendFailure(BotMessages.error("[CSBot] 导航网格烘焙/保存失败: " + error.getMessage()));
             return 0;
         }
     }
@@ -902,10 +889,10 @@ public final class BotCommand {
         }
         try {
             manager.navMeshes().save(arena);
-            source.sendSuccess(() -> Component.literal("[CSBot] 已保存导航网格: " + arena), false);
+            source.sendSuccess(() -> BotMessages.message("[CSBot] 已保存导航网格: " + arena), false);
             return 1;
         } catch (final IOException error) {
-            source.sendFailure(Component.literal("[CSBot] 保存失败: " + error.getMessage()));
+            source.sendFailure(BotMessages.error("[CSBot] 保存失败: " + error.getMessage()));
             return 0;
         }
     }
@@ -927,9 +914,9 @@ public final class BotCommand {
         final int merges = mesh.optimize(org.cubedstrike.bot.nav.NavMeshBaker.MAX_OPTIMIZED_SIDE);
         manager.navEditors().session(player.getUUID()).pruneMissingAreas(id -> mesh.area(id) != null);
         manager.navEditors().notifyMeshChanged(mesh.arenaName());
-        source.sendSuccess(() -> Component.literal(
-                "[CSBot] 优化完成: 合并 " + merges + " 次，区域数 " + before + " -> " + mesh.areaCount()
-                        + "（执行 /csbot nav save 保存）。"), false);
+        source.sendSuccess(() -> BotMessages.message(
+                "[CSBot] 优化完成: 合并 " + merges + " 次\n区域数 " + before + " -> " + mesh.areaCount()
+                        + "\n保存 /csbot nav save"), false);
         return merges;
     }
 
@@ -949,7 +936,7 @@ public final class BotCommand {
         final NavEditorSession session = manager.navEditors().session(player.getUUID());
         session.setMultiSelectMode(multi);
         session.bumpRevision();
-        source.sendSuccess(() -> Component.literal(
+        source.sendSuccess(() -> BotMessages.message(
                 "[CSBot] 选择模式已设为: " + (multi ? "多选" : "单选")), false);
         return 1;
     }
@@ -962,7 +949,7 @@ public final class BotCommand {
         final NavEditorSession session = manager.navEditors().session(player.getUUID());
         session.clearSelection();
         session.bumpRevision();
-        source.sendSuccess(() -> Component.literal("[CSBot] 已清空选区。"), false);
+        source.sendSuccess(() -> BotMessages.message("[CSBot] 已清空选区"), false);
         return 1;
     }
 
@@ -984,7 +971,7 @@ public final class BotCommand {
         final int targetId;
         if (explicitId != null) {
             if (mesh.area(explicitId) == null) {
-                source.sendFailure(Component.literal("[CSBot] Area 不存在: #" + explicitId));
+                source.sendFailure(BotMessages.error("[CSBot] Area 不存在: #" + explicitId));
                 return 0;
             }
             targetId = explicitId;
@@ -994,7 +981,7 @@ public final class BotCommand {
                     player.getX(), player.getY(), player.getZ(),
                     player.getEyeY(), look.x, look.y, look.z);
             if (nearest == null) {
-                source.sendFailure(Component.literal("[CSBot] 附近无可用 Area。"));
+                source.sendFailure(BotMessages.error("[CSBot] 附近无可用 Area"));
                 return 0;
             }
             targetId = nearest.id();
@@ -1009,9 +996,9 @@ public final class BotCommand {
             session.removeSelected(targetId);
         }
         session.bumpRevision();
-        source.sendSuccess(() -> Component.literal(
+        source.sendSuccess(() -> BotMessages.message(
                 "[CSBot] 已" + (add ? "选中" : "移出") + " Area #" + targetId
-                        + "，当前选区: " + session.selectedAreaIds()), false);
+                        + "\n当前选区 " + session.selectedAreaIds()), false);
         return 1;
     }
 
@@ -1035,7 +1022,7 @@ public final class BotCommand {
         } else {
             session.setPos2(pos);
         }
-        source.sendSuccess(() -> Component.literal(
+        source.sendSuccess(() -> BotMessages.message(
                 "[CSBot] 已设置 " + (isPos1 ? "pos1" : "pos2") + " = ("
                         + pos.getX() + ", " + pos.getY() + ", " + pos.getZ() + ")"), false);
         return 1;
@@ -1052,7 +1039,7 @@ public final class BotCommand {
         }
         final NavEditorSession session = manager.navEditors().session(player.getUUID());
         if (session.pos1() == null || session.pos2() == null) {
-            source.sendFailure(Component.literal("[CSBot] 请先执行 /csbot nav area pos1 和 pos2。"));
+            source.sendFailure(BotMessages.error("[CSBot] 请先执行 /csbot nav area pos1 和 pos2"));
             return 0;
         }
         return createAreaExplicit(source, manager, bridge,
@@ -1083,7 +1070,7 @@ public final class BotCommand {
         final NavEditorSession session = manager.navEditors().session(player.getUUID());
         session.selectInteractive(created.id());
         manager.navEditors().notifyMeshChanged(mesh.arenaName());
-        source.sendSuccess(() -> Component.literal(
+        source.sendSuccess(() -> BotMessages.message(
                 "[CSBot] 已创建 Area #" + created.id() + " ["
                         + created.minX() + ".." + created.maxX() + ", y=" + created.y()
                         + ", " + created.minZ() + ".." + created.maxZ() + "]"), false);
@@ -1106,7 +1093,7 @@ public final class BotCommand {
         }
         final List<Integer> targets = resolveTargetAreaIds(player, manager, mesh, explicitId);
         if (targets.isEmpty()) {
-            source.sendFailure(Component.literal("[CSBot] 未找到目标 Area。"));
+            source.sendFailure(BotMessages.error("[CSBot] 未找到目标 Area"));
             return 0;
         }
         final StringBuilder sb = new StringBuilder();
@@ -1120,14 +1107,14 @@ public final class BotCommand {
             }
             sb.append("[CSBot] Area #").append(area.id())
                     .append(" place=").append(area.placeName().isEmpty() ? "<none>" : area.placeName())
-                    .append(" bounds=[").append(area.minX()).append("..").append(area.maxX())
+                    .append("\nbounds=[").append(area.minX()).append("..").append(area.maxX())
                     .append(", y=").append(area.y())
                     .append(", ").append(area.minZ()).append("..").append(area.maxZ()).append("]")
-                    .append(" flags=").append(area.flags())
-                    .append(" out=").append(area.connections().size())
-                    .append(" in=").append(mesh.inboundAreaIds(area.id()));
+                    .append("\nflags=").append(area.flags())
+                    .append("\nout=").append(area.connections().size())
+                    .append("\nin=").append(mesh.inboundAreaIds(area.id()));
         }
-        source.sendSuccess(() -> Component.literal(sb.toString()), false);
+        source.sendSuccess(() -> BotMessages.message(sb.toString()), false);
         return targets.size();
     }
 
@@ -1147,7 +1134,7 @@ public final class BotCommand {
         }
         final List<Integer> targets = resolveTargetAreaIds(player, manager, mesh, null);
         if (targets.isEmpty()) {
-            source.sendFailure(Component.literal("[CSBot] 无可修改的 Area。"));
+            source.sendFailure(BotMessages.error("[CSBot] 无可修改的 Area"));
             return 0;
         }
         final String effective = "clear".equalsIgnoreCase(placeName) ? "" : placeName;
@@ -1161,9 +1148,9 @@ public final class BotCommand {
         }
         manager.navEditors().notifyMeshChanged(mesh.arenaName());
         final int count = updated;
-        source.sendSuccess(() -> Component.literal(
+        source.sendSuccess(() -> BotMessages.message(
                 "[CSBot] 已更新 " + count + " 个 Area 的地名为 '"
-                        + (effective.isEmpty() ? "<空>" : effective) + "'。"), false);
+                        + (effective.isEmpty() ? "<空>" : effective) + "'"), false);
         return count;
     }
 
@@ -1184,7 +1171,7 @@ public final class BotCommand {
         }
         final List<Integer> targets = resolveTargetAreaIds(player, manager, mesh, null);
         if (targets.isEmpty()) {
-            source.sendFailure(Component.literal("[CSBot] 无可修改的 Area。"));
+            source.sendFailure(BotMessages.error("[CSBot] 无可修改的 Area"));
             return 0;
         }
         final String flag = rawFlag.trim().toUpperCase(Locale.ROOT);
@@ -1202,8 +1189,8 @@ public final class BotCommand {
         }
         manager.navEditors().notifyMeshChanged(mesh.arenaName());
         final int count = updated;
-        source.sendSuccess(() -> Component.literal(
-                "[CSBot] 已对 " + count + " 个 Area " + (add ? "添加" : "移除") + "标签 " + flag + "。"), false);
+        source.sendSuccess(() -> BotMessages.message(
+                "[CSBot] 已对 " + count + " 个 Area " + (add ? "添加" : "移除") + "标签 " + flag + ""), false);
         return count;
     }
 
@@ -1227,7 +1214,7 @@ public final class BotCommand {
         }
         final List<Integer> targets = resolveTargetAreaIds(player, manager, mesh, null);
         if (targets.size() != 1) {
-            source.sendFailure(Component.literal("[CSBot] resize 只能作用于单个 Area，请先单选一个区域。"));
+            source.sendFailure(BotMessages.error("[CSBot] resize 只能作用于单个 Area，请先单选一个区域"));
             return 0;
         }
         final NavArea area = mesh.area(targets.getFirst());
@@ -1236,7 +1223,7 @@ public final class BotCommand {
         }
         area.resize(x1, x2, z1, z2, y != null ? y : area.y());
         manager.navEditors().notifyMeshChanged(mesh.arenaName());
-        source.sendSuccess(() -> Component.literal(
+        source.sendSuccess(() -> BotMessages.message(
                 "[CSBot] 已调整 Area #" + area.id() + " 范围至 ["
                         + area.minX() + ".." + area.maxX() + ", y=" + area.y()
                         + ", " + area.minZ() + ".." + area.maxZ() + "]"), false);
@@ -1266,7 +1253,7 @@ public final class BotCommand {
         if (containing == null
                 || cellX < containing.minX() || cellX > containing.maxX()
                 || cellZ < containing.minZ() || cellZ > containing.maxZ()) {
-            source.sendFailure(Component.literal("[CSBot] 你脚下的方块 (" + cellX + ", " + cellZ + ") 不在任何 NavArea 内。"));
+            source.sendFailure(BotMessages.error("[CSBot] 你脚下的方块 (" + cellX + ", " + cellZ + ") 不在任何 NavArea 内"));
             return 0;
         }
         final int size = Math.max(1, sideLength);
@@ -1277,7 +1264,7 @@ public final class BotCommand {
                 cellX - halfLow, cellX + halfHigh,
                 cellZ - halfLow, cellZ + halfHigh);
         if (resOpt.isEmpty()) {
-            source.sendFailure(Component.literal("[CSBot] 拆分失败。"));
+            source.sendFailure(BotMessages.error("[CSBot] 拆分失败"));
             return 0;
         }
         final NavMesh.SplitResult res = resOpt.get();
@@ -1288,8 +1275,8 @@ public final class BotCommand {
         final NavArea f = res.focus();
         reply(source, "[CSBot] 已从 #" + containing.id() + " 拆出 Area #" + f.id()
                 + " [" + f.minX() + ".." + f.maxX() + "]x[" + f.minZ() + ".." + f.maxZ()
-                + "]，共生成 " + res.created().size()
-                + " 个无重叠 Area，并已自动选中 #" + f.id() + "（记得 /csbot nav save 保存）。");
+                + "]\n共生成 " + res.created().size()
+                + " 个无重叠 Area\n已选中 #" + f.id() + "\n保存 /csbot nav save");
         return 1;
     }
 
@@ -1310,14 +1297,14 @@ public final class BotCommand {
         }
         final List<Integer> targets = resolveTargetAreaIds(player, manager, mesh, null);
         if (targets.size() != 1) {
-            source.sendFailure(Component.literal("[CSBot] 请先单选 1 个要拆分的 Area。"));
+            source.sendFailure(BotMessages.error("[CSBot] 请先单选 1 个要拆分的 Area"));
             return 0;
         }
         final int targetId = targets.getFirst();
         final Optional<NavMesh.SplitResult> resOpt = mesh.splitAreaAxis(targetId, splitAlongX, coord);
         if (resOpt.isEmpty()) {
-            source.sendFailure(Component.literal("[CSBot] 切分坐标 " + (splitAlongX ? "X=" : "Z=") + coord
-                    + " 不在 #" + targetId + " 的可切分范围内。"));
+            source.sendFailure(BotMessages.error("[CSBot] 切分坐标 " + (splitAlongX ? "X=" : "Z=") + coord
+                    + " 不在 #" + targetId + " 的可切分范围内"));
             return 0;
         }
         final NavMesh.SplitResult res = resOpt.get();
@@ -1327,7 +1314,7 @@ public final class BotCommand {
         manager.navEditors().notifyMeshChanged(mesh.arenaName());
         reply(source, "[CSBot] 已沿 " + (splitAlongX ? "X=" : "Z=") + coord + " 将 #" + targetId
                 + " 拆分为 #" + res.created().get(0).id() + " 与 #" + res.created().get(1).id()
-                + "（记得 /csbot nav save 保存）。");
+                + "\n保存 /csbot nav save");
         return 1;
     }
 
@@ -1347,7 +1334,7 @@ public final class BotCommand {
         }
         final List<Integer> targets = resolveTargetAreaIds(player, manager, mesh, explicitId);
         if (targets.isEmpty()) {
-            source.sendFailure(Component.literal("[CSBot] 无可删除的 Area。"));
+            source.sendFailure(BotMessages.error("[CSBot] 无可删除的 Area"));
             return 0;
         }
         int deleted = 0;
@@ -1359,8 +1346,8 @@ public final class BotCommand {
         manager.navEditors().session(player.getUUID()).pruneMissingAreas(id -> mesh.area(id) != null);
         manager.navEditors().notifyMeshChanged(mesh.arenaName());
         final int count = deleted;
-        source.sendSuccess(() -> Component.literal(
-                "[CSBot] 已删除 " + count + " 个 Area（已级联清理入边）。"), false);
+        source.sendSuccess(() -> BotMessages.message(
+                "[CSBot] 已删除 " + count + " 个 Area"), false);
         return count;
     }
 
@@ -1384,7 +1371,7 @@ public final class BotCommand {
         }
         final List<Integer> targets = resolveTargetAreaIds(player, manager, mesh, explicitId);
         if (targets.isEmpty()) {
-            source.sendFailure(Component.literal("[CSBot] 未找到目标 Area。"));
+            source.sendFailure(BotMessages.error("[CSBot] 未找到目标 Area"));
             return 0;
         }
         final NavArea area = mesh.area(targets.getFirst());
@@ -1401,7 +1388,7 @@ public final class BotCommand {
                     .append(")");
         }
         sb.append("\n入边来源: ").append(mesh.inboundAreaIds(area.id()));
-        source.sendSuccess(() -> Component.literal(sb.toString()), false);
+        source.sendSuccess(() -> BotMessages.message(sb.toString()), false);
         return area.connections().size();
     }
 
@@ -1426,7 +1413,7 @@ public final class BotCommand {
         }
         final List<Integer> sel = manager.navEditors().session(player.getUUID()).selectedAreaList();
         if (sel.size() < 2) {
-            source.sendFailure(Component.literal("[CSBot] 请在多选模式下按顺序至少选中 2 个 Area。"));
+            source.sendFailure(BotMessages.error("[CSBot] 请在多选模式下按顺序至少选中 2 个 Area"));
             return 0;
         }
         int created = 0;
@@ -1437,9 +1424,9 @@ public final class BotCommand {
         }
         manager.navEditors().notifyMeshChanged(mesh.arenaName());
         final int count = created;
-        source.sendSuccess(() -> Component.literal(
+        source.sendSuccess(() -> BotMessages.message(
                 "[CSBot] 已按选区顺序添加 " + count + " 组" + (twoWay ? "双向" : "单向")
-                        + "连接 [" + type.name() + "]。"), false);
+                        + "连接 [" + type.name() + "]"), false);
         return count;
     }
 
@@ -1465,13 +1452,13 @@ public final class BotCommand {
             return 0;
         }
         if (!mesh.addOrUpdateConnection(fromId, toId, type, twoWay)) {
-            source.sendFailure(Component.literal("[CSBot] 连接失败，请检查 Area ID 是否有效。"));
+            source.sendFailure(BotMessages.error("[CSBot] 连接失败，请检查 Area ID 是否有效"));
             return 0;
         }
         manager.navEditors().notifyMeshChanged(mesh.arenaName());
-        source.sendSuccess(() -> Component.literal(
+        source.sendSuccess(() -> BotMessages.message(
                 "[CSBot] 已添加连接 #" + fromId + (twoWay ? " <-> #" : " -> #") + toId
-                        + " [" + type.name() + "]。"), false);
+                        + " [" + type.name() + "]"), false);
         return 1;
     }
 
@@ -1496,11 +1483,11 @@ public final class BotCommand {
             return 0;
         }
         if (!mesh.updateConnectionType(fromId, toId, type)) {
-            source.sendFailure(Component.literal("[CSBot] 未找到连接 #" + fromId + " -> #" + toId));
+            source.sendFailure(BotMessages.error("[CSBot] 未找到连接 #" + fromId + " -> #" + toId));
             return 0;
         }
         manager.navEditors().notifyMeshChanged(mesh.arenaName());
-        source.sendSuccess(() -> Component.literal(
+        source.sendSuccess(() -> BotMessages.message(
                 "[CSBot] 已更新连接 #" + fromId + " -> #" + toId + " 类型为 " + type.name()), false);
         return 1;
     }
@@ -1517,7 +1504,7 @@ public final class BotCommand {
         }
         final List<Integer> sel = manager.navEditors().session(player.getUUID()).selectedAreaList();
         if (sel.size() < 2) {
-            source.sendFailure(Component.literal("[CSBot] 请至少选中 2 个 Area。"));
+            source.sendFailure(BotMessages.error("[CSBot] 请至少选中 2 个 Area"));
             return 0;
         }
         return updateConnTypeExplicit(source, manager, bridge, sel.get(0), sel.get(1), rawType);
@@ -1539,12 +1526,12 @@ public final class BotCommand {
             return 0;
         }
         if (!mesh.updateConnectionPortal(fromId, toId, player.getX(), player.getY(), player.getZ())) {
-            source.sendFailure(Component.literal("[CSBot] 未找到连接 #" + fromId + " -> #" + toId));
+            source.sendFailure(BotMessages.error("[CSBot] 未找到连接 #" + fromId + " -> #" + toId));
             return 0;
         }
         manager.navEditors().notifyMeshChanged(mesh.arenaName());
-        source.sendSuccess(() -> Component.literal(
-                "[CSBot] 已将连接 #" + fromId + " -> #" + toId + " 的 portal 更新为当前脚下坐标。"), false);
+        source.sendSuccess(() -> BotMessages.message(
+                "[CSBot] 已将连接 #" + fromId + " -> #" + toId + " 的 portal 更新为当前脚下坐标"), false);
         return 1;
     }
 
@@ -1564,7 +1551,7 @@ public final class BotCommand {
         }
         final List<Integer> sel = manager.navEditors().session(player.getUUID()).selectedAreaList();
         if (sel.size() < 2) {
-            source.sendFailure(Component.literal("[CSBot] 请至少选中 2 个 Area。"));
+            source.sendFailure(BotMessages.error("[CSBot] 请至少选中 2 个 Area"));
             return 0;
         }
         int removed = 0;
@@ -1575,7 +1562,7 @@ public final class BotCommand {
         }
         manager.navEditors().notifyMeshChanged(mesh.arenaName());
         final int count = removed;
-        source.sendSuccess(() -> Component.literal("[CSBot] 已移除 " + count + " 组连接。"), false);
+        source.sendSuccess(() -> BotMessages.message("[CSBot] 已移除 " + count + " 组连接"), false);
         return count;
     }
 
@@ -1596,11 +1583,11 @@ public final class BotCommand {
             return 0;
         }
         if (!mesh.removeConnection(fromId, toId, twoWay)) {
-            source.sendFailure(Component.literal("[CSBot] 未找到指定连接。"));
+            source.sendFailure(BotMessages.error("[CSBot] 未找到指定连接"));
             return 0;
         }
         manager.navEditors().notifyMeshChanged(mesh.arenaName());
-        source.sendSuccess(() -> Component.literal(
+        source.sendSuccess(() -> BotMessages.message(
                 "[CSBot] 已移除连接 #" + fromId + (twoWay ? " <-> #" : " -> #") + toId), false);
         return 1;
     }
@@ -1610,10 +1597,8 @@ public final class BotCommand {
     // =========================================================================
 
     private static void reply(final CommandSourceStack source, final String message) {
-        final Component comp = Component.literal(message);
+        final Component comp = BotMessages.message(message);
         if (source.getEntity() instanceof ServerPlayer player) {
-            // Arena dimensions set gamerule sendCommandFeedback=false, which suppresses
-            // CommandSourceStack#sendSuccess; sendSystemMessage always delivers to the admin.
             player.sendSystemMessage(comp);
         } else {
             source.sendSuccess(() -> comp, false);
@@ -1624,7 +1609,7 @@ public final class BotCommand {
         if (source.getEntity() instanceof ServerPlayer player) {
             return player;
         }
-        source.sendFailure(Component.literal("[CSBot] 该命令只能由玩家执行。"));
+        source.sendFailure(BotMessages.error("[CSBot] 该命令只能由玩家执行"));
         return null;
     }
 
@@ -1643,7 +1628,7 @@ public final class BotCommand {
                 return found.get();
             }
         }
-        source.sendFailure(Component.literal("[CSBot] 无法识别当前竞技场，请在竞技场维度内执行或指定竞技场名。"));
+        source.sendFailure(BotMessages.error("[CSBot] 无法识别当前竞技场，请在竞技场维度内执行或指定竞技场名"));
         return null;
     }
 
@@ -1655,12 +1640,12 @@ public final class BotCommand {
             final boolean createIfMissing
     ) {
         if (bridge == null) {
-            source.sendFailure(Component.literal("[CSBot] CubedStrike 主插件桥接未就绪。"));
+            source.sendFailure(BotMessages.error("[CSBot] CubedStrike 主插件桥接未就绪"));
             return null;
         }
         final Optional<String> arenaOpt = manager.navEditors().resolveArenaAtPlayer(player, bridge);
         if (arenaOpt.isEmpty()) {
-            source.sendFailure(Component.literal("[CSBot] 当前维度不是竞技场。"));
+            source.sendFailure(BotMessages.error("[CSBot] 当前维度不是竞技场"));
             return null;
         }
         if (createIfMissing) {
@@ -1668,8 +1653,8 @@ public final class BotCommand {
         }
         final Optional<NavMesh> meshOpt = manager.navMeshes().get(arenaOpt.get());
         if (meshOpt.isEmpty()) {
-            source.sendFailure(Component.literal(
-                    "[CSBot] 竞技场 '" + arenaOpt.get() + "' 尚未加载导航网格，请先执行 /csbot nav bake。"));
+            source.sendFailure(BotMessages.error(
+                    "[CSBot] 竞技场 '" + arenaOpt.get() + "' 尚未加载导航网格，请先执行 /csbot nav bake"));
             return null;
         }
         return meshOpt.get();
@@ -1704,8 +1689,8 @@ public final class BotCommand {
         try {
             return NavLinkType.valueOf(raw.trim().toUpperCase(Locale.ROOT));
         } catch (final IllegalArgumentException ignored) {
-            source.sendFailure(Component.literal(
-                    "[CSBot] 无效连接类型，可选: WALK / JUMP / DROP / CROUCH / LADDER"));
+            source.sendFailure(BotMessages.error(
+                    "[CSBot] 无效连接类型\n可选难度 WALK / JUMP / DROP / CROUCH / LADDER"));
             return null;
         }
     }
@@ -1871,7 +1856,7 @@ public final class BotCommand {
 
     private static boolean requireBrainlinkOn(final CommandSourceStack source, final BotManager manager) {
         if (!manager.isBrainlinkEnabled()) {
-            source.sendFailure(Component.literal("[BrainLink] 调试器未启用，请先执行 /csbot brainlink on。"));
+            source.sendFailure(BotMessages.error("[BrainLink] 调试器未启用，请先执行 /csbot brainlink on"));
             return false;
         }
         return true;
@@ -1883,10 +1868,10 @@ public final class BotCommand {
             final boolean enabled
     ) {
         manager.setBrainlinkEnabled(enabled);
-        source.sendSuccess(() -> Component.literal(
+        source.sendSuccess(() -> BotMessages.message(
                 enabled
-                        ? "[BrainLink] 高级调试器已开启。"
-                        : "[BrainLink] 高级调试器已关闭，已清除所有 Bot 调试覆盖状态。"), false);
+                        ? "[BrainLink] 高级调试器已开启"
+                        : "[BrainLink] 高级调试器已关闭，已清除所有 Bot 调试覆盖状态"), false);
         return 1;
     }
 
@@ -1900,7 +1885,7 @@ public final class BotCommand {
             return 0;
         }
         if (bridge == null) {
-            source.sendFailure(Component.literal("[BrainLink] BotHostBridge 不可用。"));
+            source.sendFailure(BotMessages.error("[BrainLink] BotHostBridge 不可用"));
             return 0;
         }
         String arenaName = explicitArena;
@@ -1911,12 +1896,12 @@ public final class BotCommand {
             }
         }
         if (arenaName == null || arenaName.isBlank()) {
-            source.sendFailure(Component.literal("[BrainLink] 请在竞技场内执行或指定竞技场名。"));
+            source.sendFailure(BotMessages.error("[BrainLink] 请在竞技场内执行或指定竞技场名"));
             return 0;
         }
         final Optional<ArenaBotSnapshot> snapOpt = bridge.arenaSnapshot(arenaName);
         if (snapOpt.isEmpty()) {
-            source.sendFailure(Component.literal("[BrainLink] 找不到竞技场: " + arenaName));
+            source.sendFailure(BotMessages.error("[BrainLink] 找不到竞技场: " + arenaName));
             return 0;
         }
         final MinecraftServer server = source.getServer();
@@ -1941,9 +1926,9 @@ public final class BotCommand {
         final String resolvedArena = arenaName;
         final int finalKilled = killed;
         final int finalReset = resetBots;
-        source.sendSuccess(() -> Component.literal(
-                "[BrainLink] 已强制结束竞技场 '" + resolvedArena + "' 本回合（击杀 "
-                        + finalKilled + " 人，重置 " + finalReset + " 个 Bot AI）。"), false);
+        source.sendSuccess(() -> BotMessages.message(
+                "[BrainLink] 已强制结束竞技场 '" + resolvedArena + "' 本回合\n击杀 "
+                        + finalKilled + " 人\n重置 " + finalReset + " 个 Bot AI"), false);
         return 1;
     }
 
@@ -1961,7 +1946,7 @@ public final class BotCommand {
         }
         final Optional<BotManager.ManagedBot> botOpt = manager.findByName(botName);
         if (botOpt.isEmpty()) {
-            source.sendFailure(Component.literal("[BrainLink] 找不到 Bot: " + botName));
+            source.sendFailure(BotMessages.error("[BrainLink] 找不到 Bot: " + botName));
             return 0;
         }
         final BotManager.ManagedBot entry = botOpt.get();
@@ -1970,8 +1955,8 @@ public final class BotCommand {
                 player.getX(), player.getY(), player.getZ(),
                 player.getYRot(), player.getXRot());
         entry.brain().onTeleportedByDebug(player.getYRot(), player.getXRot());
-        source.sendSuccess(() -> Component.literal(
-                "[BrainLink] 已将 " + entry.player().getGameProfile().getName() + " 传送到你当前位置。"), false);
+        source.sendSuccess(() -> BotMessages.message(
+                "[BrainLink] 已将 " + entry.player().getGameProfile().getName() + " 传送到你当前位置"), false);
         return 1;
     }
 
@@ -1987,20 +1972,20 @@ public final class BotCommand {
         if (botName != null && !botName.isBlank()) {
             final Optional<BotManager.ManagedBot> botOpt = manager.findByName(botName);
             if (botOpt.isEmpty()) {
-                source.sendFailure(Component.literal("[BrainLink] 找不到 Bot: " + botName));
+                source.sendFailure(BotMessages.error("[BrainLink] 找不到 Bot: " + botName));
                 return 0;
             }
             final BotManager.ManagedBot entry = botOpt.get();
             final boolean next = explicitState != null ? explicitState : !entry.brain().isBrainlinkStopWar();
             entry.brain().setBrainlinkStopWar(next);
-            source.sendSuccess(() -> Component.literal(
+            source.sendSuccess(() -> BotMessages.message(
                     "[BrainLink] " + entry.player().getGameProfile().getName()
-                            + (next ? " 已进入停火状态。" : " 已恢复交火。")), false);
+                            + (next ? " 已进入停火状态" : " 已恢复交火")), false);
             return 1;
         }
         final java.util.Collection<BotManager.ManagedBot> all = manager.bots();
         if (all.isEmpty()) {
-            source.sendFailure(Component.literal("[BrainLink] 当前没有在线 Bot。"));
+            source.sendFailure(BotMessages.error("[BrainLink] 当前没有在线 Bot"));
             return 0;
         }
         final boolean anyActive = all.stream().anyMatch(b -> !b.brain().isBrainlinkStopWar());
@@ -2008,8 +1993,8 @@ public final class BotCommand {
         for (final BotManager.ManagedBot entry : all) {
             entry.brain().setBrainlinkStopWar(next);
         }
-        source.sendSuccess(() -> Component.literal(
-                "[BrainLink] 全部 " + all.size() + " 个 Bot " + (next ? "已停火。" : "已恢复交火。")), false);
+        source.sendSuccess(() -> BotMessages.message(
+                "[BrainLink] 全部 " + all.size() + " 个 Bot " + (next ? "已停火" : "已恢复交火")), false);
         return 1;
     }
 
@@ -2023,12 +2008,12 @@ public final class BotCommand {
         }
         final Optional<BotManager.ManagedBot> botOpt = manager.findByName(botName);
         if (botOpt.isEmpty()) {
-            source.sendFailure(Component.literal("[BrainLink] 找不到 Bot: " + botName));
+            source.sendFailure(BotMessages.error("[BrainLink] 找不到 Bot: " + botName));
             return 0;
         }
         botOpt.get().brain().clearBrainlinkOrders();
-        source.sendSuccess(() -> Component.literal(
-                "[BrainLink] 已清除 " + botOpt.get().player().getGameProfile().getName() + " 的手动任务。"), false);
+        source.sendSuccess(() -> BotMessages.message(
+                "[BrainLink] 已清除 " + botOpt.get().player().getGameProfile().getName() + " 的手动任务"), false);
         return 1;
     }
 
@@ -2061,17 +2046,17 @@ public final class BotCommand {
         }
         final Optional<BotManager.ManagedBot> botOpt = manager.findByName(botName);
         if (botOpt.isEmpty()) {
-            source.sendFailure(Component.literal("[BrainLink] 找不到 Bot: " + botName));
+            source.sendFailure(BotMessages.error("[BrainLink] 找不到 Bot: " + botName));
             return 0;
         }
         final Optional<NavMesh> meshOpt = manager.navMeshes().get(botOpt.get().arenaName());
         if (meshOpt.isEmpty()) {
-            source.sendFailure(Component.literal("[BrainLink] 竞技场尚无 NavMesh。"));
+            source.sendFailure(BotMessages.error("[BrainLink] 竞技场尚无 NavMesh"));
             return 0;
         }
         final NavArea dest = meshOpt.get().area(destAreaId);
         if (dest == null) {
-            source.sendFailure(Component.literal("[BrainLink] 找不到目标 Area #" + destAreaId));
+            source.sendFailure(BotMessages.error("[BrainLink] 找不到目标 Area #" + destAreaId));
             return 0;
         }
         return brainlinkOrderGotoPos(source, manager, botName,
@@ -2092,7 +2077,7 @@ public final class BotCommand {
         }
         final Optional<BotManager.ManagedBot> botOpt = manager.findByName(botName);
         if (botOpt.isEmpty()) {
-            source.sendFailure(Component.literal("[BrainLink] 找不到 Bot: " + botName));
+            source.sendFailure(BotMessages.error("[BrainLink] 找不到 Bot: " + botName));
             return 0;
         }
         final BotManager.ManagedBot entry = botOpt.get();
@@ -2100,14 +2085,14 @@ public final class BotCommand {
         if (!mustPassIds.isEmpty()) {
             final Optional<NavMesh> meshOpt = manager.navMeshes().get(entry.arenaName());
             if (meshOpt.isEmpty()) {
-                source.sendFailure(Component.literal("[BrainLink] 竞技场尚无 NavMesh，无法解析 must-pass Area。"));
+                source.sendFailure(BotMessages.error("[BrainLink] 竞技场尚无 NavMesh，无法解析 must-pass Area"));
                 return 0;
             }
             final NavMesh mesh = meshOpt.get();
             for (final int id : mustPassIds) {
                 final NavArea area = mesh.area(id);
                 if (area == null) {
-                    source.sendFailure(Component.literal("[BrainLink] 找不到必经 Area #" + id));
+                    source.sendFailure(BotMessages.error("[BrainLink] 找不到必经 Area #" + id));
                     return 0;
                 }
                 waypoints.add(new org.cubedstrike.bot.ai.BotBrain.BrainlinkWaypoint(
@@ -2117,9 +2102,9 @@ public final class BotCommand {
         waypoints.add(new org.cubedstrike.bot.ai.BotBrain.BrainlinkWaypoint(
                 new org.cubedstrike.api.bot.BotPosition(x, y, z), -1));
         entry.brain().setBrainlinkGotoOrder(waypoints);
-        final String mustDesc = mustPassIds.isEmpty() ? "" : "（必经 Area: " + mustPassIds + "）";
-        source.sendSuccess(() -> Component.literal(String.format(Locale.ROOT,
-                "[BrainLink] 已命令 %s 前往 (%.1f, %.1f, %.1f)%s。",
+        final String mustDesc = mustPassIds.isEmpty() ? "" : "\n必经 Area " + mustPassIds;
+        source.sendSuccess(() -> BotMessages.message(String.format(Locale.ROOT,
+                "[BrainLink] 已命令 %s 前往 (%.1f, %.1f, %.1f)%s",
                 entry.player().getGameProfile().getName(), x, y, z, mustDesc)), false);
         return 1;
     }
@@ -2155,17 +2140,17 @@ public final class BotCommand {
         }
         final Optional<BotManager.ManagedBot> botOpt = manager.findByName(botName);
         if (botOpt.isEmpty()) {
-            source.sendFailure(Component.literal("[BrainLink] 找不到 Bot: " + botName));
+            source.sendFailure(BotMessages.error("[BrainLink] 找不到 Bot: " + botName));
             return 0;
         }
         final Optional<NavMesh> meshOpt = manager.navMeshes().get(botOpt.get().arenaName());
         if (meshOpt.isEmpty()) {
-            source.sendFailure(Component.literal("[BrainLink] 竞技场尚无 NavMesh。"));
+            source.sendFailure(BotMessages.error("[BrainLink] 竞技场尚无 NavMesh"));
             return 0;
         }
         final NavArea area = meshOpt.get().area(areaId);
         if (area == null) {
-            source.sendFailure(Component.literal("[BrainLink] 找不到 Area #" + areaId));
+            source.sendFailure(BotMessages.error("[BrainLink] 找不到 Area #" + areaId));
             return 0;
         }
         return brainlinkOrderThrowPos(source, manager, bridge, botName, kind,
@@ -2186,12 +2171,12 @@ public final class BotCommand {
             return 0;
         }
         if (bridge == null) {
-            source.sendFailure(Component.literal("[BrainLink] BotHostBridge 不可用。"));
+            source.sendFailure(BotMessages.error("[BrainLink] BotHostBridge 不可用"));
             return 0;
         }
         final Optional<BotManager.ManagedBot> botOpt = manager.findByName(botName);
         if (botOpt.isEmpty()) {
-            source.sendFailure(Component.literal("[BrainLink] 找不到 Bot: " + botName));
+            source.sendFailure(BotMessages.error("[BrainLink] 找不到 Bot: " + botName));
             return 0;
         }
         final BotManager.ManagedBot entry = botOpt.get();
@@ -2199,7 +2184,7 @@ public final class BotCommand {
         final Optional<org.cubedstrike.api.bot.BotPlayerSnapshot> selfOpt =
                 bridge.playerSnapshot(entry.player().getUUID());
         if (arenaOpt.isEmpty() || selfOpt.isEmpty()) {
-            source.sendFailure(Component.literal("[BrainLink] 无法获取该 Bot 的竞技场状态。"));
+            source.sendFailure(BotMessages.error("[BrainLink] 无法获取该 Bot 的竞技场状态"));
             return 0;
         }
         final String err = entry.brain().orderBrainlinkThrow(
@@ -2208,11 +2193,11 @@ public final class BotCommand {
                 arenaOpt.get(),
                 selfOpt.get());
         if (err != null) {
-            source.sendFailure(Component.literal("[BrainLink] " + err));
+            source.sendFailure(BotMessages.error("[BrainLink] " + err));
             return 0;
         }
-        source.sendSuccess(() -> Component.literal(String.format(Locale.ROOT,
-                "[BrainLink] 已命令 %s 向 (%.1f, %.1f, %.1f) 投掷 %s。",
+        source.sendSuccess(() -> BotMessages.message(String.format(Locale.ROOT,
+                "[BrainLink] 已命令 %s 向 (%.1f, %.1f, %.1f) 投掷 %s",
                 entry.player().getGameProfile().getName(), x, y, z, kind)), false);
         return 1;
     }
