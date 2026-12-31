@@ -38,8 +38,10 @@ public final class NavEditorSession {
     final List<Integer> queryIds = new ArrayList<>(1);
     int queryArea = -1;
     long queryRevision = -1;
-    String queryText;
+    List<String> queryPanels = List.of();
+    final List<Integer> queryFrameIds = new ArrayList<>(4);
     net.minecraft.world.phys.Vec3 queryPosition;
+    net.minecraft.world.phys.Vec3 queryUp;
     private int splitTargetAreaId = -1;
     private boolean hasSplitCorner1;
     private int splitCorner1X;

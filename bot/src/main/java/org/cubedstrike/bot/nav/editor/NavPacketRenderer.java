@@ -165,28 +165,47 @@ public final class NavPacketRenderer {
     }
 
     static void clearQuery(ServerPlayer viewer, NavEditorSession session) {
-        if (viewer != null && viewer.connection != null) trimPool(viewer, session.queryIds, 0);
+        if (viewer != null && viewer.connection != null) {
+            trimPool(viewer, session.queryIds, 0);
+            trimPool(viewer, session.queryFrameIds, 0);
+        }
         session.queryIds.clear();
-        session.queryText = null;
+        session.queryFrameIds.clear();
+        session.queryPanels = List.of();
         session.queryPosition = null;
+        session.queryUp = null;
     }
 
     static void renderQuery(ServerPlayer viewer, NavEditorSession session, NavMesh mesh, AreaQuery hit) {
-        boolean changed = session.queryText == null || session.queryArea != hit.area().id()
+        boolean changed = session.queryPanels.isEmpty() || session.queryArea != hit.area().id()
                 || session.queryRevision != session.editRevision();
         if (changed) {
             session.queryArea = hit.area().id();
             session.queryRevision = session.editRevision();
-            session.queryText = hit.describe(mesh, false);
+            session.queryPanels = hit.panels(mesh);
+            upsertWireframe(viewer, viewer.serverLevel(), hit.area(), "minecraft:lime_concrete",
+                    0x55FF55, true, 0.065f, session.queryFrameIds, new int[3]);
         }
-        // Keep the label above the reticle at a consistent apparent size, even looking straight down.
-        double distance = Math.clamp(hit.distance(), 1.2, 6.0);
-        Vec3 pos = viewer.getEyePosition().add(viewer.getLookAngle().scale(distance))
-                .add(viewer.getUpVector(1.0f).scale(distance * 0.045));
-        if (!changed && session.queryPosition.distanceToSqr(pos) < 0.0004 * distance * distance) return;
-        session.queryPosition = pos;
-        upsertStyledTextDisplay(viewer, viewer.serverLevel(), pos.x, pos.y, pos.z, session.queryText,
-                ChatFormatting.WHITE, (float) (distance * 0.025), true, session.queryIds, new int[3]);
+        final double distance = 4.0;
+        Vec3 forward = viewer.getLookAngle();
+        Vec3 center = viewer.getEyePosition().add(forward.scale(distance));
+        Vec3 up = viewer.getUpVector(1.0f);
+        Vec3 right = forward.cross(up).normalize();
+        if (!changed && session.queryPosition.distanceToSqr(center) < 0.001
+                && session.queryUp.distanceToSqr(up) < 0.0001) return;
+        session.queryPosition = center;
+        session.queryUp = up;
+        int[] cursors = new int[3];
+        int count = session.queryPanels.size();
+        for (int i = 0; i < count; i++) {
+            String text = session.queryPanels.get(i);
+            var layout = AreaQuery.layout(i, count, text);
+            Vec3 pos = center.add(up.scale(distance * layout.up())).add(right.scale(distance * layout.right()));
+            upsertStyledTextDisplay(viewer, viewer.serverLevel(), pos.x, pos.y, pos.z, text,
+                    ChatFormatting.WHITE, (float) (layout.scale() * distance), true,
+                    session.queryIds, cursors, layout.width());
+        }
+        trimPool(viewer, session.queryIds, count);
     }
 
     public static void clearSplitPreview(final ServerPlayer viewer, final NavEditorSession session) {
@@ -872,19 +891,15 @@ public final class NavPacketRenderer {
         sendUpsertDisplayPackets(viewer, display, reuse);
     }
 
-    private static void upsertStyledTextDisplay(
-            final ServerPlayer viewer,
-            final ServerLevel level,
-            final double x,
-            final double y,
-            final double z,
-            final String text,
-            final ChatFormatting color,
-            final float scale,
-            final boolean seeThrough,
-            final List<Integer> pool,
-            final int[] cursors
-    ) {
+    private static void upsertStyledTextDisplay(ServerPlayer viewer, ServerLevel level,
+            double x, double y, double z, String text, ChatFormatting color, float scale,
+            boolean seeThrough, List<Integer> pool, int[] cursors) {
+        upsertStyledTextDisplay(viewer, level, x, y, z, text, color, scale, seeThrough, pool, cursors, 280);
+    }
+
+    private static void upsertStyledTextDisplay(ServerPlayer viewer, ServerLevel level,
+            double x, double y, double z, String text, ChatFormatting color, float scale,
+            boolean seeThrough, List<Integer> pool, int[] cursors, int width) {
         final int idx = cursors[2]++;
         final boolean reuse = idx < pool.size();
         final int entityId = reuse ? pool.get(idx) : nextVirtualId();
@@ -906,8 +921,8 @@ public final class NavPacketRenderer {
         tag.putBoolean("shadow", false);
         tag.putBoolean("default_background", false);
         tag.putByte("text_opacity", (byte) -1);
-        tag.putInt("background", 0x90000000);
-        tag.putInt("line_width", 280);
+        tag.putInt("background", width == 280 ? 0x90000000 : 0xDB101822);
+        tag.putInt("line_width", width);
         tag.putFloat("view_range", 2.5f);
         tag.put("transformation", buildScaleTransformation(scale, scale, scale));
         final CompoundTag brightness = new CompoundTag();

@@ -18,7 +18,8 @@ class AreaQueryTest {
         assertNull(AreaQuery.cast(mesh, 1, 68, 1, 1, 0, 0));
         assertNull(AreaQuery.cast(mesh, 5, 68, 1, 0, -1, 0));
         assertNull(AreaQuery.cast(mesh, 1, 100, 1, 0, -1, 0));
-        assertTrue(hit.describe(mesh, false).contains("战术点 0"));
+        assertEquals(1, hit.panels(mesh).size());
+        assertTrue(hit.describe(mesh).contains("战术点 0"));
     }
 
     @Test
@@ -31,12 +32,31 @@ class AreaQueryTest {
         mesh.replacePoints(List.of(new TacticalPoint("HOLD_B",1,1,64,1,90,0,true,"CT",0.75,0.5,
                 16,List.of(2),2,false)));
         var query = AreaQuery.cast(mesh,1,66,1,0,-1,0);
-        String preview = query.describe(mesh,false);
-        String chat = query.describe(mesh,true);
-        assertTrue(preview.contains("STAIR") && preview.contains("HOLD_B"));
-        assertTrue(chat.contains("#2 DROP") && chat.contains("手动 CT") && chat.contains("0.75"));
-        String other = AreaQuery.cast(mesh,4,66,1,0,-1,0).describe(mesh,true);
+        var panels = query.panels(mesh);
+        String chat = query.describe(mesh);
+        assertEquals(2, panels.size());
+        assertEquals(String.join("\n", panels), chat);
+        assertTrue(panels.getFirst().contains("STAIR") && panels.getFirst().contains("#2 DROP"));
+        assertTrue(panels.get(1).contains("HOLD_B") && panels.get(1).contains("手动 CT"));
+        assertTrue(panels.get(1).contains("0.75") && panels.get(1).contains("观察区域"));
+        String other = AreaQuery.cast(mesh,4,66,1,0,-1,0).describe(mesh);
         assertTrue(other.contains("[1]"));
         assertFalse(other.contains("HOLD_B"));
+    }
+
+    @Test
+    void cardsAreCenteredBelowAreaWithRoomBetweenNeighbors() {
+        var main = AreaQuery.layout(0, 4, "area");
+        assertTrue(main.up() > 0 && main.scale() > 0.075);
+        for (int count = 2; count <= 12; count++) {
+            var first = AreaQuery.layout(1, count, "");
+            var last = AreaQuery.layout(count - 1, count, "");
+            assertEquals(-first.right(), last.right(), 1e-6);
+            assertTrue(first.up() < 0);
+            if (count > 2) {
+                var second = AreaQuery.layout(2, count, "");
+                assertTrue(second.right() - first.right() > first.width() * first.scale() * 0.025);
+            }
+        }
     }
 }

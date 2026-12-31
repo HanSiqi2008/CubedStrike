@@ -106,7 +106,7 @@ public final class NavEditorManager {
         var hit = query(player, mesh.get());
         player.sendSystemMessage(Component.literal(hit == null
                 ? "§e[CSBot] 准星未命中 32 格内的区域。"
-                : "§b[CSBot] " + arena.get() + " " + hit.describe(mesh.get(), true)));
+                : hit.describe(mesh.get())));
     }
 
     public ItemStack createNavTool() {
