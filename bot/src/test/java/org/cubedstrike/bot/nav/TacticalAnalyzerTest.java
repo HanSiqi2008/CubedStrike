@@ -21,6 +21,17 @@ class TacticalAnalyzerTest {
     }
 
     @Test
+    void adjacentTilesRejoiningDoNotCreateAnExtraBranch() {
+        var a = new NavArea(1,0,1,0,0,0,"");
+        var mesh = new NavMesh("split", List.of(a,new NavArea(2,0,0,1,1,0,""),
+                new NavArea(3,1,1,1,1,0,""),new NavArea(4,0,1,-1,-1,0,"")));
+        for (int i=2; i<=4; i++) mesh.addOrUpdateConnection(1,i,NavLinkType.WALK,true);
+        assertEquals(3,TacticalAnalyzer.branches(mesh,a));
+        mesh.addOrUpdateConnection(2,3,NavLinkType.WALK,true);
+        assertEquals(2,TacticalAnalyzer.branches(mesh,a));
+    }
+
+    @Test
     void contestedNarrowPassAndCover() {
         var mesh = corridor();
         org.cubedstrike.bot.ai.BallisticSolver.SegmentCollision walls =
@@ -31,6 +42,8 @@ class TacticalAnalyzerTest {
         for (String type : List.of("CHOKE_POINT","ENCOUNTER","COVER","HOLD_A","SMOKE_SPOT","HE_SPOT")) {
             assertTrue(points.stream().anyMatch(p -> p.type().equals(type) && p.areaId()==2), type);
         }
+        assertEquals(3,points.stream().filter(p -> p.type().equals("CHOKE_POINT"))
+                .findFirst().orElseThrow().watchAreas().getFirst());
         mesh.replacePoints(points);
         assertTrue(points.stream().noneMatch(p -> p.type().equals("RAT_SPOT")),
                 "An exposed straight corridor is not a blind corner");

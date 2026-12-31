@@ -156,13 +156,16 @@ public final class TacticalAnalyzer {
                 NavArea approach = lanes.stream().filter(b -> t.containsKey(b.id()) && distance(a,b) >= 3)
                         .min(Comparator.comparingDouble(b -> t.get(b.id()))).orElse(far);
                 if (gate != null && x == gate.x() && z == gate.z()) {
-                    spot.add(candidates, "CHOKE_POINT", approach, gate.score());
+                    // Face through the gate, using a visible downstream step on an attack lane.
+                    NavArea forward = downstream(routes, a, views, x, z);
+                    spot.add(candidates, "CHOKE_POINT", forward != null ? forward : approach, gate.score());
                 }
                 if (center && contact != null && views.contains(contact)) {
                     spot.add(candidates, "ENCOUNTER", contact, 0.75 + Math.min(0.25, routes.traffic.getOrDefault(a.id(),0)*0.03));
                 }
                 if (center && exits >= 3 && routes.traffic.containsKey(a.id()) && gate == null) {
-                    spot.add(candidates, "JUNCTION", approach, 0.45 + 0.05*exits);
+                    int branches = branches(mesh, a);
+                    if (branches >= 3) spot.add(candidates, "JUNCTION", approach, 0.45 + 0.05*branches);
                     if (Math.abs(ct.getOrDefault(a.id(), Double.POSITIVE_INFINITY)
                             - t.getOrDefault(a.id(), Double.POSITIVE_INFINITY)) <= 9)
                         spot.add(candidates, "MID_CONTROL", approach, 0.6 + cover);
@@ -221,6 +224,42 @@ public final class TacticalAnalyzer {
         return List.copyOf(result);
     }
 
+    private static NavArea downstream(RouteAnalysis routes, NavArea area, List<NavArea> views, double x, double z) {
+        NavArea best = null;
+        double bestScore = Double.NEGATIVE_INFINITY;
+        for (var lane : routes.lanes) {
+            if (!lane.team().equals("T")) continue;
+            var path = lane.path();
+            for (int i = 0; i < path.size(); i++) {
+                if (path.get(i).area() != area) continue;
+                for (int j = i+1; j < path.size() && j <= i+6; j++) {
+                    NavArea next = path.get(j).area();
+                    double d = Math.hypot(next.centerX()-x, next.centerZ()-z);
+                    if (d < 2 || !views.contains(next)) continue;
+                    double score = -Math.abs(12-d) + Math.log1p(routes.traffic.getOrDefault(next.id(),0));
+                    if (score > bestScore) {
+                        bestScore = score;
+                        best = next;
+                    }
+                }
+            }
+        }
+        return best;
+    }
+
+    // Adjacent fragments that immediately rejoin are a single exit from a small area.
+    static int branches(NavMesh mesh, NavArea area) {
+        var exits = new ArrayList<NavArea>();
+        for (var edge : area.connections()) {
+            NavArea next = mesh.area(edge.targetAreaId());
+            if (!usable(next)) continue;
+            if (exits.stream().anyMatch(b -> distance(b,next) <= 4
+                    && b.connectionTo(next.id()).isPresent() && next.connectionTo(b.id()).isPresent())) continue;
+            exits.add(next);
+        }
+        return exits.size();
+    }
+
     private record Position(double x, double z) {}
 
     private static Set<Position> samples(NavArea a) {
@@ -248,9 +287,10 @@ public final class TacticalAnalyzer {
         for (var old : result) {
             if (Math.abs(p.y()-old.y()) >= 2.5) continue;
             double d = Math.hypot(p.x()-old.x(),p.z()-old.z());
-            double separation = station ? 10 : 7;
+            boolean hold = p.type().startsWith("HOLD_");
+            double separation = hold ? 6 : station ? 10 : 7;
             if (p.type().equals(old.type()) && (d < separation || old.areaId() == p.areaId())) return;
-            if (station && station(old.type()) && d < 3 && ++local >= 2) return;
+            if (station && !hold && station(old.type()) && d < 3 && ++local >= 2) return;
         }
         result.add(p);
     }
