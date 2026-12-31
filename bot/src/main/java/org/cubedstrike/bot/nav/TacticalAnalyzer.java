@@ -46,6 +46,38 @@ public final class TacticalAnalyzer {
         return result;
     }
 
+    /** Compare by site name because a full bake renumbers areas. Ignore route preferences here. */
+    static Set<String> reachableSites(NavMesh mesh, String spawn) {
+        var sites = new TreeSet<String>();
+        var visited = new HashSet<Integer>();
+        var queue = new ArrayDeque<>(mesh.areasWithFlag(spawn));
+        while (!queue.isEmpty()) {
+            var area = queue.remove();
+            if (!visited.add(area.id())) continue;
+            if (area.flags().contains("BOMB_SITE")) sites.add(area.placeName());
+            for (var edge : area.connections()) {
+                var next = mesh.area(edge.targetAreaId());
+                if (next != null && !visited.contains(next.id())) queue.add(next);
+            }
+        }
+        return sites;
+    }
+
+    public static int unreachableCount(NavMesh mesh) {
+        var reached = new HashSet<Integer>();
+        var queue = new ArrayDeque<>(mesh.areasWithFlag("CT_SPAWN"));
+        queue.addAll(mesh.areasWithFlag("T_SPAWN"));
+        while (!queue.isEmpty()) {
+            var a = queue.remove();
+            if (!reached.add(a.id())) continue;
+            for (var link : a.connections()) {
+                var next = mesh.area(link.targetAreaId());
+                if (next != null && !reached.contains(next.id())) queue.add(next);
+            }
+        }
+        return mesh.areaCount() - reached.size();
+    }
+
     public static List<TacticalPoint> analyze(NavMesh mesh, BallisticSolver.SegmentCollision solid) {
         var ct = arrivals(mesh, "CT_SPAWN");
         var t = arrivals(mesh, "T_SPAWN");

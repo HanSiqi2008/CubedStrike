@@ -37,6 +37,18 @@ class TacticalAnalyzerTest {
     }
 
     @Test
+    void detectsLostSiteEvenWhenOtherTeamCanStillReachIt() {
+        var mesh = corridor();
+        assertTrue(TacticalAnalyzer.reachableSites(mesh, "T_SPAWN").contains("SITE_A"));
+        mesh.removeConnection(2,3,false);
+        assertTrue(TacticalAnalyzer.reachableSites(mesh, "T_SPAWN").isEmpty());
+        assertEquals(0,TacticalAnalyzer.unreachableCount(mesh));
+        mesh.removeConnection(1,2,false);
+        mesh.removeConnection(3,2,false);
+        assertEquals(1,TacticalAnalyzer.unreachableCount(mesh));
+    }
+
+    @Test
     void respectsOneWayAndAvoid() {
         var mesh = corridor();
         mesh.removeConnection(2,1,false);

@@ -105,9 +105,22 @@ public final class NavMeshManager {
         if (mesh.areaCount() == 0) throw new IOException("未烘焙出可行走区域，已保留旧图");
         applyTacticalTags(mesh, snapshot);
         previous.ifPresent(mesh::inheritAnnotations);
+        final var required = new java.util.HashMap<String, java.util.Set<String>>();
+        for (String team : List.of("CT_SPAWN", "T_SPAWN")) {
+            var sites = TacticalAnalyzer.reachableSites(mesh, team);
+            previous.ifPresent(old -> sites.addAll(TacticalAnalyzer.reachableSites(old, team)));
+            required.put(team, sites);
+        }
         final int rejected = TraversalCheck.prune(mesh, (x, y, z) ->
                 !level.getBlockCollisions(null, new AABB(x-0.299, y+0.001, z-0.299,
                         x+0.299, y+1.799, z+0.299)).iterator().hasNext());
+        for (var entry : required.entrySet()) {
+            entry.getValue().removeAll(TacticalAnalyzer.reachableSites(mesh, entry.getKey()));
+            if (!entry.getValue().isEmpty()) {
+                throw new IOException(entry.getKey() + " 失去通往 " + entry.getValue()
+                        + " 的路线，已保留旧图。可改用 /csbot nav analyze");
+            }
+        }
         return analyzeAndSave(level, mesh, rejected, false);
     }
 

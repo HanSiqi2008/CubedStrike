@@ -794,7 +794,9 @@ public final class BotCommand {
     private static String pointSummary(NavMesh mesh) {
         final var counts = new java.util.TreeMap<String, Integer>();
         for (var point : mesh.points()) counts.merge(point.type(), 1, Integer::sum);
-        return mesh.points().size() + " 个战术点 " + counts;
+        int unreachable = org.cubedstrike.bot.nav.TacticalAnalyzer.unreachableCount(mesh);
+        return mesh.points().size() + " 个战术点 " + counts
+                + (unreachable == 0 ? "" : "，双方出生点均不可达的区域数 " + unreachable);
     }
 
     private static int analyzeNav(CommandSourceStack source, BotManager manager, BotHostBridge bridge,
