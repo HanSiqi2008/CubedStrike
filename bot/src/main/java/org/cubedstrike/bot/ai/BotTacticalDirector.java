@@ -72,6 +72,7 @@ public final class BotTacticalDirector {
     private boolean retakeStagingDone;
     private int patrolHoldUntilTick;
     private int guardShiftTick;
+    private int supportUntilTick;
     private BotPosition tradeTargetPos;
     private int tradeSwingUntilTick;
     private long lastHandledTradeCallMs;
@@ -166,6 +167,7 @@ public final class BotTacticalDirector {
 
     public void releaseReservedSpot(final CsBotPlayer bot) {
         patrolHoldUntilTick = 0;
+        supportUntilTick = 0;
         hadContactAtCurrentSpot = false;
         if (this.reservedSpotKey != null) {
             TeamBlackboard.releaseSpot(this.reservedSpotKey, bot.getUUID());
@@ -173,7 +175,6 @@ public final class BotTacticalDirector {
             this.reservedLocation = null;
             this.selectedSpot = null;
             this.reservedSpotKey = null;
-            this.hadContactAtCurrentSpot = false;
         }
     }
 
@@ -662,6 +663,7 @@ public final class BotTacticalDirector {
                             this.patrolHoldUntilTick = 0;
                             final double radius = personality == BotPersonality.SNIPER ? 11.0d : 7.5d;
                             this.roundAssignedGoal = jitterTarget(intel.pos(), radius, navMesh, random);
+                            supportUntilTick = tickCounter + 180;
                             return this.roundAssignedGoal;
                         }
                     }
@@ -670,6 +672,16 @@ public final class BotTacticalDirector {
         }
 
         boolean ct = "CT".equals(self.team());
+        if (supportUntilTick > 0 && tickCounter >= supportUntilTick && ticksSinceContact >= 60) {
+            var latest = TeamBlackboard.intel(arena.arenaName(), self.team());
+            if (latest != null && System.currentTimeMillis() - latest.timestampMs() < 3000
+                    && roundAssignedGoal != null && latest.pos().horizontalDistanceSquared(roundAssignedGoal) < 225) {
+                supportUntilTick = tickCounter + 60;
+            } else {
+                releaseReservedSpot(bot);
+                roundAssignedGoal = null;
+            }
+        }
         boolean anchored = ct || holdingCampSpot;
         boolean arrived = roundAssignedGoal != null && self.position().distanceSquared(roundAssignedGoal) < 6.25;
         boolean reassign = holdingCampSpot && !ct && liveTicks > 360 && ticksSinceContact >= 80;
