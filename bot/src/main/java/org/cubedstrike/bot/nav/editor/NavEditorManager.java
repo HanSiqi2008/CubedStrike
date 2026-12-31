@@ -39,7 +39,8 @@ public final class NavEditorManager {
     private enum ToolLabel {
         SELECT("SelectTool", "右键  选中或取消选中区域", "Shift + 右键  切换单选与多选", "左键  清空选区"),
         SPLIT("SplitTool", "左键  沿预览线拆分", "右键  在同一区域选两点框选拆分", "Shift + 右键  清空顶点"),
-        INSPECT("InspectTool", "瞄准  查看区域详情", "首次左键  选中战术点", "再次左键  传送并选择下一点", "右键  将区域详情发到聊天框");
+        INSPECT("InspectTool", "瞄准  查看区域详情", "首次左键  选中战术点", "再次左键  传送并选择下一点",
+                "右键区域  将区域详情发到聊天框", "右键空处  在已选区域继续巡点");
 
         final Component title;
         final ItemLore lore;
@@ -132,9 +133,18 @@ public final class NavEditorManager {
             return;
         }
         // Capture the requested area before teleport changes the camera.
-        var hit = query(player, mesh);
+        visitPoint(player, session, mesh, query(player, mesh));
+    }
+
+    private void visitPoint(ServerPlayer player, NavEditorSession session, NavMesh mesh, AreaQuery hit) {
         var previous = session.querySelection;
         if (previous != null && !previous.valid(mesh)) previous = null;
+        if (hit == null && previous == null) {
+            session.querySelection = null;
+            session.queryRevision = -1;
+            player.displayClientMessage(BotMessages.message("§e请先左键选中区域内的战术点"), true);
+            return;
+        }
         if (previous != null) {
             var p = previous.point();
             player.teleportTo(player.serverLevel(), p.x(), p.y(), p.z(), p.yaw(), p.pitch());
@@ -151,12 +161,11 @@ public final class NavEditorManager {
                     + new AreaQuery(previous.area(), 0).panels(mesh).get(previous.index()+1)));
         }
         // After teleport the player may be looking horizontally, missing every nav plane.
-        var target = hit != null ? hit.area() : previous == null ? null : previous.area();
-        session.querySelection = target == null ? null : PointCursor.select(mesh, target, previous);
+        var target = hit != null ? hit.area() : previous.area();
+        session.querySelection = PointCursor.select(mesh, target, previous);
         session.queryRevision = -1;
-        String message = target == null ? "§e请瞄准 32 格内的区域"
-                : session.querySelection == null ? "§eArea #" + target.id() + " 没有战术点"
-                : "§a下次左键传送至 " + session.querySelection.label();
+        String message = session.querySelection == null ? "§eArea #" + target.id() + " 没有战术点"
+                : "§a下次传送至 " + session.querySelection.label();
         player.displayClientMessage(BotMessages.message(message), true);
     }
 
@@ -172,9 +181,11 @@ public final class NavEditorManager {
             return;
         }
         var hit = query(player, mesh.get());
-        player.sendSystemMessage(BotMessages.message(hit == null
-                ? "§e[CSBot] 准星未命中 32 格内的区域"
-                : "[CSBot] " + hit.describe(mesh.get())));
+        if (hit != null) {
+            player.sendSystemMessage(BotMessages.message("[CSBot] " + hit.describe(mesh.get())));
+        } else {
+            visitPoint(player, session, mesh.get(), null);
+        }
     }
 
     public ItemStack createNavTool() {
@@ -547,7 +558,10 @@ public final class NavEditorManager {
             boolean inspect = isQueryTool(held);
             boolean split = isSplitTool(held);
             var name = held.get(DataComponents.CUSTOM_NAME);
-            if (name != null && !held.has(DataComponents.LORE) && (inspect || split || isNavTool(held))) {
+            var lore = held.get(DataComponents.LORE);
+            boolean oldInspect = inspect && lore != null && lore.lines().size() == 4
+                    && lore.lines().getLast().getString().equals("右键  将区域详情发到聊天框");
+            if (name != null && (oldInspect || lore == null && (inspect || split || isNavTool(held)))) {
                 var label = inspect ? ToolLabel.INSPECT : split ? ToolLabel.SPLIT : ToolLabel.SELECT;
                 String old = name.getString();
                 if (old.equals(label.title.getString()) || old.matches("§[be6]Nav (QueryTool|选择工具|拆分工具) .*")) {
