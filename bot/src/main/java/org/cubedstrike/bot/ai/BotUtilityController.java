@@ -322,16 +322,20 @@ public final class BotUtilityController {
         if (difficulty.useUtility() && liveTicks >= 60) {
             final TeamBlackboard.TeamIntel intel = TeamBlackboard.intel(arena.arenaName(), self.team());
             final boolean isGod = difficulty == BotDifficulty.GOD;
+            final boolean fromHuman = intel != null
+                    && BotPerception.isHumanPlayer(bot.serverLevel(), intel.reporterId());
             final Long lastIntelThrow = TeamBlackboard.lastIntelThrownMs(arena.arenaName(), self.team());
             final boolean allowedByTeam = isGod
                     || (intel != null && (lastIntelThrow == null || lastIntelThrow != intel.timestampMs())
                     && isClosestTeammateTo(bot, arena, self, intel.pos(), 1));
-            final long maxAgeMs = isGod ? 7_000L : 4_500L;
+            final long maxAgeMs = isGod ? 7_000L : (fromHuman ? 5_500L : 4_500L);
             if (intel != null && (nowMs - intel.timestampMs()) <= maxAgeMs && allowedByTeam) {
                 final double d2 = BotPerception.horizontalDistSq(
                         bot.getX(), bot.getZ(), intel.pos().x(), intel.pos().z());
-                final double maxRangeSq = isGod ? (28.0d * 28.0d) : (16.0d * 16.0d);
-                if (d2 >= 64.0d && d2 <= maxRangeSq && (isGod || random.nextDouble() < 0.35d)) {
+                final double maxRangeSq = isGod ? (28.0d * 28.0d)
+                        : (fromHuman ? (22.0d * 22.0d) : (16.0d * 16.0d));
+                final double throwChance = fromHuman ? 0.65d : 0.35d;
+                if (d2 >= 64.0d && d2 <= maxRangeSq && (isGod || random.nextDouble() < throwChance)) {
                     final BotPosition targetPos;
                     if (isGod) {
                         targetPos = intel.pos();
@@ -524,28 +528,43 @@ public final class BotUtilityController {
         if (slot < 0) {
             return false;
         }
-        // (1) CT defuse cover smoke on planted C4.
+        // (1) CT defuse cover smoke on planted C4 (including covering a defusing human CT).
         if ("CT".equals(self.team())
                 && arena.c4().state() == C4BotSnapshot.State.PLANTED
                 && arena.c4().position() != null) {
             final BotPosition c4Pos = arena.c4().position();
+            final boolean humanDefusing = BotPerception.findHumanDefuser(bot.serverLevel(), arena, self) != null;
+            final double minDistSq = humanDefusing ? (3.5d * 3.5d) : 30.25d;
             final double d2 = BotPerception.horizontalDistSq(bot.getX(), bot.getZ(), c4Pos.x(), c4Pos.z());
-            if (d2 >= 30.25d && d2 <= 676.0d && !BotPerception.isAlreadySmoked(smokes, c4Pos, nowMs)) {
-                if (this.tryBeginSolvedThrow(bot, weapons, difficulty, random, slot, c4Pos, "C4_DEFUSE_SMOKE", arena, self)) {
+            if (d2 >= minDistSq && d2 <= 676.0d && !BotPerception.isAlreadySmoked(smokes, c4Pos, nowMs)) {
+                final String intent = humanDefusing ? "HUMAN_DEFUSE_SMOKE" : "C4_DEFUSE_SMOKE";
+                if (this.tryBeginSolvedThrow(bot, weapons, difficulty, random, slot, c4Pos, intent, arena, self)) {
                     return true;
                 }
             }
         }
-        // (2) T C4 carrier plant cover smoke on the target bombsite.
+        // (2) T C4 carrier plant cover smoke on the target bombsite, or covering a planting human T.
         if ("T".equals(self.team())
-                && arena.c4().state() == C4BotSnapshot.State.CARRIED
-                && self.uuid().equals(arena.c4().carrierId())
-                && roundPlantSite != null) {
-            final double d2 = BotPerception.horizontalDistSq(
-                    bot.getX(), bot.getZ(), roundPlantSite.x(), roundPlantSite.z());
-            if (d2 >= 42.25d && d2 <= 484.0d && !BotPerception.isAlreadySmoked(smokes, roundPlantSite, nowMs)) {
-                if (this.tryBeginSolvedThrow(bot, weapons, difficulty, random, slot, roundPlantSite, "C4_PLANT_SMOKE", arena, self)) {
-                    return true;
+                && arena.c4().state() == C4BotSnapshot.State.CARRIED) {
+            if (self.uuid().equals(arena.c4().carrierId()) && roundPlantSite != null) {
+                final double d2 = BotPerception.horizontalDistSq(
+                        bot.getX(), bot.getZ(), roundPlantSite.x(), roundPlantSite.z());
+                if (d2 >= 42.25d && d2 <= 484.0d && !BotPerception.isAlreadySmoked(smokes, roundPlantSite, nowMs)) {
+                    if (this.tryBeginSolvedThrow(bot, weapons, difficulty, random, slot, roundPlantSite, "C4_PLANT_SMOKE", arena, self)) {
+                        return true;
+                    }
+                }
+            } else {
+                final BotPlayerSnapshot humanPlanter = BotPerception.findHumanPlanter(bot.serverLevel(), arena, self);
+                if (humanPlanter != null) {
+                    final BotPosition plantPos = humanPlanter.position();
+                    final double d2 = BotPerception.horizontalDistSq(
+                            bot.getX(), bot.getZ(), plantPos.x(), plantPos.z());
+                    if (d2 >= 20.25d && d2 <= 576.0d && !BotPerception.isAlreadySmoked(smokes, plantPos, nowMs)) {
+                        if (this.tryBeginSolvedThrow(bot, weapons, difficulty, random, slot, plantPos, "HUMAN_PLANT_SMOKE", arena, self)) {
+                            return true;
+                        }
+                    }
                 }
             }
         }

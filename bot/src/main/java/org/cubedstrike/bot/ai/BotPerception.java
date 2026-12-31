@@ -6,6 +6,7 @@ import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.Mth;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.entity.AreaEffectCloud;
@@ -81,6 +82,8 @@ public final class BotPerception {
     private final Map<UUID, Integer> lastObservedEnemyAmmo = new HashMap<>();
     private final Map<UUID, Boolean> flashDodgeDecisions = new HashMap<>();
     private final Map<UUID, Boolean> heDodgeDecisions = new HashMap<>();
+    private final Map<UUID, Integer> lastHumanHurtSignalTick = new HashMap<>();
+    private final java.util.Set<UUID> prevAliveHumanTeammates = new java.util.HashSet<>();
 
     public void resetForNewRound() {
         this.activeFireHazards = List.of();
@@ -94,6 +97,8 @@ public final class BotPerception {
         this.lastObservedEnemyAmmo.clear();
         this.flashDodgeDecisions.clear();
         this.heDodgeDecisions.clear();
+        this.lastHumanHurtSignalTick.clear();
+        this.prevAliveHumanTeammates.clear();
     }
 
     public void clearLastHeardCue() {
@@ -790,6 +795,151 @@ public final class BotPerception {
         }
         final String cls = cloud.getClass().getName();
         return cls.contains("SpEffectCloudEntity") || cls.contains("lrtactical");
+    }
+
+    /**
+     * Implicit human-teammate synergy: detects when a living human teammate is taking fire
+     * or has just been eliminated, publishing {@link TeamBlackboard} intel &amp; trade calls
+     * so nearby bots naturally swing to trade or deploy support utility without requiring
+     * any manual radio commands.
+     */
+    public void scanHumanTeammateCombatSignals(
+            final CsBotPlayer bot,
+            final ArenaBotSnapshot arena,
+            final BotPlayerSnapshot self,
+            final int tickCounter
+    ) {
+        if (arena == null || self == null || "NONE".equals(self.team())) {
+            return;
+        }
+        final ServerLevel level = bot.serverLevel();
+        final java.util.Set<UUID> currentlyAliveHumans = new java.util.HashSet<>();
+        for (final BotPlayerSnapshot mate : arena.players()) {
+            if (!mate.connected() || mate.spectator()
+                    || mate.uuid().equals(self.uuid())
+                    || !mate.team().equals(self.team())) {
+                continue;
+            }
+            final ServerPlayer sp = resolveHumanPlayer(level, mate.uuid());
+            if (sp == null) {
+                continue;
+            }
+            if (mate.alive()) {
+                currentlyAliveHumans.add(mate.uuid());
+                final int lastSig = this.lastHumanHurtSignalTick.getOrDefault(mate.uuid(), -1000);
+                if (sp.hurtTime > 0 && (tickCounter - lastSig) >= 12) {
+                    final LivingEntity attacker = sp.getLastHurtByMob();
+                    final BotPosition enemyPos;
+                    if (attacker != null && attacker.isAlive() && !attacker.getUUID().equals(mate.uuid())) {
+                        enemyPos = new BotPosition(attacker.getX(), attacker.getY(), attacker.getZ());
+                    } else {
+                        final double rad = Math.toRadians(sp.getYRot());
+                        enemyPos = new BotPosition(
+                                sp.getX() - Math.sin(rad) * 8.0d,
+                                sp.getY(),
+                                sp.getZ() + Math.cos(rad) * 8.0d);
+                    }
+                    this.lastHumanHurtSignalTick.put(mate.uuid(), tickCounter);
+                    TeamBlackboard.reportIntel(arena.arenaName(), self.team(), enemyPos, mate.uuid(), false);
+                    TeamBlackboard.reportTradeCall(
+                            arena.arenaName(), self.team(), mate.uuid(), enemyPos, mate.position(), false);
+                }
+            } else if (this.prevAliveHumanTeammates.contains(mate.uuid())) {
+                final LivingEntity killer = sp.getLastHurtByMob();
+                final BotPosition enemyPos = (killer != null && killer.isAlive() && !killer.getUUID().equals(mate.uuid()))
+                        ? new BotPosition(killer.getX(), killer.getY(), killer.getZ())
+                        : mate.position();
+                TeamBlackboard.reportIntel(arena.arenaName(), self.team(), enemyPos, mate.uuid(), true);
+                TeamBlackboard.reportTradeCall(
+                        arena.arenaName(), self.team(), mate.uuid(), enemyPos, mate.position(), true);
+            }
+        }
+        this.prevAliveHumanTeammates.clear();
+        this.prevAliveHumanTeammates.addAll(currentlyAliveHumans);
+    }
+
+    public static ServerPlayer resolveHumanPlayer(final ServerLevel level, final UUID uuid) {
+        if (level == null || uuid == null) {
+            return null;
+        }
+        final Entity e = level.getEntity(uuid);
+        if (e instanceof ServerPlayer sp && !(sp instanceof CsBotPlayer)) {
+            return sp;
+        }
+        return null;
+    }
+
+    public static boolean isHumanPlayer(final ServerLevel level, final UUID uuid) {
+        return resolveHumanPlayer(level, uuid) != null;
+    }
+
+    /**
+     * Returns the living human T teammate currently planting C4 (holding &amp; using the golden-apple C4),
+     * or {@code null} if none.
+     */
+    public static BotPlayerSnapshot findHumanPlanter(
+            final ServerLevel level,
+            final ArenaBotSnapshot arena,
+            final BotPlayerSnapshot self
+    ) {
+        if (level == null || arena == null || self == null || !"T".equals(self.team())) {
+            return null;
+        }
+        final C4BotSnapshot c4 = arena.c4();
+        if (c4.state() != C4BotSnapshot.State.CARRIED || c4.carrierId() == null
+                || c4.carrierId().equals(self.uuid())) {
+            return null;
+        }
+        final ServerPlayer sp = resolveHumanPlayer(level, c4.carrierId());
+        if (sp == null || !sp.isAlive()) {
+            return null;
+        }
+        if (sp.isUsingItem() && sp.getUseItem().is(Items.GOLDEN_APPLE)) {
+            return findPlayer(arena, c4.carrierId());
+        }
+        return null;
+    }
+
+    /**
+     * Returns a living human CT teammate currently defusing the planted C4, or {@code null} if none.
+     */
+    public static BotPlayerSnapshot findHumanDefuser(
+            final ServerLevel level,
+            final ArenaBotSnapshot arena,
+            final BotPlayerSnapshot self
+    ) {
+        if (level == null || arena == null || self == null || !"CT".equals(self.team())) {
+            return null;
+        }
+        final C4BotSnapshot c4 = arena.c4();
+        if (c4.state() != C4BotSnapshot.State.PLANTED || c4.position() == null) {
+            return null;
+        }
+        final BotPosition c4Pos = c4.position();
+        for (final BotPlayerSnapshot mate : arena.players()) {
+            if (!mate.alive() || mate.spectator() || !mate.connected()
+                    || mate.uuid().equals(self.uuid())
+                    || !"CT".equals(mate.team())) {
+                continue;
+            }
+            final double d2 = horizontalDistSq(mate.x(), mate.z(), c4Pos.x(), c4Pos.z());
+            if (d2 > 4.2d * 4.2d || Math.abs(mate.y() - c4Pos.y()) > 2.5d) {
+                continue;
+            }
+            final ServerPlayer sp = resolveHumanPlayer(level, mate.uuid());
+            if (sp == null || !sp.isAlive()) {
+                continue;
+            }
+            final ItemStack held = sp.getMainHandItem();
+            final boolean holdingDefuser = !held.isEmpty()
+                    && (held.getItem() instanceof net.minecraft.world.item.PickaxeItem
+                    || held.getHoverName().getString().contains("拆弹")
+                    || held.getHoverName().getString().contains("Defuser"));
+            if (holdingDefuser && (sp.swinging || sp.isShiftKeyDown() || d2 <= 2.8d * 2.8d)) {
+                return mate;
+            }
+        }
+        return null;
     }
 
     public static BotPlayerSnapshot findPlayer(final ArenaBotSnapshot arena, final UUID id) {

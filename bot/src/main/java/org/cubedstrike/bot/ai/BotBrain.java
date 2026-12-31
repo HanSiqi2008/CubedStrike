@@ -254,6 +254,7 @@ public final class BotBrain {
                 this::behaviorEvacuateFireHazard,
                 this::behaviorSmokeSprayDefuser,
                 this::behaviorTacticalUtility,
+                this::behaviorCoverHumanObjective,
                 this::behaviorObjective,
                 this::behaviorDefaultNavigate
         );
@@ -478,6 +479,9 @@ public final class BotBrain {
         // Local auditory perception (gunshots, close footsteps, reloads, local plant/defuse, grenades).
         this.scanAuditoryCues(arena, self);
 
+        // Implicit human-teammate synergy: detect human combat/death signals for trade-kills & support.
+        this.perception.scanHumanTeammateCombatSignals(this.bot, arena, self, this.tickCounter);
+
         // Pre-perception interrupts: active grenade throw & BrainLink debug overrides.
         if (this.tryTickActiveThrow(arena, self) || this.tryTickBrainlinkOverrides(arena, navMesh, input)) {
             return;
@@ -681,6 +685,14 @@ public final class BotBrain {
                         this.tactics.roundPlantSite(),
                         this.currentPath, this.pathIndex, this.currentGoal,
                         this.tactics.roundAssignedGoal());
+    }
+
+    private boolean behaviorCoverHumanObjective(final BotTickContext ctx) {
+        if (!"LIVE".equals(ctx.phase)) {
+            return false;
+        }
+        return this.tactics.tryCoverHumanObjective(
+                this.bot, ctx.arena, ctx.self, ctx.navMesh, this.tacticalHooks);
     }
 
     private boolean behaviorObjective(final BotTickContext ctx) {

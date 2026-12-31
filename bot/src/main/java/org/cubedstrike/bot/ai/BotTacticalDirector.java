@@ -161,6 +161,72 @@ public final class BotTacticalDirector {
         }
     }
 
+    /**
+     * Implicit human-objective cover: when a nearby human teammate is actively planting (T)
+     * or defusing (CT), closest bots yield the defuse slot and hold a protective guard angle
+     * around the human instead of wandering off or fighting over the C4.
+     */
+    public boolean tryCoverHumanObjective(
+            final CsBotPlayer bot,
+            final ArenaBotSnapshot arena,
+            final BotPlayerSnapshot self,
+            final NavMesh navMesh,
+            final BrainHooks hooks
+    ) {
+        if (arena == null || self == null) {
+            return false;
+        }
+        final BotPlayerSnapshot humanObjectiveMate;
+        final boolean isDefuseCover;
+        if ("T".equals(self.team())) {
+            humanObjectiveMate = BotPerception.findHumanPlanter(bot.serverLevel(), arena, self);
+            isDefuseCover = false;
+        } else if ("CT".equals(self.team())) {
+            humanObjectiveMate = BotPerception.findHumanDefuser(bot.serverLevel(), arena, self);
+            isDefuseCover = true;
+        } else {
+            return false;
+        }
+        if (humanObjectiveMate == null) {
+            return false;
+        }
+        if (isDefuseCover) {
+            // Always yield C4 defusal to the human player who is actively defusing.
+            TeamBlackboard.removeActiveDefuser(arena.arenaName(), bot.getUUID());
+            bot.abortMining();
+            // If all Ts are already dead, fall through to tryObjective so CT can still save if desired.
+            boolean anyTAlive = false;
+            for (final BotPlayerSnapshot p : arena.players()) {
+                if ("T".equals(p.team()) && p.alive() && !p.spectator()) {
+                    anyTAlive = true;
+                    break;
+                }
+            }
+            if (!anyTAlive) {
+                return false;
+            }
+        }
+        final double d2 = BotPerception.horizontalDistSq(
+                bot.getX(), bot.getZ(), humanObjectiveMate.x(), humanObjectiveMate.z());
+        if (d2 > 18.0d * 18.0d || Math.abs(humanObjectiveMate.y() - bot.getY()) > 3.5d) {
+            return false;
+        }
+        if (!isClosestTeammateTo(bot, arena, self, humanObjectiveMate.position(), 2)) {
+            return false;
+        }
+        hooks.setState(BotBrain.State.NAVIGATE);
+        if (d2 > 6.5d * 6.5d) {
+            final BotPosition guardSpot = computeTrailPositionBehind(bot, humanObjectiveMate, 4.5d, navMesh);
+            hooks.navigateToward(guardSpot, navMesh, false, arena);
+            return true;
+        }
+        // Within 6.5m of the planting/defusing human: hold steady and watch open threat angles.
+        bot.input().resetMovement();
+        bot.input().sneaking = d2 >= 2.5d * 2.5d;
+        hooks.aimAtOpenWatchAngle(arena, navMesh);
+        return true;
+    }
+
     public boolean tryObjective(
             final CsBotPlayer bot,
             final AimController aim,
@@ -278,8 +344,8 @@ public final class BotTacticalDirector {
             final double dist = Math.sqrt(distSq);
 
             final UUID activeDefuserId = TeamBlackboard.activeDefuser(arena.arenaName());
-            boolean anotherTeammateDefusing = false;
-            if (activeDefuserId != null && !activeDefuserId.equals(self.uuid())) {
+            boolean anotherTeammateDefusing = BotPerception.findHumanDefuser(bot.serverLevel(), arena, self) != null;
+            if (!anotherTeammateDefusing && activeDefuserId != null && !activeDefuserId.equals(self.uuid())) {
                 final BotPlayerSnapshot defuserSnap = findPlayer(arena, activeDefuserId);
                 if (defuserSnap != null && defuserSnap.alive() && !defuserSnap.spectator()
                         && "CT".equals(defuserSnap.team())) {
@@ -496,6 +562,40 @@ public final class BotTacticalDirector {
                         : pickGuardPositionAround(arena.c4().position(), navMesh, random);
             }
             return this.roundGuardPos;
+        }
+
+        // Implicit human-carrier synergy: when a living human T carries C4, non-lurker T bots
+        // dynamically align their attack with the bombsite the human carrier is pushing (or escort them).
+        if ("T".equals(self.team())
+                && arena.c4().state() == C4BotSnapshot.State.CARRIED
+                && arena.c4().carrierId() != null
+                && !self.uuid().equals(arena.c4().carrierId())
+                && personality != BotPersonality.LURKER
+                && !arena.c4PlantZones().isEmpty()
+                && BotPerception.isHumanPlayer(bot.serverLevel(), arena.c4().carrierId())) {
+            final BotPlayerSnapshot carrier = findPlayer(arena, arena.c4().carrierId());
+            if (carrier != null && carrier.alive() && !carrier.spectator()) {
+                final BotPosition carrierSite = nearestPoint(
+                        arena.c4PlantZones(), carrier.x(), carrier.y(), carrier.z());
+                if (carrierSite != null) {
+                    if (this.roundAssignedGoal == null
+                            || BotPerception.horizontalDistSq(
+                                    this.roundAssignedGoal.x(), this.roundAssignedGoal.z(),
+                                    carrierSite.x(), carrierSite.z()) > 14.0d * 14.0d) {
+                        this.releaseReservedSpot(bot);
+                        this.roundAssignedGoal = jitterTarget(carrierSite, 5.5d, navMesh, random);
+                    }
+                    // Closest 2 non-lurker bots escort the human C4 carrier directly when within 5.5..18m.
+                    final double distToCarrierSq = BotPerception.horizontalDistSq(
+                            bot.getX(), bot.getZ(), carrier.x(), carrier.z());
+                    if (distToCarrierSq >= 5.5d * 5.5d && distToCarrierSq <= 18.0d * 18.0d
+                            && Math.abs(carrier.y() - bot.getY()) <= 3.0d
+                            && isClosestTeammateTo(bot, arena, self, carrier.position(), 2)) {
+                        this.followingBuddyId = carrier.uuid();
+                        return computeTrailPositionBehind(bot, carrier, 4.0d, navMesh);
+                    }
+                }
+            }
         }
 
         // Difficulty-scaled team-callout rotation for CT defenders & camp-spot bots.
@@ -751,12 +851,45 @@ public final class BotTacticalDirector {
         if (difficulty.tradeChance() <= 0.0d || arena == null || self == null) {
             return null;
         }
-        if (personality != BotPersonality.RIFLER && personality != BotPersonality.SUPPORT) {
-            return null;
-        }
         if ("T".equals(self.team())
                 && arena.c4().state() == C4BotSnapshot.State.CARRIED
                 && self.uuid().equals(arena.c4().carrierId())) {
+            return null;
+        }
+        // Implicit human-lead synergy: RIFLER / SUPPORT / BREACHER prioritize trailing a nearby
+        // living human teammate (closest 2 bots max) to provide instant 2nd-man trade support
+        // regardless of which lane the human chooses to push.
+        if (personality == BotPersonality.RIFLER
+                || personality == BotPersonality.SUPPORT
+                || personality == BotPersonality.BREACHER) {
+            BotPlayerSnapshot bestHuman = null;
+            double bestHumanDistSq = Double.MAX_VALUE;
+            for (final BotPlayerSnapshot mate : arena.players()) {
+                if (!mate.alive() || mate.spectator() || !mate.connected()
+                        || mate.uuid().equals(self.uuid())
+                        || !mate.team().equals(self.team())) {
+                    continue;
+                }
+                if (Math.abs(mate.y() - bot.getY()) > 2.5d) {
+                    continue;
+                }
+                if (!BotPerception.isHumanPlayer(bot.serverLevel(), mate.uuid())) {
+                    continue;
+                }
+                final double d2 = BotPerception.horizontalDistSq(
+                        bot.getX(), bot.getZ(), mate.x(), mate.z());
+                if (d2 >= 5.0d * 5.0d && d2 <= 18.0d * 18.0d && d2 < bestHumanDistSq
+                        && isClosestTeammateTo(bot, arena, self, mate.position(), 2)) {
+                    bestHumanDistSq = d2;
+                    bestHuman = mate;
+                }
+            }
+            if (bestHuman != null) {
+                this.followingBuddyId = bestHuman.uuid();
+                return computeTrailPositionBehind(bot, bestHuman, 3.8d, navMesh);
+            }
+        }
+        if (personality != BotPersonality.RIFLER && personality != BotPersonality.SUPPORT) {
             return null;
         }
         final double myGoalDistSq = BotPerception.horizontalDistSq(
@@ -790,21 +923,30 @@ public final class BotTacticalDirector {
             return null;
         }
         this.followingBuddyId = bestPoint.uuid();
-        final double dx = bot.getX() - bestPoint.x();
-        final double dz = bot.getZ() - bestPoint.z();
+        return computeTrailPositionBehind(bot, bestPoint, 3.5d, navMesh);
+    }
+
+    private static BotPosition computeTrailPositionBehind(
+            final CsBotPlayer bot,
+            final BotPlayerSnapshot leader,
+            final double trailDist,
+            final NavMesh navMesh
+    ) {
+        final double dx = bot.getX() - leader.x();
+        final double dz = bot.getZ() - leader.z();
         final double len = Math.sqrt(dx * dx + dz * dz);
-        final double trailX = bestPoint.x() + (len > 0.1d ? (dx / len) * 3.5d : 0.0d);
-        final double trailZ = bestPoint.z() + (len > 0.1d ? (dz / len) * 3.5d : 0.0d);
+        final double trailX = leader.x() + (len > 0.1d ? (dx / len) * trailDist : 0.0d);
+        final double trailZ = leader.z() + (len > 0.1d ? (dz / len) * trailDist : 0.0d);
         if (navMesh != null) {
-            final NavArea area = navMesh.findNearestArea(trailX, bestPoint.y(), trailZ);
-            if (area != null && Math.abs(area.y() - bestPoint.y()) <= 2.0d) {
+            final NavArea area = navMesh.findNearestArea(trailX, leader.y(), trailZ);
+            if (area != null && Math.abs(area.y() - leader.y()) <= 2.0d) {
                 return new BotPosition(
                         Mth.clamp(trailX, area.minX() + 0.45d, area.maxX() + 0.55d),
                         area.y(),
                         Mth.clamp(trailZ, area.minZ() + 0.45d, area.maxZ() + 0.55d));
             }
         }
-        return new BotPosition(trailX, bestPoint.y(), trailZ);
+        return new BotPosition(trailX, leader.y(), trailZ);
     }
 
     private BotPosition pickRoleGoal(
