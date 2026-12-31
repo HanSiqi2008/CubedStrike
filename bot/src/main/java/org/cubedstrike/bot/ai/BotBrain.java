@@ -125,6 +125,7 @@ public final class BotBrain {
     private int liveTicks;
     private int buyRetryCooldown;
     private float watchYaw;
+    private float watchPitch;
     private int nextWatchSwitchTick;
     private Float preAimYaw;
     private int nextPreAimScanTick;
@@ -1717,6 +1718,21 @@ public final class BotBrain {
                 }
             }
 
+            this.watchPitch = 0;
+            if (chosenYaw == null && navMesh != null && this.currentGoal != null) {
+                for (final var p : navMesh.points()) {
+                    if (!(p.type().startsWith("HOLD_") || p.type().equals("MID_CONTROL")
+                            || p.type().equals("RAT_SPOT") || p.type().equals("SNIPER_SPOT"))) continue;
+                    if (horizontalDistSq(p.x(), p.z(), this.currentGoal.x(), this.currentGoal.z()) < 0.01
+                            && horizontalDistSq(p.x(), p.z(), this.bot.getX(), this.bot.getZ()) < 2
+                            && Math.abs(this.bot.getY() - p.y()) < 0.5) {
+                        chosenYaw = p.yaw();
+                        this.watchPitch = p.pitch();
+                        break;
+                    }
+                }
+            }
+
             // 2. Pre-aim visible tactical spot clusters (1:1 equal weight per logical cluster).
             //    HARD/PROFESSIONAL map experts also know and actively clear RAT_SPOT and SNIPER_SPOT angles.
             if (chosenYaw == null && navMesh != null) {
@@ -1818,7 +1834,7 @@ public final class BotBrain {
         }
 
         this.aim.stepToward(
-                this.watchYaw, 0.0f,
+                this.watchYaw, this.watchPitch,
                 this.difficulty.maxTurnSpeedDegPerSec() * 0.55f, 0.0f, null);
         this.bot.input().yaw = this.aim.yaw();
         this.bot.input().pitch = this.aim.pitch();

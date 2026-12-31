@@ -1094,6 +1094,8 @@ public final class BotTacticalDirector {
     ) {
         final List<NavMesh.FlagCluster> clusters = new ArrayList<>();
         for (final NavMesh.FlagCluster cluster : navMesh.findFlagClusters(flag)) {
+            final var anchor = navMesh.anchor(cluster.colorId());
+            if (anchor != null && !"ANY".equals(anchor.team()) && !self.team().equals(anchor.team())) continue;
             if (biasNear != null && BotPerception.horizontalDistSq(cluster.centerX(), cluster.centerZ(),
                     biasNear.x(), biasNear.z()) > 28.0d * 28.0d) {
                 continue;
@@ -1112,6 +1114,9 @@ public final class BotTacticalDirector {
         final NavMesh.FlagCluster chosenCluster = clusters.get(random.nextInt(clusters.size()));
         if (exclusivePerTeam) {
             this.claimSpot(bot, arena, self, flag, chosenCluster.colorId());
+        }
+        if (navMesh.anchor(chosenCluster.colorId()) != null) {
+            return new BotPosition(chosenCluster.centerX(), chosenCluster.centerY(), chosenCluster.centerZ());
         }
         final List<NavArea> areas = chosenCluster.areas();
         double totalArea = 0.0d;

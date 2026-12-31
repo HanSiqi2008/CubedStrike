@@ -28,6 +28,10 @@ class TacticalAnalyzerTest {
             assertTrue(points.stream().anyMatch(p -> p.type().equals(type) && p.areaId()==2), type);
         }
         mesh.replacePoints(points);
+        var cluster = mesh.findFlagClusters("RAT_SPOT").getFirst();
+        assertEquals("RAT_SPOT", mesh.anchor(cluster.colorId()).type());
+        assertTrue(mesh.choke(mesh.area(2)));
+        assertFalse(mesh.area(2).flags().contains("RAT_SPOT"));
         assertEquals(points,TacticalAnalyzer.analyze(mesh,(x,y,z,u,v,w) -> w > 1));
         assertTrue(TacticalAnalyzer.analyze(mesh,(x,y,z,u,v,w) -> true).isEmpty());
     }

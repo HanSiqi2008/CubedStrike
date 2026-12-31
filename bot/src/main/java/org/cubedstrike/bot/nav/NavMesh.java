@@ -16,12 +16,24 @@ public final class NavMesh {
     public static final int FORMAT_VERSION = 2;
     private List<TacticalPoint> points = List.of();
 
+    private java.util.Set<Integer> chokeAreas = java.util.Set.of();
+
+    public boolean choke(NavArea area) {
+        return area.flags().contains("CHOKE_POINT") || chokeAreas.contains(area.id());
+    }
+
+    public TacticalPoint anchor(int colorId) {
+        return colorId < 0 && -colorId <= points.size() ? points.get(-colorId - 1) : null;
+    }
+
     public List<TacticalPoint> points() {
         return points;
     }
 
     public void replacePoints(List<TacticalPoint> values) {
         points = values.stream().filter(p -> p != null && p.fits(area(p.areaId()))).toList();
+        chokeAreas = points.stream().filter(p -> p.type().equals("CHOKE_POINT"))
+                .map(TacticalPoint::areaId).collect(java.util.stream.Collectors.toSet());
         clusterCache = null;
     }
 
@@ -541,20 +553,15 @@ public final class NavMesh {
         if (cached != null) {
             return cached;
         }
-        final List<NavArea> flagAreas = this.areasWithFlag(flag);
-        if (flagAreas.isEmpty()) {
-            this.clusterCache.put(flag, List.of());
-            return List.of();
+        final List<NavArea> flagAreas = new ArrayList<>(this.areasWithFlag(flag));
+        if ("SMOKE_SPOT".equals(flag)) {
+            flagAreas.addAll(this.areasWithFlag("SMOKE_POINT"));
         }
         final Map<Integer, NavArea> tagged = new LinkedHashMap<>();
         for (final NavArea area : flagAreas) {
             if (!area.flags().contains("AVOID")) {
                 tagged.put(area.id(), area);
             }
-        }
-        if (tagged.isEmpty()) {
-            this.clusterCache.put(flag, List.of());
-            return List.of();
         }
         final java.util.Set<Integer> visited = new java.util.HashSet<>(tagged.size());
         final List<FlagCluster> clusters = new ArrayList<>();
@@ -605,6 +612,15 @@ public final class NavMesh {
                     sumY / sumWeight,
                     sumZ / sumWeight
             ));
+        }
+        // Positive ids belong to authored clusters. Negative ids refer to exact anchors.
+        for (int i = 0; i < points.size(); i++) {
+            TacticalPoint p = points.get(i);
+            NavArea owner = area(p.areaId());
+            if (!flag.equals(p.type()) || !p.fits(owner) || owner.flags().contains("AVOID")) continue;
+            if (p.generated() && tagged.values().stream().anyMatch(a ->
+                    a.distanceSquaredTo(p.x(), p.y(), p.z()) < 9)) continue;
+            clusters.add(new FlagCluster(-i-1, List.of(owner), p.x(), p.y(), p.z()));
         }
         final List<FlagCluster> result = List.copyOf(clusters);
         this.clusterCache.put(flag, result);
