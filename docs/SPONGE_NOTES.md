@@ -137,8 +137,8 @@ SpongeNeo 12 的 `DataHolder#gameMode()/health()/foodLevel()` 返回的
 `MultiWorldPlatform#setGameRule` 会持久化到 `config/multiworldplatform/worlds/<name>.conf`
 并对已加载世界生效；新世界需在创建/加载后重设。CubedStrike 在
 `configureArena` 里设置 `keepInventory=false`、`doImmediateRespawn=true`、
-`showDeathMessages=false`、`sendCommandFeedback=false` 等。
+`showDeathMessages=false` 等。
 
-`sendCommandFeedback=false` 用于屏蔽插件 `/item replace` 发装备时的原版回执；
-它也会隐藏其他原版命令反馈，插件自己的 `player.sendMessage` 不受影响。
+主插件不再设置 `sendCommandFeedback`，沿用各世界的命令反馈设置。
+旧服可能仍保存着此前写入的 `false`，需要在对应世界恢复为 `true` 才能重新看到回执。
 

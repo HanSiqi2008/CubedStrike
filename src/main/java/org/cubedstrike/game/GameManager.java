@@ -2846,8 +2846,6 @@ public final class GameManager {
             api.setGameRule(arena.name(), "doImmediateRespawn", "true");
             // 统一走插件的彩色击杀播报，关掉原版带名字的死讯。
             api.setGameRule(arena.name(), "showDeathMessages", "false");
-            // 插件发装备用 /item replace，关闭命令反馈避免聊天栏刷屏。
-            api.setGameRule(arena.name(), "sendCommandFeedback", "false");
         });
         this.arenaWorld(arena).ifPresent(world -> world.properties().setDayTime(
                 MinecraftDayTime.of(Sponge.server(), Ticks.of(config.rule().mcTime()))));
