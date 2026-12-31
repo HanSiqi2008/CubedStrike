@@ -620,7 +620,7 @@ public final class BotBrain {
         if (visibleEnemy != null) {
             final boolean newTarget = this.combat.recordEnemySighting(
                     this.bot, this.perception, this.difficulty, visibleEnemy, nowMs, this.tickCounter);
-            this.tactics.recordEnemyContact(this.tickCounter);
+            this.tactics.recordEnemyContact(this.tickCounter, self.position());
             reportTeamIntel(arena, self.team(), visibleEnemy.position(), self.uuid(), false);
             if (this.tickCounter % 10 == 0 || newTarget) {
                 reportTradeCall(arena, self.team(), self.uuid(), visibleEnemy.position(), self.position(), false);

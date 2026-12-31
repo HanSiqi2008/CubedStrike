@@ -110,9 +110,10 @@ public final class BotTacticalDirector {
         return this.followingBuddyId != null;
     }
 
-    public void recordEnemyContact(final int tickCounter) {
+    public void recordEnemyContact(final int tickCounter, BotPosition position) {
         this.lastContactTick = tickCounter;
-        if (this.reservedSpotKey != null) {
+        BotPosition post = roundGuardPos != null ? roundGuardPos : roundAssignedGoal;
+        if (post != null && post.distanceSquared(position) <= 6.25) {
             this.hadContactAtCurrentSpot = true;
         }
     }
@@ -164,6 +165,8 @@ public final class BotTacticalDirector {
     }
 
     public void releaseReservedSpot(final CsBotPlayer bot) {
+        patrolHoldUntilTick = 0;
+        hadContactAtCurrentSpot = false;
         if (this.reservedSpotKey != null) {
             TeamBlackboard.releaseSpot(this.reservedSpotKey, bot.getUUID());
             TeamBlackboard.releaseSpot(this.reservedLocation, bot.getUUID());
@@ -562,7 +565,8 @@ public final class BotTacticalDirector {
             if (roundGuardPos != null && arena.c4().remainingSeconds() > 9
                     && BotPerception.horizontalDistSq(bot.getX(), bot.getZ(), roundGuardPos.x(), roundGuardPos.z()) < 2.25) {
                 if (guardShiftTick == 0) guardShiftTick = tickCounter + 70 + random.nextInt(45);
-                if (tickCounter >= guardShiftTick && tickCounter - lastContactTick > 35) {
+                if (tickCounter >= guardShiftTick && tickCounter - lastContactTick > 35
+                        && (hadContactAtCurrentSpot || Defense.crowded(self, arena.players()))) {
                     if (reservedSpotKey != null) visitedSpotKeys.add(reservedSpotKey);
                     releaseReservedSpot(bot);
                     roundGuardPos = null;
@@ -570,6 +574,7 @@ public final class BotTacticalDirector {
                 }
             }
             if (this.roundGuardPos == null) {
+                releaseReservedSpot(bot);
                 BotPosition postPlant = null;
                 if (navMesh != null) {
                     final BotPosition candidate = this.pickTaggedAreaPoint(
@@ -664,56 +669,38 @@ public final class BotTacticalDirector {
             }
         }
 
-        // Proactive relocation for static camp/sniper spots.
-        if (holdingCampSpot) {
-            if (this.hadContactAtCurrentSpot && ticksSinceContact >= 60) {
-                this.hadContactAtCurrentSpot = false;
-                if (random.nextDouble() < 0.65d) {
-                    this.visitedSpotKeys.add(this.reservedSpotKey);
-                    this.releaseReservedSpot(bot);
-                    this.roundAssignedGoal = null;
-                    this.patrolHoldUntilTick = 0;
+        boolean ct = "CT".equals(self.team());
+        boolean anchored = ct || holdingCampSpot;
+        boolean arrived = roundAssignedGoal != null && self.position().distanceSquared(roundAssignedGoal) < 6.25;
+        boolean reassign = holdingCampSpot && !ct && liveTicks > 360 && ticksSinceContact >= 80;
+        if (arrived) {
+            if (patrolHoldUntilTick == 0) {
+                patrolHoldUntilTick = tickCounter + (anchored ? 55 :
+                        (int) Math.round((150 + random.nextInt(170)) * personality.holdTimeMultiplier()));
+            }
+            if (tickCounter >= patrolHoldUntilTick && ticksSinceContact >= 40) {
+                if (ct && liveTicks > 240 && ticksSinceContact >= 100 && tickCounter % 20 == 0) {
+                    BotPosition gap = Defense.uncoveredSite(self, arena.players(), arena.c4PlantZones());
+                    if (gap != null) {
+                        releaseReservedSpot(bot);
+                        roundAssignedGoal = jitterTarget(gap, 5, navMesh, random);
+                        return roundAssignedGoal;
+                    }
                 }
+                reassign |= !anchored || hadContactAtCurrentSpot || Defense.crowded(self, arena.players());
             }
-            if ("T".equals(self.team())
-                    && liveTicks > 360
-                    && arena.c4().state() != C4BotSnapshot.State.PLANTED
-                    && ticksSinceContact >= 80) {
-                this.visitedSpotKeys.add(this.reservedSpotKey);
-                this.releaseReservedSpot(bot);
-                this.roundAssignedGoal = null;
-                this.patrolHoldUntilTick = 0;
-            }
+        } else {
+            patrolHoldUntilTick = 0;
         }
-
-        // Hold current site/spot for a randomized duration before rotating.
-        if (this.roundAssignedGoal != null
-                && BotPerception.horizontalDistSq(bot.getX(), bot.getZ(),
-                this.roundAssignedGoal.x(), this.roundAssignedGoal.z()) < 6.25d) {
-            if (this.patrolHoldUntilTick == 0) {
-                if ("CT".equals(self.team())) {
-                    this.patrolHoldUntilTick = tickCounter + (holdingCampSpot ? 95 : 55) + random.nextInt(45);
-                } else if (holdingCampSpot) {
-                    this.patrolHoldUntilTick = tickCounter + 140 + random.nextInt(100);
-                } else {
-                    final int baseHold = 150 + random.nextInt(170);
-                    this.patrolHoldUntilTick = tickCounter
-                            + (int) Math.round(baseHold * personality.holdTimeMultiplier());
-                }
-            }
-            if (tickCounter >= this.patrolHoldUntilTick && ticksSinceContact >= 25) {
-                if (this.reservedSpotKey != null) {
-                    this.visitedSpotKeys.add(this.reservedSpotKey);
-                }
-                this.releaseReservedSpot(bot);
-                this.roundAssignedGoal = null;
-                this.patrolHoldUntilTick = 0;
-            }
+        if (reassign) {
+            if (reservedSpotKey != null) visitedSpotKeys.add(reservedSpotKey);
+            releaseReservedSpot(bot);
+            roundAssignedGoal = null;
         }
         if (this.roundAssignedGoal == null) {
             this.roundAssignedGoal = this.pickRoleGoal(bot, personality, random, liveTicks, arena, self, navMesh);
         }
-        if (this.roundAssignedGoal != null && this.reservedSpotKey == null && !"CT".equals(self.team())) {
+        if (this.roundAssignedGoal != null && !arrived && !this.isHoldingStaticCampSpot(bot, navMesh)) {
             final BotPosition buddyPos = this.pickBuddyFollowPosition(
                     bot, difficulty, personality, arena, self, this.roundAssignedGoal, navMesh);
             if (buddyPos != null) {
@@ -898,6 +885,7 @@ public final class BotTacticalDirector {
                 if (Math.abs(mate.y() - bot.getY()) > 2.5d) {
                     continue;
                 }
+                if ("CT".equals(self.team()) && !Defense.supported(self, mate, myGoal)) continue;
                 if (!BotPerception.isHumanPlayer(bot.serverLevel(), mate.uuid())) {
                     continue;
                 }
@@ -1003,10 +991,10 @@ public final class BotTacticalDirector {
             }
             final boolean isCt = "CT".equals(self.team());
             final boolean lateOrClutch = liveTicks >= 560 || aliveTotal <= 4;
-            // Keep the entry group on the attack plan. Only one flex slot may freelance.
-            boolean flex = teamSize >= 3 && slot == teamSize - 1;
-            if (!lateOrClutch && (isCt || (flex && personality == BotPersonality.LURKER && liveTicks < 240))) {
-                BotPosition sector = isCt ? sites.get((slot + arena.roundNumber()) % siteCount) : null;
+            if (!lateOrClutch && (isCt || liveTicks < 360)) {
+                int attackSite = Math.floorMod((int) ((SESSION_TACTIC_SALT >>> 8) + arena.roundNumber()), siteCount);
+                BotPosition sector = isCt ? sites.get((slot + arena.roundNumber()) % siteCount)
+                        : personality == BotPersonality.LURKER ? null : sites.get(attackSite);
                 final double sniperChance = liveTicks < 320
                         ? 0.80d : (isCt ? 0.40d : 0.15d);
                 final double ratChance = liveTicks < 320
