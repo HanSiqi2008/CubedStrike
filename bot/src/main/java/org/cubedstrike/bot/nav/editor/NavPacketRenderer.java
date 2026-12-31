@@ -1321,7 +1321,7 @@ public final class NavPacketRenderer {
         // TextDisplay pivot is at the horizontal center of the bottom line; after R_x(-90deg),
         // the text grows NORTH (-Z) from its anchor Z.
         // SE corner: anchor near the south edge so the single line sits flush inside the SE corner.
-        final String idStr = "#" + area.id() + " " + pointCount + "x";
+        final String idStr = "#" + area.id();
         final float idScale = Math.min(xSize * 0.90f / (idStr.length() * 0.175f),
                 Math.max(0.65f, Math.min(3.0f, minDim * 0.45f)));
         final double idHalfW = Math.min(xSize * 0.45d, 0.12d + idStr.length() * 0.07d * idScale);
@@ -1332,6 +1332,18 @@ public final class NavPacketRenderer {
                 seX, area.y() + 0.06d, seZ,
                 Component.literal(idStr).withStyle(idColor, ChatFormatting.BOLD),
                 "fixed", "right", flatUp, idScale, seeThrough,
+                textPool, cursors
+        );
+
+        // NE corner: keep the tactical count independent of the SE id and NW flags.
+        final String countText = pointCount + "x";
+        final float countScale = Math.max(0.45f, Math.min(1.8f, minDim * 0.28f));
+        final double countHalfW = 0.10d + countText.length() * 0.075d * countScale;
+        upsertShowText(
+                viewer, level,
+                area.maxX() + 1.0d - countHalfW, area.y() + 0.06d, area.minZ() + 0.10d + 0.25d * countScale,
+                Component.literal(countText).withStyle(ChatFormatting.LIGHT_PURPLE, ChatFormatting.BOLD),
+                "fixed", "right", flatUp, countScale, seeThrough,
                 textPool, cursors
         );
 
