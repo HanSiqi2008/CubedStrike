@@ -77,6 +77,16 @@ public final class TacticalAnalyzer {
     }
 
     public static List<TacticalPoint> analyze(NavMesh mesh, BallisticSolver.SegmentCollision solid) {
+        return analyze(mesh, solid, ignored -> {});
+    }
+
+    public static List<TacticalPoint> analyze(NavMesh mesh, BallisticSolver.SegmentCollision solid,
+                                               java.util.function.Consumer<String> progress) {
+        progress.accept("[1/5] 计算双方到达代价、进攻与回防路线");
+        var routes = RouteAnalysis.build(mesh, solid);
+        progress.accept("[2/5] " + routes.lanes.size() + " 条路线，" + routes.gates.size()
+                + " 个瓶颈候选，计算首次接敌视线");
+        var encounters = new EncounterAnalysis(routes, solid);
         var ct = arrivals(mesh, "CT_SPAWN");
         var t = arrivals(mesh, "T_SPAWN");
         var candidates = new ArrayList<TacticalPoint>();
@@ -88,11 +98,13 @@ public final class TacticalAnalyzer {
         for (NavArea a : reachable) {
             grid.computeIfAbsent(bucket(a, 0, 0), k -> new ArrayList<>()).add(a);
         }
+        progress.accept("[3/5] 采样掩体与射界，共 " + reachable.size() + " 个可达区域");
+        int completed = 0;
         for (NavArea a : reachable) {
+            if (++completed % 250 == 0) progress.accept("射界采样 " + completed + "/" + reachable.size());
             if (a.flags().contains("CT_SPAWN") || a.flags().contains("T_SPAWN")) continue;
-            double delta = ct.getOrDefault(a.id(), Double.POSITIVE_INFINITY)
-                    - t.getOrDefault(a.id(), Double.POSITIVE_INFINITY);
-            boolean contested = Math.abs(delta) <= 9;
+            var gate = routes.gates.get(a.id());
+            var contact = encounters.contact.get(a.id());
             String side = !ct.containsKey(a.id()) ? "T" : !t.containsKey(a.id()) ? "CT" : "ANY";
             int exits = 0, escape = -1;
             for (var link : a.connections()) {
@@ -109,14 +121,11 @@ public final class TacticalAnalyzer {
                 }
             }
             nearby.sort(Comparator.comparingDouble(b -> distance(a, b)));
-            int width = Math.min(a.maxX() - a.minX(), a.maxZ() - a.minZ()) + 1;
-            boolean choke = exits >= 2 && (width <= 3 || a.flags().contains("DOOR"))
-                    && (contested || exits >= 3);
-            double[][] samples = {{a.centerX(), a.centerZ()}, {a.minX()+0.5, a.minZ()+0.5},
-                    {a.maxX()+0.5, a.maxZ()+0.5}, {a.minX()+0.5, a.maxZ()+0.5}, {a.maxX()+0.5, a.minZ()+0.5}};
-            for (int k = 0; k < samples.length; k++) {
-                double x = samples[k][0], z = samples[k][1];
-                if (k != 0 && Math.hypot(x - a.centerX(), z - a.centerZ()) < 1.2) continue;
+            var samples = samples(a);
+            if (gate != null) samples.add(new Position(gate.x(), gate.z()));
+            for (Position sample : samples) {
+                double x = sample.x, z = sample.z;
+                boolean center = x == a.centerX() && z == a.centerZ();
                 double eye = a.y() + (a.flags().contains("CROUCH") ? 1.27 : 1.62);
                 int blocked = 0, low = 0;
                 for (int i = 0; i < 8; i++) {
@@ -126,26 +135,35 @@ public final class TacticalAnalyzer {
                 }
                 if (blocked == 8) continue;
                 var views = new ArrayList<NavArea>();
-                // Stratify by distance so short and long lanes both get tested.
-                int count = Math.min(16, nearby.size());
+                // Full center-to-center visibility within the tactical radius. For
+                // off-center hiding spots, test approaches as well as distance strata.
+                int count = center ? nearby.size() : Math.min(32, nearby.size());
                 for (int i = 0; i < count; i++) {
                     NavArea b = nearby.get(i * (nearby.size()-1) / Math.max(1, count-1));
-                    if (!solid.isBlocked(x, eye, z, b.centerX(), b.y()+1.35, b.centerZ())) views.add(b);
+                    if (center ? encounters.visible(a,b)
+                            : !solid.isBlocked(x, eye, z, b.centerX(), b.y()+1.35, b.centerZ())) views.add(b);
                 }
                 if (views.isEmpty()) continue;
                 views.sort(Comparator.comparingDouble(b -> Math.hypot(x-b.centerX(), z-b.centerZ())));
                 NavArea far = views.getLast();
                 double range = Math.hypot(x-far.centerX(), z-far.centerZ());
                 double cover = (blocked + low * 0.65) / 8.0;
-                var watch = views.stream().map(NavArea::id).toList();
+                var watch = views.stream().limit(16).map(NavArea::id).toList();
                 boolean crouch = a.flags().contains("CROUCH");
                 var spot = new Sample(a, x, z, eye, side, cover, range, watch, escape, crouch);
                 NavArea approach = views.stream().filter(b -> t.containsKey(b.id()) && distance(a,b) >= 3)
                         .min(Comparator.comparingDouble(b -> t.get(b.id()))).orElse(far);
-                if (k == 0 && choke) spot.add(candidates, "CHOKE_POINT", approach, 0.5 + 0.1 * exits);
-                if (k == 0 && contested && exits >= 2) {
-                    spot.add(candidates, "ENCOUNTER", approach, 1 - Math.abs(delta)/18);
-                    if (exits >= 3) spot.add(candidates, "MID_CONTROL", approach, 0.6 + cover);
+                if (gate != null && x == gate.x() && z == gate.z()) {
+                    spot.add(candidates, "CHOKE_POINT", approach, gate.score());
+                }
+                if (center && contact != null && views.contains(contact)) {
+                    spot.add(candidates, "ENCOUNTER", contact, 0.75 + Math.min(0.25, routes.traffic.getOrDefault(a.id(),0)*0.03));
+                }
+                if (center && exits >= 3 && routes.traffic.containsKey(a.id()) && gate == null) {
+                    spot.add(candidates, "JUNCTION", approach, 0.45 + 0.05*exits);
+                    if (Math.abs(ct.getOrDefault(a.id(), Double.POSITIVE_INFINITY)
+                            - t.getOrDefault(a.id(), Double.POSITIVE_INFINITY)) <= 9)
+                        spot.add(candidates, "MID_CONTROL", approach, 0.6 + cover);
                 }
                 if (cover >= 0.22) spot.add(candidates, "COVER", approach, cover);
                 if (range >= 22 && cover > 0 && escape >= 0)
@@ -160,29 +178,51 @@ public final class TacticalAnalyzer {
                 }
             }
         }
+        progress.accept("[4/5] 筛选 " + candidates.size() + " 个候选点，合并相邻重复用途");
         var result = new ArrayList<TacticalPoint>();
         for (var p : mesh.points()) if (!p.generated() && p.fits(mesh.area(p.areaId()))) result.add(p);
         candidates.sort(Comparator.comparingDouble(TacticalPoint::score).reversed());
         for (var p : candidates) keep(result, p);
-        // Utility anchors are impact targets. Require a viable arc from a visible approach.
+        progress.accept("[5/5] 验证烟、火、闪、雷的可用投掷来源");
         for (var p : List.copyOf(result)) {
             if (!p.generated() || !(p.type().equals("CHOKE_POINT") || p.type().equals("ENCOUNTER"))) continue;
-            for (int id : p.watchAreas().reversed()) {
-                NavArea from = mesh.area(id);
-                double d = Math.hypot(from.centerX()-p.x(), from.centerZ()-p.z());
-                if (d < 8 || d > 25) continue;
-                if (BallisticSolver.solveThrow(from.centerX(), from.y()+1.55, from.centerZ(),
-                        p.x(), p.y()+0.25, p.z(), solid).isPresent()) {
-                    var types = p.type().equals("CHOKE_POINT") ? List.of("SMOKE_SPOT", "MOLOTOV_SPOT")
-                            : List.of("HE_SPOT", "FLASH_SPOT");
-                    for (String type : types) keep(result, new TacticalPoint(type, p.areaId(), p.x(), p.y(), p.z(),
-                            p.yaw(), p.pitch(), false, p.team(), p.score(), p.cover(), p.sightRange(),
-                            List.of(id), -1, true));
+            var fromIds = new ArrayList<Integer>();
+            var sources = reachable.stream().filter(a -> {
+                double d = Math.hypot(a.centerX()-p.x(), a.centerZ()-p.z());
+                return d >= 8 && d <= 25 && Math.abs(a.y()-p.y()) <= 6;
+            }).sorted(Comparator.comparingInt((NavArea a) -> routes.traffic.getOrDefault(a.id(),0)).reversed()
+                    .thenComparingInt(NavArea::id)).limit(24).toList();
+            for (NavArea from : sources) {
+                if (fromIds.stream().anyMatch(id -> distance(mesh.area(id),from) < 4)) continue;
+                if (BallisticSolver.solveThrow(from.centerX(), from.y()+(from.flags().contains("CROUCH") ? 1.2 : 1.55),
+                        from.centerZ(), p.x(), p.y()+0.25, p.z(), solid).isPresent()) {
+                    fromIds.add(from.id());
+                    if (fromIds.size() == 3) break;
                 }
-                break;
             }
+            if (fromIds.isEmpty()) continue;
+            var types = p.type().equals("CHOKE_POINT") ? List.of("SMOKE_SPOT","MOLOTOV_SPOT")
+                    : List.of("HE_SPOT","FLASH_SPOT");
+            for (String type : types) keep(result, new TacticalPoint(type, p.areaId(), p.x(), p.y(), p.z(),
+                    p.yaw(), p.pitch(), false, p.team(), p.score(), p.cover(), p.sightRange(), fromIds, -1, true));
         }
         return List.copyOf(result);
+    }
+
+    private record Position(double x, double z) {}
+
+    private static Set<Position> samples(NavArea a) {
+        var result = new LinkedHashSet<Position>();
+        result.add(new Position(a.centerX(), a.centerZ()));
+        for (int x = a.minX(); ; x = Math.min(x+5,a.maxX())) {
+            for (int z = a.minZ(); ; z = Math.min(z+5,a.maxZ())) {
+                if (Math.hypot(x+0.5-a.centerX(),z+0.5-a.centerZ()) >= 1.2)
+                    result.add(new Position(x+0.5,z+0.5));
+                if (z == a.maxZ()) break;
+            }
+            if (x == a.maxX()) break;
+        }
+        return result;
     }
 
     private static long bucket(NavArea a, int dx, int dz) {
@@ -191,12 +231,20 @@ public final class TacticalAnalyzer {
     }
 
     private static void keep(List<TacticalPoint> result, TacticalPoint p) {
-        int n = 0;
+        int local = 0;
+        boolean station = station(p.type());
         for (var old : result) {
-            if (!p.type().equals(old.type())) continue;
-            if (++n >= 24 || (Math.abs(p.y()-old.y()) < 3 && Math.hypot(p.x()-old.x(), p.z()-old.z()) < 5)) return;
+            if (Math.abs(p.y()-old.y()) >= 2.5) continue;
+            double d = Math.hypot(p.x()-old.x(),p.z()-old.z());
+            if (p.type().equals(old.type()) && d < 7) return;
+            if (station && station(old.type()) && d < 3 && ++local >= 2) return;
         }
         result.add(p);
+    }
+
+    private static boolean station(String type) {
+        return type.equals("RAT_SPOT") || type.equals("SNIPER_SPOT") || type.startsWith("HOLD_")
+                || type.equals("COVER") || type.equals("MID_CONTROL");
     }
 
     private record Sample(NavArea a, double x, double z, double eye, String side, double cover,

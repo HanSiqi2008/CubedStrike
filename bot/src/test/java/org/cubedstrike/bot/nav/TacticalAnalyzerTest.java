@@ -23,8 +23,12 @@ class TacticalAnalyzerTest {
     @Test
     void contestedNarrowPassAndCover() {
         var mesh = corridor();
-        var points = TacticalAnalyzer.analyze(mesh, (x,y,z,u,v,w) -> w > 1);
-        for (String type : List.of("CHOKE_POINT","ENCOUNTER","COVER","RAT_SPOT","HOLD_A","SMOKE_SPOT","HE_SPOT")) {
+        org.cubedstrike.bot.ai.BallisticSolver.SegmentCollision walls =
+                (x,y,z,u,v,w) -> Math.abs(w - 0.5) >= 1 || Math.abs(u - x) > 14;
+        var messages = new java.util.ArrayList<String>();
+        var points = TacticalAnalyzer.analyze(mesh, walls, messages::add);
+        assertEquals(5, messages.size());
+        for (String type : List.of("CHOKE_POINT","ENCOUNTER","RAT_SPOT","HOLD_A","SMOKE_SPOT","HE_SPOT")) {
             assertTrue(points.stream().anyMatch(p -> p.type().equals(type) && p.areaId()==2), type);
         }
         mesh.replacePoints(points);
@@ -32,7 +36,10 @@ class TacticalAnalyzerTest {
         assertEquals("RAT_SPOT", mesh.anchor(cluster.colorId()).type());
         assertTrue(mesh.choke(mesh.area(2)));
         assertFalse(mesh.area(2).flags().contains("RAT_SPOT"));
-        assertEquals(points,TacticalAnalyzer.analyze(mesh,(x,y,z,u,v,w) -> w > 1));
+        assertEquals(points,TacticalAnalyzer.analyze(mesh,walls));
+        assertEquals(2, points.stream().filter(p -> p.type().equals("HE_SPOT")).findFirst().orElseThrow().watchAreas().size());
+        assertTrue(TacticalAnalyzer.analyze(mesh,(x,y,z,u,v,w) -> false).stream()
+                .noneMatch(p -> p.type().equals("CHOKE_POINT") || p.type().equals("ENCOUNTER")));
         assertTrue(TacticalAnalyzer.analyze(mesh,(x,y,z,u,v,w) -> true).isEmpty());
     }
 

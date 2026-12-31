@@ -50,6 +50,7 @@ final class RouteAnalysis {
         double shortest = Double.POSITIVE_INFINITY;
         for (int attempt = 0; attempt < 3; attempt++) {
             var path = path(start, goals, prior, -1);
+            if (path.size() == 1 && attempt == 0) lanes.add(new Lane(team, path));
             if (path.size() < 2) break;
             double cost = path.getLast().cost;
             if (cost > shortest * 1.5) break;

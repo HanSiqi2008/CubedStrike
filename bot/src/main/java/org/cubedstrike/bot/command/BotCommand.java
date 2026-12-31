@@ -830,7 +830,8 @@ public final class BotCommand {
         }
         try {
             final long start = System.currentTimeMillis();
-            var result = manager.navMeshes().analyze(level.get(), snapshot.orElseThrow(), preview);
+            var result = manager.navMeshes().analyze(level.get(), snapshot.orElseThrow(), preview,
+                    message -> source.sendSuccess(() -> Component.literal("[CSBot] " + message), false));
             if (!preview) manager.navEditors().notifyMeshChanged(arena);
             source.sendSuccess(() -> Component.literal("[CSBot] " + arena
                     + (preview ? " 预览，未保存 " : " 已保存 ") + pointSummary(result.mesh())
@@ -871,7 +872,8 @@ public final class BotCommand {
                 "[CSBot] 开始烘焙竞技场 '" + arena + "' 导航网格（如存在旧文件将自动备份）..."), false);
         final long startMs = System.currentTimeMillis();
         try {
-            final NavMeshManager.BakeResult result = manager.navMeshes().bake(levelOpt.get(), snapOpt.get());
+            final NavMeshManager.BakeResult result = manager.navMeshes().bake(levelOpt.get(), snapOpt.get(),
+                    message -> source.sendSuccess(() -> Component.literal("[CSBot] " + message), false));
             final long elapsed = System.currentTimeMillis() - startMs;
             manager.navEditors().notifyMeshChanged(arena);
             final String backupNote = result.backupFile()

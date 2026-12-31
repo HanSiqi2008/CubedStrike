@@ -86,7 +86,8 @@ public final class NavMeshManager {
 
     public BakeResult bake(
             final ServerLevel level,
-            final ArenaBotSnapshot snapshot
+            final ArenaBotSnapshot snapshot,
+            final java.util.function.Consumer<String> progress
     ) throws IOException {
         final Optional<NavMesh> previous = this.get(snapshot.arenaName());
         if (previous.isEmpty() && Files.exists(fileFor(snapshot.arenaName()))) {
@@ -95,6 +96,7 @@ public final class NavMeshManager {
         final List<NavMeshBaker.SeedPoint> seeds = collectSeeds(snapshot);
         final NavMeshBaker.WalkabilitySampler sampler = createLevelSampler(level);
         final List<NavMeshBaker.BombSiteZone> bombSites = collectBombSites(snapshot);
+        progress.accept("采样地形、划分区域并验证跳跃和下落连接");
         final NavMesh mesh = NavMeshBaker.bake(
                 snapshot.arenaName(),
                 seeds,
@@ -121,16 +123,18 @@ public final class NavMeshManager {
                         + " 的路线，已保留旧图。可改用 /csbot nav analyze");
             }
         }
-        return analyzeAndSave(level, mesh, rejected, false);
+        return analyzeAndSave(level, mesh, rejected, false, progress);
     }
 
-    public BakeResult analyze(ServerLevel level, ArenaBotSnapshot snapshot, boolean preview) throws IOException {
+    public BakeResult analyze(ServerLevel level, ArenaBotSnapshot snapshot, boolean preview,
+                              java.util.function.Consumer<String> progress) throws IOException {
         NavMesh mesh = get(snapshot.arenaName()).orElseThrow(() -> new IOException("请先烘焙导航网格"));
         if (mesh.areaCount() == 0) throw new IOException("导航网格为空");
-        return analyzeAndSave(level, mesh, 0, preview);
+        return analyzeAndSave(level, mesh, 0, preview, progress);
     }
 
-    private BakeResult analyzeAndSave(ServerLevel level, NavMesh mesh, int rejected, boolean preview)
+    private BakeResult analyzeAndSave(ServerLevel level, NavMesh mesh, int rejected, boolean preview,
+                                      java.util.function.Consumer<String> progress)
             throws IOException {
         if (mesh.areasWithFlag("CT_SPAWN").isEmpty() || mesh.areasWithFlag("T_SPAWN").isEmpty()) {
             throw new IOException("缺少 CT_SPAWN 或 T_SPAWN，已取消写入");
@@ -143,7 +147,10 @@ public final class NavMeshManager {
                         net.minecraft.world.level.ClipContext.Block.COLLIDER,
                         net.minecraft.world.level.ClipContext.Fluid.NONE,
                         net.minecraft.world.phys.shapes.CollisionContext.empty())).getType()
-                        != net.minecraft.world.phys.HitResult.Type.MISS);
+                        != net.minecraft.world.phys.HitResult.Type.MISS, message -> {
+                            LOGGER.info("[Nav] {} {}", arena, message);
+                            progress.accept(message);
+                        });
         final NavMesh next = new NavMesh(arena, List.copyOf(mesh.areas()));
         next.replacePoints(points);
         if (preview) return new BakeResult(next, Optional.empty(), rejected);
