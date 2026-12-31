@@ -82,6 +82,7 @@ public final class BotBrain {
     private final AimController aim;
     private final BotPerception perception = new BotPerception();
     private final BotNavigationMotor motor = new BotNavigationMotor();
+    private final LedgeTraversal ledge = new LedgeTraversal();
     private final BotUtilityController utility = new BotUtilityController();
     private final BotCombatController combat = new BotCombatController();
     private final BotTacticalDirector tactics = new BotTacticalDirector();
@@ -350,6 +351,9 @@ public final class BotBrain {
     ) {
         this.tickCounter++;
         this.utility.tickTrackedThrowProjectile(this.bot);
+        if (arena == null || !("LIVE".equals(arena.phase()) || "CHECK".equals(arena.phase()))) {
+            this.ledge.reset();
+        }
         final BotInputState input = this.bot.input();
 
         if (arena == null) {
@@ -371,6 +375,7 @@ public final class BotBrain {
                 reportTeamIntel(arena, self.team(), deathCallout, self.uuid(), true);
                 reportTradeCall(arena, self.team(), self.uuid(), deathCallout, self.position(), true);
             }
+            this.ledge.reset();
             this.state = State.DEAD;
             this.releaseReservedSpot();
             TeamBlackboard.removeActiveDefuser(arena.arenaName(), this.bot.getUUID());
@@ -479,6 +484,12 @@ public final class BotBrain {
         // Local auditory perception (gunshots, close footsteps, reloads, local plant/defuse, grenades).
         this.scanAuditoryCues(arena, self);
 
+
+        // A committed crossing owns movement until landing. Tactical replans, stealth,
+        // combat strafing and obstacle jumps cannot cancel it halfway across the lip.
+        if (this.ledge.committed() && this.continueCrossing(navMesh, input)) {
+            return;
+        }
 
         // Pre-perception interrupts: active grenade throw & BrainLink debug overrides.
         if (this.tryTickActiveThrow(arena, self) || this.tryTickBrainlinkOverrides(arena, navMesh, input)) {
@@ -856,6 +867,45 @@ public final class BotBrain {
     private void navigateToward(
             final BotPosition goal,
             final NavMesh navMesh,
+    private boolean continueCrossing(final NavMesh mesh, final BotInputState input) {
+        if (mesh == null || this.pathIndex >= this.currentPath.size()) {
+            this.ledge.reset();
+            return false;
+        }
+        final var step = this.currentPath.get(this.pathIndex);
+        final var area = mesh.area(step.targetAreaId());
+        if (area == null || (step.linkType() != NavLinkType.JUMP && step.linkType() != NavLinkType.DROP)) {
+            this.ledge.reset();
+            return false;
+        }
+        final boolean landed = LedgeTraversal.landed(area, this.bot.getX(), this.bot.getY(),
+                this.bot.getZ(), this.bot.onGround());
+        final var phase = this.ledge.advance(this.tickCounter, this.bot.onGround(), landed);
+        input.resetMovement();
+        if (phase == LedgeTraversal.Phase.LANDED) {
+            this.pathIndex++;
+            this.bot.resetStuckTicks();
+            this.ledge.reset();
+            return false;
+        }
+        if (phase == LedgeTraversal.Phase.FAILED) {
+            this.localAreaPenalties.merge(area.id(), 110.0d, Double::sum);
+            this.currentPath = List.of();
+            this.pathIndex = 0;
+            this.conservativeNavTicks = 120;
+            this.stuckEscapeTarget = this.pickSafeEscapeTarget(mesh, area.id());
+            this.stuckEscapeTicks = 10;
+            this.bot.resetStuckTicks();
+            this.ledge.reset();
+            return true;
+        }
+        final Vec3 velocity = this.bot.getDeltaMovement();
+        final double x = this.ledge.correctionX(this.bot.getX(), velocity.x);
+        final double z = this.ledge.correctionZ(this.bot.getZ(), velocity.z);
+        this.applyWorldMoveInput(x, z, input, (float) Math.min(1.0d, Math.hypot(x, z) * 12.0d));
+        return true;
+    }
+
             final boolean sneak,
             final ArenaBotSnapshot arena
     ) {
@@ -984,8 +1034,8 @@ public final class BotBrain {
                     final org.cubedstrike.bot.nav.NavArea stepArea =
                             navMesh == null ? null : navMesh.area(step.targetAreaId());
                     if (stepArea != null) {
-                        reached = stepArea.contains(this.bot.getX(), this.bot.getY(), this.bot.getZ())
-                                && Math.abs(this.bot.getY() - stepArea.y()) <= 0.85d;
+                        reached = LedgeTraversal.landed(stepArea, this.bot.getX(), this.bot.getY(),
+                                this.bot.getZ(), this.bot.onGround());
                     } else {
                         reached = horizontalDistSq(this.bot.getX(), this.bot.getZ(), step.x(), step.z()) < 0.36d
                                 && Math.abs(this.bot.getY() - step.y()) < 1.0d;
@@ -1078,7 +1128,8 @@ public final class BotBrain {
         final double dx = waypointX - this.bot.getX();
         final double dz = waypointZ - this.bot.getZ();
         final double horizDistSq = dx * dx + dz * dz;
-        if (isFinalStep && horizDistSq < 0.45d && Math.abs(this.bot.getY() - waypointY) <= 1.2d) {
+        final boolean crossing = linkType == NavLinkType.JUMP || linkType == NavLinkType.DROP;
+        if (!crossing && isFinalStep && horizDistSq < 0.45d && Math.abs(this.bot.getY() - waypointY) <= 1.2d) {
             input.resetMovement();
             // Auto-crouch when holding a hand-authored RAT_SPOT (off-angle camp spot).
             if (navMesh != null) {
@@ -1098,7 +1149,9 @@ public final class BotBrain {
         final boolean navRecentlyHurt = navHurtAge >= this.difficulty.hurtReactionTicks()
                 && navHurtAge <= this.difficulty.hurtTurnWindowTicks()
                 && this.bot.lastHurtSourcePos() != null;
-        if (navRecentlyHurt) {
+        if (crossing) {
+            desiredLookYaw = moveYaw;
+        } else if (navRecentlyHurt) {
             final Vec3 hurtPos = this.bot.lastHurtSourcePos();
             final double hdx = hurtPos.x - this.bot.getX();
             final double hdz = hurtPos.z - this.bot.getZ();
@@ -1185,31 +1238,37 @@ public final class BotBrain {
         }
         // Velocity-adaptive edge probe: jump on the LAST ground tick before the player's
         // trailing foot (0.30 half-width behind center) would step off the ledge next tick.
-        final boolean gapAhead = BotNavigationMotor.isLedgeGapAhead(this.bot, moveLevel, steerX, steerZ);
-        final boolean isGapJump = linkType == NavLinkType.JUMP
-                && (horizDistSq > 1.35d * 1.35d || gapAhead || cornerBypass != null);
-
-        // Air-strafe velocity correction: while airborne during a turn jump, counter lateral
-        // inertia (desiredVel - currentVel) so the bot naturally applies A/D air-strafing.
+        if (crossing) {
+            final boolean gap = BotNavigationMotor.isLedgeGapAhead(this.bot, moveLevel, steerX, steerZ);
+            final double rise = waypointY - this.bot.getY();
+            final var phase = this.ledge.begin(linkType, this.tickCounter, this.bot.onGround(),
+                    gap, rise, horizDist, waypointX, waypointZ);
+            input.resetMovement();
+            this.applyWorldMoveInput(steerX, steerZ, input, 1.0f);
+            input.jumping = phase == LedgeTraversal.Phase.TAKEOFF;
+            input.sprinting = linkType == NavLinkType.JUMP && input.forwardImpulse > 0.8f
+                    && (gap || horizDist > 1.5d);
+            this.motor.tickDoorInteraction(this.bot, dx, dz);
+            return;
+        }
         final double[] airMove = BotNavigationMotor.applyAirStrafeCorrection(this.bot, steerX, steerZ);
-        this.applyWorldMoveInput(airMove[0], airMove[1], input,
-                (linkType == NavLinkType.JUMP && !isGapJump) ? 0.75f : 1.0f);
+        this.applyWorldMoveInput(airMove[0], airMove[1], input, 1.0f);
         if (this.bot.stuckTicks() > 8 && Math.abs(input.strafeImpulse) < 0.3f) {
             input.strafeImpulse = (float) Math.signum(this.strafeOffset) * 0.7f;
         }
-        // Never sneak on DROP/JUMP links (vanilla sneak edge-clamp prevents stepping off ledges).
-        input.sneaking = (sneak && linkType != NavLinkType.DROP && linkType != NavLinkType.JUMP)
-                || linkType == NavLinkType.CROUCH;
-        input.sprinting = !input.sneaking
-                && (isGapJump || (linkType != NavLinkType.JUMP && horizDistSq > 9.0d))
-                && input.forwardImpulse > 0.70f;
+        input.sneaking = sneak || linkType == NavLinkType.CROUCH;
+        input.sprinting = !input.sneaking && horizDistSq > 9.0d && input.forwardImpulse > 0.70f;
         // High-difficulty sprint-jumping (MC bhop) on long open straightaways with clear headroom ahead.
         final boolean sprintJump;
         if (input.sprinting
                 && linkType == NavLinkType.WALK
                 && horizDistSq > 20.0d
+        final boolean approachingLedge = this.pathIndex + 1 < this.currentPath.size()
+                && (this.currentPath.get(this.pathIndex + 1).linkType() == NavLinkType.JUMP
+                || this.currentPath.get(this.pathIndex + 1).linkType() == NavLinkType.DROP);
                 && this.bot.onGround()
                 && !this.bot.onClimbable()
+                && !approachingLedge
                 && this.difficulty.isHighTier()) {
             final double dist = Math.sqrt(horizDistSq);
             final BlockPos curHead = this.bot.blockPosition().above(2);
@@ -1222,21 +1281,8 @@ public final class BotBrain {
         } else {
             sprintJump = false;
         }
-        // For Gap Jumps, sprint on solid ground and jump right at the ledge edge (gapAhead)
-        // instead of jumping prematurely mid-runway and falling short.
-        final boolean jumpForLink = isGapJump
-                ? (this.bot.onGround() && (gapAhead || (waypointY > this.bot.getY() + 0.35d && horizDistSq <= 2.25d)))
-                : (linkType == NavLinkType.JUMP);
-        final boolean dropRimUnstick = linkType == NavLinkType.DROP
-                && this.bot.onGround()
-                && this.bot.getY() > waypointY + 0.85d
-                && this.bot.stuckTicks() >= 4;
-        input.jumping = jumpForLink
-                || dropRimUnstick
-                || sprintJump
-                || this.bot.isInWater()
-                || (linkType != NavLinkType.WALK && linkType != NavLinkType.JUMP
-                && (waypointY - this.bot.getY()) > 0.65d);
+        input.jumping = sprintJump || this.bot.isInWater()
+                || (linkType != NavLinkType.WALK && waypointY - this.bot.getY() > 0.65d);
 
         // Dedicated ladder traversal physics:
         // - Climbing up: hold jumping while on ladder (never sneak), step onto ledge at top.

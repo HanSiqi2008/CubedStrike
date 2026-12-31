@@ -85,6 +85,7 @@ public final class FunnelSmoother {
                 final double entryX = p.midX();
                 final double entryZ = p.midZ();
                 if (i > segBegin) {
+                    final int prefixSize = result.size();
                     appendWalkSegment(
                             result,
                             segStartX, segStartY, segStartZ,
@@ -92,6 +93,16 @@ public final class FunnelSmoother {
                             entryX, p.y(), entryZ,
                             p.targetAreaId()
                     );
+                    // The funnel endpoint is the destination of the special link. A WALK
+                    // there would require reaching the lower floor before starting a DROP.
+                    if ((p.linkType() == NavLinkType.DROP || p.linkType() == NavLinkType.JUMP)
+                            && result.size() > prefixSize) {
+                        final SmoothWaypoint end = result.getLast();
+                        if (end.linkType() == NavLinkType.WALK && end.targetAreaId() == p.targetAreaId()
+                                && samePoint(end.x(), end.z(), entryX, entryZ)) {
+                            result.removeLast();
+                        }
+                    }
                 }
                 // Emit the exact special-link anchor (LADDER / JUMP / DROP / CROUCH).
                 appendIfDistinct(result, new SmoothWaypoint(
