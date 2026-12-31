@@ -63,6 +63,7 @@ public final class BotTacticalDirector {
     private int retakeStageArriveTick = -1;
     private boolean retakeStagingDone;
     private int patrolHoldUntilTick;
+    private int guardShiftTick;
     private BotPosition tradeTargetPos;
     private int tradeSwingUntilTick;
     private long lastHandledTradeCallMs;
@@ -141,6 +142,7 @@ public final class BotTacticalDirector {
         this.plantAttemptTicks = 0;
         this.plantJitterTicks = 0;
         this.roundGuardPos = null;
+        this.guardShiftTick = 0;
         this.roundRouteSeed = random.nextLong();
         if (this.roundRouteSeed == 0L) {
             this.roundRouteSeed = 1L;
@@ -546,6 +548,16 @@ public final class BotTacticalDirector {
         if ("T".equals(self.team())
                 && arena.c4().state() == C4BotSnapshot.State.PLANTED
                 && arena.c4().position() != null) {
+            if (roundGuardPos != null && arena.c4().remainingSeconds() > 9
+                    && BotPerception.horizontalDistSq(bot.getX(), bot.getZ(), roundGuardPos.x(), roundGuardPos.z()) < 2.25) {
+                if (guardShiftTick == 0) guardShiftTick = tickCounter + 70 + random.nextInt(45);
+                if (tickCounter >= guardShiftTick && tickCounter - lastContactTick > 35) {
+                    if (reservedSpotKey != null) visitedSpotKeys.add(reservedSpotKey);
+                    releaseReservedSpot(bot);
+                    roundGuardPos = null;
+                    guardShiftTick = 0;
+                }
+            }
             if (this.roundGuardPos == null) {
                 BotPosition postPlant = null;
                 if (navMesh != null) {
@@ -668,7 +680,9 @@ public final class BotTacticalDirector {
                 && BotPerception.horizontalDistSq(bot.getX(), bot.getZ(),
                 this.roundAssignedGoal.x(), this.roundAssignedGoal.z()) < 6.25d) {
             if (this.patrolHoldUntilTick == 0) {
-                if (holdingCampSpot) {
+                if ("CT".equals(self.team())) {
+                    this.patrolHoldUntilTick = tickCounter + (holdingCampSpot ? 95 : 55) + random.nextInt(45);
+                } else if (holdingCampSpot) {
                     this.patrolHoldUntilTick = tickCounter + 140 + random.nextInt(100);
                 } else {
                     final int baseHold = 150 + random.nextInt(170);
@@ -676,7 +690,7 @@ public final class BotTacticalDirector {
                             + (int) Math.round(baseHold * personality.holdTimeMultiplier());
                 }
             }
-            if (tickCounter >= this.patrolHoldUntilTick) {
+            if (tickCounter >= this.patrolHoldUntilTick && ticksSinceContact >= 25) {
                 if (this.reservedSpotKey != null) {
                     this.visitedSpotKeys.add(this.reservedSpotKey);
                 }
@@ -688,7 +702,7 @@ public final class BotTacticalDirector {
         if (this.roundAssignedGoal == null) {
             this.roundAssignedGoal = this.pickRoleGoal(bot, personality, random, liveTicks, arena, self, navMesh);
         }
-        if (this.roundAssignedGoal != null && !holdingCampSpot) {
+        if (this.roundAssignedGoal != null && this.reservedSpotKey == null && !"CT".equals(self.team())) {
             final BotPosition buddyPos = this.pickBuddyFollowPosition(
                     bot, difficulty, personality, arena, self, this.roundAssignedGoal, navMesh);
             if (buddyPos != null) {
@@ -978,14 +992,17 @@ public final class BotTacticalDirector {
             }
             final boolean isCt = "CT".equals(self.team());
             final boolean lateOrClutch = liveTicks >= 560 || aliveTotal <= 4;
-            if (!lateOrClutch) {
+            // Keep the entry group on the attack plan. Only one flex slot may freelance.
+            boolean flex = teamSize >= 3 && slot == teamSize - 1;
+            if (!lateOrClutch && (isCt || (flex && personality == BotPersonality.LURKER && liveTicks < 240))) {
+                BotPosition sector = isCt ? sites.get((slot + arena.roundNumber()) % siteCount) : null;
                 final double sniperChance = liveTicks < 320
                         ? 0.80d : (isCt ? 0.40d : 0.15d);
                 final double ratChance = liveTicks < 320
                         ? 0.70d : (isCt ? 0.35d : 0.20d);
                 if (personality == BotPersonality.SNIPER && random.nextDouble() < sniperChance) {
                     final BotPosition sniperSpot = this.pickTaggedAreaPoint(
-                            bot, random, arena, self, navMesh, "SNIPER_SPOT", null, true);
+                            bot, random, arena, self, navMesh, "SNIPER_SPOT", sector, true);
                     if (sniperSpot != null) {
                         return sniperSpot;
                     }
@@ -993,7 +1010,7 @@ public final class BotTacticalDirector {
                 if ((personality == BotPersonality.LURKER || personality == BotPersonality.BREACHER)
                         && random.nextDouble() < ratChance) {
                     final BotPosition ratSpot = this.pickTaggedAreaPoint(
-                            bot, random, arena, self, navMesh, "RAT_SPOT", null, true);
+                            bot, random, arena, self, navMesh, "RAT_SPOT", sector, true);
                     if (ratSpot != null) {
                         return ratSpot;
                     }
@@ -1100,6 +1117,9 @@ public final class BotTacticalDirector {
                     biasNear.x(), biasNear.z()) > 28.0d * 28.0d) {
                 continue;
             }
+            if ("CT".equals(self.team()) && (flag.startsWith("HOLD_") || biasNear != null)
+                    && BotPerception.horizontalDistSq(bot.getX(), bot.getZ(),
+                    cluster.centerX(), cluster.centerZ()) < 9) continue;
             if (exclusivePerTeam && isSpotReservedByLivingTeammate(arena, self, flag, cluster.colorId())) {
                 continue;
             }
@@ -1111,7 +1131,14 @@ public final class BotTacticalDirector {
         if (clusters.isEmpty()) {
             return null;
         }
-        final NavMesh.FlagCluster chosenCluster = clusters.get(random.nextInt(clusters.size()));
+        // When shifting on site, favor another nearby angle instead of crossing the entire map.
+        if (biasNear != null && "CT".equals(self.team())) {
+            clusters.sort(java.util.Comparator.comparingDouble(c ->
+                    BotPerception.horizontalDistSq(c.centerX(), c.centerZ(), biasNear.x(), biasNear.z())
+                    + 0.5 * BotPerception.horizontalDistSq(c.centerX(), c.centerZ(), bot.getX(), bot.getZ())));
+        }
+        int pool = biasNear != null && "CT".equals(self.team()) ? Math.min(3, clusters.size()) : clusters.size();
+        final NavMesh.FlagCluster chosenCluster = clusters.get(random.nextInt(pool));
         if (exclusivePerTeam) {
             this.claimSpot(bot, arena, self, flag, chosenCluster.colorId());
         }

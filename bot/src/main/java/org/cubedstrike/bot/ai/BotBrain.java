@@ -126,6 +126,7 @@ public final class BotBrain {
     private int buyRetryCooldown;
     private final RecentTrail trail = new RecentTrail();
     private boolean trackingClue;
+    private int clueExpiry;
     private float watchYaw;
     private float watchPitch;
     private int nextWatchSwitchTick;
@@ -490,6 +491,9 @@ public final class BotBrain {
         }
 
         // Local auditory perception (gunshots, close footsteps, reloads, local plant/defuse, grenades).
+        if (this.combat.targetEnemyId() == null && this.tickCounter >= clueExpiry) {
+            this.combat.setLastKnownEnemyPos(null);
+        }
         this.scanAuditoryCues(arena, self);
 
 
@@ -596,6 +600,7 @@ public final class BotBrain {
                 && hurtAge <= this.difficulty.hurtTurnWindowTicks();
         if (recentlyHurt && this.bot.lastHurtSourcePos() != null && this.combat.targetEnemyId() == null) {
             final Vec3 hurtPos = this.bot.lastHurtSourcePos();
+            clueExpiry = this.tickCounter + 45;
             this.combat.setLastKnownEnemyPos(new BotPosition(hurtPos.x, hurtPos.y, hurtPos.z));
             this.watchYaw = AimController.computeYaw(
                     hurtPos.x - this.bot.getX(),
@@ -2112,6 +2117,7 @@ public final class BotBrain {
             return;
         }
         if (bestCue.kind() == BotPerception.SoundKind.PLANT_OR_DEFUSE) {
+            clueExpiry = this.tickCounter + 55;
             this.combat.setLastKnownEnemyPos(bestCue.pos());
             this.releaseReservedSpot();
             reportTeamIntel(arena, self.team(), bestCue.pos(), self.uuid(), false);
@@ -2119,6 +2125,7 @@ public final class BotBrain {
             final ItemStack held = this.bot.getMainHandItem();
             final int ammo = this.weapons.isGun(held) ? this.weapons.currentMagazineAmmo(held) : 0;
             if (ammo > 0 && this.bot.getHealth() >= 10.0f) {
+                clueExpiry = this.tickCounter + 55;
                 this.combat.setLastKnownEnemyPos(bestCue.pos());
                 this.releaseReservedSpot();
             }
@@ -2126,6 +2133,7 @@ public final class BotBrain {
             final double d2 = horizontalDistSq(
                     this.bot.getX(), this.bot.getZ(), bestCue.pos().x(), bestCue.pos().z());
             if (d2 <= 22.0d * 22.0d && this.combat.lastKnownEnemyPos() == null) {
+                clueExpiry = this.tickCounter + 55;
                 this.combat.setLastKnownEnemyPos(bestCue.pos());
             }
             reportTeamIntel(arena, self.team(), bestCue.pos(), self.uuid(), false);
