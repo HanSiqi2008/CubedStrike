@@ -167,10 +167,10 @@ public final class NavPacketRenderer {
     static void clearQuery(ServerPlayer viewer, NavEditorSession session) {
         if (viewer != null && viewer.connection != null) {
             trimPool(viewer, session.queryIds, 0);
-            trimPool(viewer, session.queryFrameIds, 0);
         }
         session.queryIds.clear();
-        session.queryFrameIds.clear();
+        if (!session.showEnabled() && session.queryArea != -1) clear(viewer, session);
+        session.queryArea = -1;
         session.queryPanels = List.of();
         session.queryPosition = null;
         session.queryUp = null;
@@ -183,8 +183,6 @@ public final class NavPacketRenderer {
             session.queryArea = hit.area().id();
             session.queryRevision = session.editRevision();
             session.queryPanels = hit.panels(mesh);
-            upsertWireframe(viewer, viewer.serverLevel(), hit.area(), "minecraft:lime_concrete",
-                    0x55FF55, true, 0.065f, session.queryFrameIds, new int[3]);
         }
         final double distance = 4.0;
         Vec3 forward = viewer.getLookAngle();
@@ -921,7 +919,7 @@ public final class NavPacketRenderer {
         tag.putBoolean("shadow", false);
         tag.putBoolean("default_background", false);
         tag.putByte("text_opacity", (byte) -1);
-        tag.putInt("background", width == 280 ? 0x90000000 : 0xDB101822);
+        tag.putInt("background", width == 280 ? 0x90000000 : 0xF5101822);
         tag.putInt("line_width", width);
         tag.putFloat("view_range", 2.5f);
         tag.put("transformation", buildScaleTransformation(scale, scale, scale));
@@ -979,9 +977,10 @@ public final class NavPacketRenderer {
             return;
         }
         final net.minecraft.world.phys.Vec3 look = viewer.getLookAngle();
-        final NavArea focus = mesh.findNearestAreaForEditor(
+        final NavArea focus = !session.showEnabled() ? null : mesh.findNearestAreaForEditor(
                 viewer.getX(), viewer.getY(), viewer.getZ(),
                 viewer.getEyeY(), look.x, look.y, look.z);
+        final var selected = session.showEnabled() ? session.selectedAreaIds() : java.util.Set.<Integer>of();
         final int focusId = focus == null ? -1 : focus.id();
         session.setFocusedAreaId(focusId);
 
@@ -993,7 +992,7 @@ public final class NavPacketRenderer {
                 + "|d=" + maxDepth
                 + "|g=" + glowMaxDepth
                 + "|c=" + showConnections
-                + "|" + session.selectedAreaIds()
+                + "|" + selected + "|query=" + session.queryArea
                 + "|" + session.multiSelectMode()
                 + "|" + session.editRevision();
 
@@ -1008,27 +1007,30 @@ public final class NavPacketRenderer {
             final List<Integer> textPool = session.showTextIds();
             final int[] cursors = new int[]{0, 0}; // [0]=blockCursor, [1]=textCursor
 
-            // 1. Render focused area (depth 0) + recursive neighbor areas up to maxDepth.
-            for (final Map.Entry<Integer, Integer> entry : visibleDepths.entrySet()) {
+            // Draw each visible area exactly once, including selected/query-only areas outside BFS.
+            final Map<Integer, Integer> frames = new LinkedHashMap<>(visibleDepths);
+            for (int id : selected) frames.putIfAbsent(id, -1);
+            if (session.queryArea != -1) frames.putIfAbsent(session.queryArea, -1);
+            final Map<Integer, Integer> counts = new java.util.HashMap<>();
+            for (var point : mesh.points()) counts.merge(point.areaId(), 1, Integer::sum);
+            for (final Map.Entry<Integer, Integer> entry : frames.entrySet()) {
                 final int areaId = entry.getKey();
                 final int depth = entry.getValue();
                 final NavArea area = mesh.area(areaId);
                 if (area == null) {
                     continue;
                 }
-                final boolean alsoSelected = session.selectedAreaIds().contains(areaId);
-                final String wireBlock = alsoSelected ? "minecraft:lime_concrete" : wireBlockForDepth(depth);
-                final int glowColor = alsoSelected ? 0x55FF55 : glowColorForDepth(depth);
-                final boolean glowing = alsoSelected || depth <= glowMaxDepth;
-                final float thickness = depth == 0 ? 0.06f : 0.045f;
+                var frame = AreaQuery.frame(areaId, focusId, selected.contains(areaId), session.queryArea);
+                boolean highlight = frame == AreaQuery.Frame.SELECTED || frame == AreaQuery.Frame.QUERIED;
+                String wireBlock = highlight ? "minecraft:lime_concrete" : wireBlockForDepth(depth);
+                int glowColor = highlight ? 0x55FF55 : glowColorForDepth(depth);
+                boolean glowing = highlight || depth <= glowMaxDepth;
+                float thickness = depth == 0 ? 0.06f : highlight ? 0.05f : 0.045f;
                 upsertWireframe(viewer, level, area, wireBlock, glowColor, glowing, thickness, blockPool, cursors);
-
-                final ChatFormatting areaColor = alsoSelected
-                        ? ChatFormatting.GREEN
-                        : textColorForDepth(depth);
-
-                // Corner badges belong to the wireframe, so their see_through follows glowing.
-                upsertAreaCornerMarkers(viewer, level, area, areaColor, glowing, textPool, cursors);
+                ChatFormatting areaColor = highlight ? ChatFormatting.GREEN : textColorForDepth(depth);
+                upsertAreaCornerMarkers(viewer, level, area, counts.getOrDefault(areaId, 0),
+                        areaColor, glowing, textPool, cursors);
+                if (depth < 0) continue;
 
                 final int xSize = area.maxX() - area.minX() + 1;
                 final int zSize = area.maxZ() - area.minZ() + 1;
@@ -1116,17 +1118,13 @@ public final class NavPacketRenderer {
                 }
             }
 
-            // 2. Render selected areas (multi-select) with lime wireframe and order badge [1], [2]...
+            // Selection order is independent of the frame's display priority.
             int order = 1;
-            for (final int selId : session.selectedAreaIds()) {
+            for (final int selId : selected) {
                 final NavArea sel = mesh.area(selId);
                 if (sel == null) {
                     order++;
                     continue;
-                }
-                if (!visibleDepths.containsKey(selId)) {
-                    upsertWireframe(viewer, level, sel, "minecraft:lime_concrete", 0x55FF55, true, 0.05f, blockPool, cursors);
-                    upsertAreaCornerMarkers(viewer, level, sel, ChatFormatting.GREEN, true, textPool, cursors);
                 }
                 final net.minecraft.network.chat.MutableComponent selComp = Component.empty()
                         .append(Component.literal("[" + order + "] ").withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD))
@@ -1309,6 +1307,7 @@ public final class NavPacketRenderer {
             final ServerPlayer viewer,
             final ServerLevel level,
             final NavArea area,
+            final int pointCount,
             final ChatFormatting idColor,
             final boolean seeThrough,
             final List<Integer> textPool,
@@ -1322,8 +1321,9 @@ public final class NavPacketRenderer {
         // TextDisplay pivot is at the horizontal center of the bottom line; after R_x(-90deg),
         // the text grows NORTH (-Z) from its anchor Z.
         // SE corner: anchor near the south edge so the single line sits flush inside the SE corner.
-        final String idStr = "#" + area.id();
-        final float idScale = Math.max(0.65f, Math.min(3.0f, minDim * 0.45f));
+        final String idStr = "#" + area.id() + " " + pointCount + "x";
+        final float idScale = Math.min(xSize * 0.90f / (idStr.length() * 0.175f),
+                Math.max(0.65f, Math.min(3.0f, minDim * 0.45f)));
         final double idHalfW = Math.min(xSize * 0.45d, 0.12d + idStr.length() * 0.07d * idScale);
         final double seX = area.maxX() + 1.0d - idHalfW;
         final double seZ = area.maxZ() + 1.0d - 0.10d;

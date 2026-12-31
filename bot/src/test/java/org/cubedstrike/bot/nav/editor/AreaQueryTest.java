@@ -45,6 +45,15 @@ class AreaQueryTest {
     }
 
     @Test
+    void oneFrameWinsWhenStatesOverlap() {
+        assertEquals(AreaQuery.Frame.FOCUSED, AreaQuery.frame(4,4,true,4));
+        assertEquals(AreaQuery.Frame.FOCUSED, AreaQuery.frame(4,4,false,4));
+        assertEquals(AreaQuery.Frame.SELECTED, AreaQuery.frame(4,3,true,4));
+        assertEquals(AreaQuery.Frame.QUERIED, AreaQuery.frame(4,3,false,4));
+        assertEquals(AreaQuery.Frame.NEIGHBOR, AreaQuery.frame(4,3,false,-1));
+    }
+
+    @Test
     void cardsAreCenteredBelowAreaWithRoomBetweenNeighbors() {
         var main = AreaQuery.layout(0, 4, "area");
         assertTrue(main.up() > 0 && main.scale() > 0.075);
@@ -55,7 +64,8 @@ class AreaQueryTest {
             assertTrue(first.up() < 0);
             if (count > 2) {
                 var second = AreaQuery.layout(2, count, "");
-                assertTrue(second.right() - first.right() > first.width() * first.scale() * 0.025);
+                double gutter = second.right() - first.right() - first.width() * first.scale() * 0.025;
+                assertTrue(gutter > 0 && gutter < 0.02);
             }
         }
     }

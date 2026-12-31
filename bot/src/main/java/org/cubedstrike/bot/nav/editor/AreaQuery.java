@@ -50,16 +50,25 @@ record AreaQuery(NavArea area, double distance) {
 
     // Offsets and scales are relative to camera distance. TextDisplay grows upwards
     // from its base and uses 0.025 world units per font pixel at unit scale.
+    enum Frame { FOCUSED, SELECTED, QUERIED, NEIGHBOR }
+
+    static Frame frame(int id, int focus, boolean selected, int query) {
+        if (id == focus) return Frame.FOCUSED;
+        if (selected) return Frame.SELECTED;
+        return id == query ? Frame.QUERIED : Frame.NEIGHBOR;
+    }
+
     record Panel(double right, double up, double scale, int width) {}
 
     static Panel layout(int index, int count, String text) {
         if (index == 0) {
             double scale = Math.min(0.085, 2.1 / (text.lines().count() + 2));
-            return new Panel(0, 0.045, scale, 320);
+            return new Panel(0, 0.012, scale, 320);
         }
         int cards = count - 1;
-        double spacing = Math.min(0.44, 1.95 / cards);
-        double scale = Math.min(0.08, spacing / 5.1);
-        return new Panel((index - (cards + 1) / 2.0) * spacing, -0.045 - 3.1 * scale, scale, 184);
+        // 144 font pixels + 8 pixels of gutter. Allow extra lines for long watch lists.
+        double spacing = Math.min(0.304, 1.95 / cards);
+        double scale = spacing / 3.8;
+        return new Panel((index - (cards + 1) / 2.0) * spacing, -0.012 - 2.7 * scale, scale, 144);
     }
 }

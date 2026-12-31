@@ -536,7 +536,7 @@ public final class NavEditorManager {
                 if (hit == null) NavPacketRenderer.clearQuery(viewer, session);
                 else NavPacketRenderer.renderQuery(viewer, session, meshOpt.orElseThrow(), hit);
             }
-            if (session.showEnabled()) {
+            if (session.showEnabled() || session.queryArea != -1) {
                 if (meshOpt.isEmpty()) {
                     NavPacketRenderer.clear(viewer, session);
                 } else {

@@ -39,7 +39,6 @@ public final class NavEditorSession {
     int queryArea = -1;
     long queryRevision = -1;
     List<String> queryPanels = List.of();
-    final List<Integer> queryFrameIds = new ArrayList<>(4);
     net.minecraft.world.phys.Vec3 queryPosition;
     net.minecraft.world.phys.Vec3 queryUp;
     private int splitTargetAreaId = -1;
