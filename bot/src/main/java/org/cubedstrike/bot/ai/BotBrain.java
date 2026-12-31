@@ -1030,6 +1030,7 @@ public final class BotBrain {
             this.pathReplanCooldown = this.conservativeNavTicks > 0 ? 120 : 80;
             if (this.currentPath.isEmpty()) {
                 // Unreachable goal in NavMesh: never walk blindly into an intervening wall.
+                this.tactics.releaseReservedSpot(this.bot);
                 this.tactics.clearRoundAssignedGoal();
                 input.resetMovement();
                 return;
@@ -1755,17 +1756,11 @@ public final class BotBrain {
             this.watchPitch = 0;
             if (chosenYaw == null && navMesh != null && this.currentGoal != null
                     && this.tickCounter / 30 % 3 != 2) {
-                for (final var p : navMesh.points()) {
-                    if (!(p.type().startsWith("HOLD_") || p.type().equals("MID_CONTROL")
-                            || p.type().equals("RAT_SPOT") || p.type().equals("SNIPER_SPOT"))) continue;
-                    if (horizontalDistSq(p.x(), p.z(), this.currentGoal.x(), this.currentGoal.z()) < 0.01
-                            && horizontalDistSq(p.x(), p.z(), this.bot.getX(), this.bot.getZ()) < 2
-                            && Math.abs(this.bot.getY() - p.y()) < 0.5) {
-                        if (recentlyWalked(p.yaw())) continue;
-                        chosenYaw = p.yaw();
-                        this.watchPitch = p.pitch();
-                        break;
-                    }
+                var point = this.tactics.watchPoint(navMesh, this.currentGoal);
+                if (point != null && horizontalDistSq(point.x(), point.z(), this.bot.getX(), this.bot.getZ()) < 2
+                        && Math.abs(this.bot.getY() - point.y()) < 0.5) {
+                    chosenYaw = point.yaw();
+                    this.watchPitch = point.pitch();
                 }
             }
 
@@ -1848,7 +1843,6 @@ public final class BotBrain {
                 float bestYaw = this.bot.getYRot();
                 double bestDistSq = -1.0d;
                 for (final float yaw : candidateYaws) {
-                    if (recentlyWalked(yaw)) continue;
                     final double rad = Math.toRadians(yaw);
                     final double dirX = -Math.sin(rad);
                     final double dirZ = Math.cos(rad);
@@ -1859,7 +1853,7 @@ public final class BotBrain {
                     final double forwardBias = (enemyDirX != 0.0d || enemyDirZ != 0.0d)
                             ? (1.0d + 0.35d * (dirX * enemyDirX + dirZ * enemyDirZ))
                             : 1.0d;
-                    final double score = d2 * forwardBias * (0.85d + this.random.nextDouble() * 0.3d);
+                    final double score = d2 * forwardBias * (recentlyWalked(yaw) ? 0.3 : 1) * (0.85d + this.random.nextDouble() * 0.3d);
                     if (score > bestDistSq) {
                         bestDistSq = score;
                         bestYaw = yaw;
@@ -1916,7 +1910,7 @@ public final class BotBrain {
             }
             this.preAimYaw = yaws.isEmpty() ? null : this.pickWeightedYaw(yaws, weights);
         }
-        if (this.preAimYaw != null && (recentlyWalked(this.preAimYaw) || Math.abs(Mth.wrapDegrees(this.preAimYaw - moveYaw)) > 75.0f)) {
+        if (this.preAimYaw != null && (Math.abs(Mth.wrapDegrees(this.preAimYaw - moveYaw)) > 75.0f)) {
             this.preAimYaw = null;
         }
         return this.preAimYaw;
@@ -1942,14 +1936,13 @@ public final class BotBrain {
                 continue;
             }
             final float yaw = AimController.computeYaw(dx, dz);
-            if (recentlyWalked(yaw)) continue;
             if (forwardConeYaw != null && Math.abs(Mth.wrapDegrees(yaw - forwardConeYaw)) > 65.0f) {
                 continue;
             }
             final Vec3 target = new Vec3(cluster.centerX(), cluster.centerY() + 1.3d, cluster.centerZ());
             if (this.hasLineOfSight(level, eye, target)) {
                 outYaws.add(yaw);
-                outWeights.add(weight);
+                outWeights.add(recentlyWalked(yaw) ? weight * 0.25 : weight);
             }
         }
     }
@@ -2219,7 +2212,6 @@ public final class BotBrain {
                 continue;
             }
             final float yaw = AimController.computeYaw(dx, dz);
-            if (recentlyWalked(yaw)) continue;
             if (forwardConeYaw != null && !AimController.isWithinYawCone(forwardConeYaw, yaw, 70.0f)) {
                 continue;
             }
@@ -2231,7 +2223,7 @@ public final class BotBrain {
             // Prefer corner/pocket areas (fewer connections) and closer unseen threats.
             final double cornerBonus = area.connections().size() <= 2 ? 1.45d : 1.0d;
             final double priority = (Math.min(age, staleTicks * 3L) / (double) staleTicks)
-                    * cornerBonus / Math.sqrt(d2);
+                    * cornerBonus * (recentlyWalked(yaw) ? 0.25 : 1) / Math.sqrt(d2);
             if (priority <= bestPriority) {
                 continue;
             }

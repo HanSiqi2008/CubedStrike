@@ -53,6 +53,14 @@ public final class BotTacticalDirector {
     private Boolean c4SaveForNoTimeDecision;
     private Boolean c4SaveForTBlastDecision;
     private String reservedSpotKey;
+    private String reservedLocation;
+    private SpotChoice selectedSpot;
+
+    org.cubedstrike.bot.nav.TacticalPoint watchPoint(NavMesh mesh, BotPosition goal) {
+        if (selectedSpot == null || !selectedSpot.position().equals(goal)) return null;
+        var point = selectedSpot.anchor();
+        return point != null && mesh.points().contains(point) ? point : null;
+    }
     private final Set<String> visitedSpotKeys = new HashSet<>();
     private int lastContactTick = -1000;
     private boolean hadContactAtCurrentSpot;
@@ -158,6 +166,9 @@ public final class BotTacticalDirector {
     public void releaseReservedSpot(final CsBotPlayer bot) {
         if (this.reservedSpotKey != null) {
             TeamBlackboard.releaseSpot(this.reservedSpotKey, bot.getUUID());
+            TeamBlackboard.releaseSpot(this.reservedLocation, bot.getUUID());
+            this.reservedLocation = null;
+            this.selectedSpot = null;
             this.reservedSpotKey = null;
             this.hadContactAtCurrentSpot = false;
         }
@@ -1109,7 +1120,11 @@ public final class BotTacticalDirector {
             final BotPosition biasNear,
             final boolean exclusivePerTeam
     ) {
-        final List<NavMesh.FlagCluster> clusters = new ArrayList<>();
+        var intel = TeamBlackboard.intel(arena.arenaName(), self.team());
+        BotPosition threat = intel != null && System.currentTimeMillis() - intel.timestampMs() < 4500
+                ? intel.pos() : null;
+        NavMesh.FlagCluster chosenCluster = null;
+        double best = Double.NEGATIVE_INFINITY;
         for (final NavMesh.FlagCluster cluster : navMesh.findFlagClusters(flag)) {
             final var anchor = navMesh.anchor(cluster.colorId());
             if (anchor != null && !"ANY".equals(anchor.team()) && !self.team().equals(anchor.team())) continue;
@@ -1126,21 +1141,21 @@ public final class BotTacticalDirector {
             if (exclusivePerTeam && this.visitedSpotKeys.contains(spotKey(arena, self, flag, cluster.colorId()))) {
                 continue;
             }
-            clusters.add(cluster);
+            var choice = SpotChoice.of(navMesh, cluster);
+            if (exclusivePerTeam && TeamBlackboard.isSpotTakenByLivingTeammate(arena, self,
+                    choice.locationKey(arena.arenaName(), self.team()))) continue;
+            double score = choice.score(self, arena.players(), biasNear, threat) + random.nextDouble()*0.35;
+            if (score > best) {
+                best = score;
+                chosenCluster = cluster;
+            }
         }
-        if (clusters.isEmpty()) {
-            return null;
-        }
-        // When shifting on site, favor another nearby angle instead of crossing the entire map.
-        if (biasNear != null && "CT".equals(self.team())) {
-            clusters.sort(java.util.Comparator.comparingDouble(c ->
-                    BotPerception.horizontalDistSq(c.centerX(), c.centerZ(), biasNear.x(), biasNear.z())
-                    + 0.5 * BotPerception.horizontalDistSq(c.centerX(), c.centerZ(), bot.getX(), bot.getZ())));
-        }
-        int pool = biasNear != null && "CT".equals(self.team()) ? Math.min(3, clusters.size()) : clusters.size();
-        final NavMesh.FlagCluster chosenCluster = clusters.get(random.nextInt(pool));
+        if (chosenCluster == null) return null;
         if (exclusivePerTeam) {
             this.claimSpot(bot, arena, self, flag, chosenCluster.colorId());
+            selectedSpot = SpotChoice.of(navMesh, chosenCluster);
+            reservedLocation = selectedSpot.locationKey(arena.arenaName(), self.team());
+            TeamBlackboard.reserveSpot(reservedLocation, bot.getUUID());
         }
         if (navMesh.anchor(chosenCluster.colorId()) != null) {
             return new BotPosition(chosenCluster.centerX(), chosenCluster.centerY(), chosenCluster.centerZ());
