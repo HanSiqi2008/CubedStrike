@@ -48,6 +48,15 @@ import java.util.UUID;
  */
 public final class BotUtilityController {
 
+    private List<FunnelSmoother.SmoothWaypoint> plannedPath = List.of();
+    private int plannedIndex;
+    private BotPosition plannedGoal;
+
+    private boolean safeImpact(CsBotPlayer bot, String id, BotPosition pos) {
+        return id != null && ThrowSafety.safe(id, new BotPosition(bot.getX(), bot.getY(), bot.getZ()),
+                pos, plannedPath, plannedIndex, plannedGoal);
+    }
+
     private int activeThrowSlot = -1;
     private BotPosition throwTargetPos;
     private String throwIntent = "";
@@ -185,6 +194,8 @@ public final class BotUtilityController {
         this.cancelActiveThrow(bot);
         bot.abortMining();
         bot.input().resetMovement();
+        plannedPath = List.of();
+        plannedGoal = null;
         final boolean ok = this.tryBeginSolvedThrow(
                 bot, weapons, difficulty, random,
                 slot, target, "BRAINLINK:" + keyword.toUpperCase(Locale.ROOT), arena, self);
@@ -224,6 +235,9 @@ public final class BotUtilityController {
         if (!hasLivingEnemy(arena, self)) {
             return false;
         }
+        plannedPath = currentPath;
+        plannedIndex = pathIndex;
+        plannedGoal = currentGoal != null ? currentGoal : roundAssignedGoal;
         final BotPerception.SoundCue activeCue = perception.lastHeardCue();
         if (activeCue != null
                 && activeCue.kind() == BotPerception.SoundKind.PLANT_OR_DEFUSE
@@ -417,25 +431,27 @@ public final class BotUtilityController {
         }
         // Re-solve from the settled stationary eye position at tick 12 so running slide/drift
         // during the pin-pull never shifts the landing spot, and re-verify friendly-flash safety.
-        if (this.throwHoldTicks == 12) {
+        if (this.throwHoldTicks == 12 || bot.getTicksUsingItem() >= this.throwReleaseUsingTicks) {
             final BallisticSolver.Solution refined = solveBallisticSolution(bot, difficulty, this.activeThrowSlot, this.throwTargetPos);
             if (refined == null) {
                 this.cancelActiveThrow(bot);
+                this.throwCooldownTicks = 40;
+                equipBestWeapon.run();
                 return false;
             }
             final BotPosition refinedLanding = new BotPosition(
                     refined.landingX(), refined.landingY(), refined.landingZ());
-            if (throwId.contains("flash") && !isFlashThrowSafe(bot, difficulty, arena, self, refinedLanding)) {
+            if (!safeImpact(bot, throwId, refinedLanding)
+                    || (throwId.contains("flash") && !isFlashThrowSafe(bot, difficulty, arena, self, refinedLanding))) {
                 this.cancelActiveThrow(bot);
+                this.throwCooldownTicks = 40;
+                equipBestWeapon.run();
                 return false;
             }
-            final float jitter = throwJitterForDifficulty(difficulty);
             this.throwPredictedLanding = refinedLanding;
             this.throwTrajectory = refined.trajectory();
-            this.solvedThrowYaw = refined.yaw() + (float) (random.nextGaussian() * jitter);
-            this.solvedThrowPitch = Mth.clamp(
-                    refined.pitch() + (float) (random.nextGaussian() * jitter),
-                    -82.0f, 30.0f);
+            this.solvedThrowYaw = refined.yaw();
+            this.solvedThrowPitch = refined.pitch();
             // Clamp cook target if the refined trajectory has a longer flight time so we never overcook.
             if (this.throwReleaseUsingTicks > 17) {
                 this.throwReleaseUsingTicks = Math.min(
@@ -452,12 +468,12 @@ public final class BotUtilityController {
                 && isCooking
                 && (bot.tickCount - bot.lastHurtTick()) <= 4;
         final boolean stationary = bot.onGround();
-        final float alignTol = isCooking ? 2.5f : 0.5f;
-        if ((cookedReady || hurtWhileCooking) && stationary
-                && (overcookGuard || aim.isAligned(this.solvedThrowYaw, this.solvedThrowPitch, alignTol))) {
+        final float alignTol = 0.35f;
+        if (cookedReady && stationary
+                && aim.isAligned(this.solvedThrowYaw, this.solvedThrowPitch, alignTol)) {
             bot.setDeltaMovement(0.0d, 0.0d, 0.0d);
-            bot.setYRot(Mth.wrapDegrees(input.yaw));
-            bot.setXRot(Mth.clamp(input.pitch, -89.0f, 89.0f));
+            bot.setYRot(this.solvedThrowYaw);
+            bot.setXRot(this.solvedThrowPitch);
             bot.releaseMainHandItem();
             this.beginTrackReleasedProjectile(bot);
             this.finishThrow(bot, weapons, difficulty, tickCounter, equipBestWeapon);
@@ -466,12 +482,9 @@ public final class BotUtilityController {
         if ((this.throwHoldTicks >= Math.max(30, this.throwReleaseUsingTicks + 8) && pinPulled)
                 || overcookGuard
                 || hurtWhileCooking) {
-            bot.setDeltaMovement(0.0d, bot.onGround() ? 0.0d : bot.getDeltaMovement().y, 0.0d);
-            bot.setYRot(Mth.wrapDegrees(input.yaw));
-            bot.setXRot(Mth.clamp(input.pitch, -89.0f, 89.0f));
-            bot.releaseMainHandItem();
-            this.beginTrackReleasedProjectile(bot);
-            this.finishThrow(bot, weapons, difficulty, tickCounter, equipBestWeapon);
+            this.cancelActiveThrow(bot);
+            this.throwCooldownTicks = 40;
+            equipBestWeapon.run();
             return false;
         }
         if (this.throwHoldTicks >= Math.max(40, this.throwReleaseUsingTicks + 20)) {
@@ -763,13 +776,15 @@ public final class BotUtilityController {
             final ArenaBotSnapshot arena,
             final BotPlayerSnapshot self
     ) {
+        if (!safeImpact(bot, throwableIdOf(bot.getInventory().getItem(slot)), target)) return false;
         final BallisticSolver.Solution sol = solveBallisticSolution(bot, difficulty, slot, target);
         if (sol == null) {
             return false;
         }
         final String rawId = throwableIdOf(bot.getInventory().getItem(slot));
         final BotPosition predictedLanding = new BotPosition(sol.landingX(), sol.landingY(), sol.landingZ());
-        if (rawId != null && rawId.contains("flash")
+        if (!safeImpact(bot, rawId, predictedLanding)) return false;
+        if (rawId.contains("flash")
                 && !isFlashThrowSafe(bot, difficulty, arena, self, predictedLanding)) {
             return false;
         }
