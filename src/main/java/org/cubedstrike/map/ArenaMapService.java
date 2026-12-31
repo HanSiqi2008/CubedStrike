@@ -129,7 +129,8 @@ public final class ArenaMapService {
                                     .generateStructures(false)
                                     .adjustSpawn(false)
                                     .build());
-                })).thenCompose(info -> this.teleport(player, arena,
+                }).thenCompose(info -> this.enableArenaFeedback(arena.name())))
+                .thenCompose(ignored -> this.teleport(player, arena,
                 arena.place().lobby() == null
                         ? new LocationPoint(0, 4, 0) : arena.place().lobby()));
     }
@@ -315,8 +316,7 @@ public final class ArenaMapService {
                 })
                 .thenCompose(ignored -> this.stage(arenaName, "加载竞技场世界",
                         this.api().loadWorld(arenaName)))
-                .thenAccept(ignored -> {
-                });
+                .thenCompose(ignored -> this.enableArenaFeedback(arenaName));
         return work
                 .thenCompose(ignored -> this.stage(arenaName, "清理导入文件",
                         CompletableFuture.runAsync(() -> {
@@ -327,6 +327,13 @@ public final class ArenaMapService {
                                 throw new CompletionException(error);
                             }
                         })));
+    }
+
+    // Older arena exports contain send_command_feedback=false. MultiWorldPlatform
+    // imports it again on every restore, even after the live world was corrected.
+    private CompletableFuture<Void> enableArenaFeedback(final String arenaName) {
+        return this.stage(arenaName, "恢复竞技场命令反馈",
+                this.api().setGameRule(arenaName, "sendCommandFeedback", "true"));
     }
 
     private CompletableFuture<Boolean> findWorld(final String arenaName) {

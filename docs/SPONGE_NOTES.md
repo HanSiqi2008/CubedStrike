@@ -139,6 +139,7 @@ SpongeNeo 12 的 `DataHolder#gameMode()/health()/foodLevel()` 返回的
 `configureArena` 里设置 `keepInventory=false`、`doImmediateRespawn=true`、
 `showDeathMessages=false` 等。
 
-主插件不再设置 `sendCommandFeedback`，沿用各世界的命令反馈设置。
-旧服可能仍保存着此前写入的 `false`，需要在对应世界恢复为 `true` 才能重新看到回执。
+旧地图 ZIP 的 `multiworldplatform-world.conf` 可能携带 `send_command_feedback=false`。
+每次导入并加载竞技场、进入设置模式时，ArenaMapService 等待 MWP 将目标竞技场的
+`sendCommandFeedback` 设为 true 后再继续。不会修改主世界或直接改写缓存 ZIP。
 
