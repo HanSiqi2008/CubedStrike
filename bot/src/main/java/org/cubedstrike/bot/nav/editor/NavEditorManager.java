@@ -30,6 +30,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class NavEditorManager {
     private static final String TOOL_TAG = "CubedStrikeNavTool";
     private static final String SPLIT_TOOL_TAG = "CubedStrikeNavSplitTool";
+    private static final String QUERY_TOOL_TAG = "CubedStrikeNavQueryTool";
 
     public record SplitAim(
             NavArea area,
@@ -67,6 +68,45 @@ public final class NavEditorManager {
         }
         final CustomData data = stack.get(DataComponents.CUSTOM_DATA);
         return data != null && data.copyTag().getBoolean(SPLIT_TOOL_TAG);
+    }
+
+    public boolean isQueryTool(ItemStack stack) {
+        if (stack == null || !stack.is(Items.MACE)) return false;
+        CustomData data = stack.get(DataComponents.CUSTOM_DATA);
+        return data != null && data.copyTag().getBoolean(QUERY_TOOL_TAG);
+    }
+
+    public ItemStack createQueryTool() {
+        ItemStack stack = new ItemStack(Items.MACE);
+        CompoundTag tag = new CompoundTag();
+        tag.putBoolean(QUERY_TOOL_TAG, true);
+        stack.set(DataComponents.CUSTOM_DATA, CustomData.of(tag));
+        stack.set(DataComponents.UNBREAKABLE, new Unbreakable(true));
+        stack.set(DataComponents.CUSTOM_NAME, Component.literal("§bNav QueryTool §7(右键打印区域详情)"));
+        return stack;
+    }
+
+    private static AreaQuery query(ServerPlayer player, NavMesh mesh) {
+        Vec3 eye = player.getEyePosition();
+        Vec3 dir = player.getLookAngle();
+        return AreaQuery.cast(mesh, eye.x, eye.y, eye.z, dir.x, dir.y, dir.z);
+    }
+
+    public void onQuery(ServerPlayer player, BotHostBridge bridge) {
+        NavEditorSession session = session(player.getUUID());
+        if (player.tickCount - session.lastRightClickTick() < 2) return;
+        session.setLastRightClickTick(player.tickCount);
+        var arena = resolveArenaAtPlayer(player, bridge);
+        var mesh = arena.flatMap(navMeshes::get);
+        if (mesh.isEmpty()) {
+            player.sendSystemMessage(Component.literal(arena.isEmpty()
+                    ? "§c[CSBot] 当前维度不是竞技场。" : "§c[CSBot] 当前竞技场没有导航网格。"));
+            return;
+        }
+        var hit = query(player, mesh.get());
+        player.sendSystemMessage(Component.literal(hit == null
+                ? "§e[CSBot] 准星未命中 32 格内的区域。"
+                : "§b[CSBot] " + arena.get() + " " + hit.describe(mesh.get(), true)));
     }
 
     public ItemStack createNavTool() {
@@ -426,7 +466,18 @@ public final class NavEditorManager {
             final java.util.Collection<org.cubedstrike.bot.BotManager.ManagedBot> bots
     ) {
         this.tickCounter++;
-        if (this.sessions.isEmpty() || bridge == null) {
+        // A held tool must work even before the first /nav show or click.
+        if (bridge == null) {
+            sessions.forEach((id, session) ->
+                    NavPacketRenderer.clearQuery(server.getPlayerList().getPlayer(id), session));
+            return;
+        }
+        for (ServerPlayer online : server.getPlayerList().getPlayers()) {
+            if (isQueryTool(online.getMainHandItem()) || isSplitTool(online.getMainHandItem())) {
+                session(online.getUUID());
+            }
+        }
+        if (this.sessions.isEmpty()) {
             return;
         }
         final boolean emitParticles = (this.tickCounter % 5 == 0);
@@ -443,12 +494,6 @@ public final class NavEditorManager {
         // throw progress and predicted parabola update smoothly in real time.
         final boolean refreshDebug = anyActiveThrow || (this.tickCounter % 4 == 0);
         final boolean refreshMemory = (this.tickCounter % 5 == 0);
-        // Ensure any online admin holding the Split Tool gets a live session for preview rendering.
-        for (final ServerPlayer online : server.getPlayerList().getPlayers()) {
-            if (this.isSplitTool(online.getMainHandItem())) {
-                this.session(online.getUUID());
-            }
-        }
 
         for (final Map.Entry<UUID, NavEditorSession> entry : this.sessions.entrySet()) {
             final NavEditorSession session = entry.getValue();
@@ -458,8 +503,11 @@ public final class NavEditorManager {
                 continue;
             }
             final boolean holdingSplitTool = this.isSplitTool(viewer.getMainHandItem());
+            final boolean holdingQuery = isQueryTool(viewer.getMainHandItem())
+                    && bridge.hasPermission(viewer.getUUID(), org.cubedstrike.bot.command.BotCommand.PERM_MANAGEMENT);
+            if (!holdingQuery && !session.queryIds.isEmpty()) NavPacketRenderer.clearQuery(viewer, session);
             if (!session.showEnabled() && !session.debugEnabled() && !session.memoryEnabled()
-                    && !holdingSplitTool && session.splitPreviewIds().isEmpty()) {
+                    && !holdingQuery && !holdingSplitTool && session.splitPreviewIds().isEmpty()) {
                 continue;
             }
             final Optional<String> arenaOpt = this.resolveArenaAtPlayer(viewer, bridge);
@@ -468,6 +516,7 @@ public final class NavEditorManager {
                 NavPacketRenderer.clearDebug(viewer, session);
                 NavPacketRenderer.clearMemory(viewer, session);
                 NavPacketRenderer.clearSplitPreview(viewer, session);
+                NavPacketRenderer.clearQuery(viewer, session);
                 session.setCurrentArena("");
                 continue;
             }
@@ -478,9 +527,15 @@ public final class NavEditorManager {
                 NavPacketRenderer.clearMemory(viewer, session);
                 NavPacketRenderer.clearSplitPreview(viewer, session);
                 session.clearSplitCorner1();
+                NavPacketRenderer.clearQuery(viewer, session);
                 session.setCurrentArena(arenaName);
             }
             final Optional<NavMesh> meshOpt = this.navMeshes.get(arenaName);
+            if (holdingQuery) {
+                AreaQuery hit = meshOpt.map(mesh -> query(viewer, mesh)).orElse(null);
+                if (hit == null) NavPacketRenderer.clearQuery(viewer, session);
+                else NavPacketRenderer.renderQuery(viewer, session, meshOpt.orElseThrow(), hit);
+            }
             if (session.showEnabled()) {
                 if (meshOpt.isEmpty()) {
                     NavPacketRenderer.clear(viewer, session);
@@ -525,6 +580,7 @@ public final class NavEditorManager {
             NavPacketRenderer.clearDebug(viewer, entry.getValue());
             NavPacketRenderer.clearMemory(viewer, entry.getValue());
             NavPacketRenderer.clearSplitPreview(viewer, entry.getValue());
+            NavPacketRenderer.clearQuery(viewer, entry.getValue());
         }
         this.sessions.clear();
     }

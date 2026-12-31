@@ -164,6 +164,31 @@ public final class NavPacketRenderer {
         }
     }
 
+    static void clearQuery(ServerPlayer viewer, NavEditorSession session) {
+        if (viewer != null && viewer.connection != null) trimPool(viewer, session.queryIds, 0);
+        session.queryIds.clear();
+        session.queryText = null;
+        session.queryPosition = null;
+    }
+
+    static void renderQuery(ServerPlayer viewer, NavEditorSession session, NavMesh mesh, AreaQuery hit) {
+        boolean changed = session.queryText == null || session.queryArea != hit.area().id()
+                || session.queryRevision != session.editRevision();
+        if (changed) {
+            session.queryArea = hit.area().id();
+            session.queryRevision = session.editRevision();
+            session.queryText = hit.describe(mesh, false);
+        }
+        // Keep the label above the reticle at a consistent apparent size, even looking straight down.
+        double distance = Math.clamp(hit.distance(), 1.2, 6.0);
+        Vec3 pos = viewer.getEyePosition().add(viewer.getLookAngle().scale(distance))
+                .add(viewer.getUpVector(1.0f).scale(distance * 0.045));
+        if (!changed && session.queryPosition.distanceToSqr(pos) < 0.0004 * distance * distance) return;
+        session.queryPosition = pos;
+        upsertStyledTextDisplay(viewer, viewer.serverLevel(), pos.x, pos.y, pos.z, session.queryText,
+                ChatFormatting.WHITE, (float) (distance * 0.025), true, session.queryIds, new int[3]);
+    }
+
     public static void clearSplitPreview(final ServerPlayer viewer, final NavEditorSession session) {
         final List<Integer> ids = session.splitPreviewIds();
         if (ids.isEmpty()) {

@@ -209,13 +209,15 @@ public final class BotCommand {
                                 .executes(ctx -> toggleNavMemory(ctx.getSource(), manager, Boolean.TRUE, "CT")))
                         .then(Commands.literal("t")
                                 .executes(ctx -> toggleNavMemory(ctx.getSource(), manager, Boolean.TRUE, "T"))))
-                // /csbot nav tool [select|split]
+                // /csbot nav tool [select|split|query]
                 .then(Commands.literal("tool")
                         .executes(ctx -> giveNavTool(ctx.getSource(), manager, "all"))
                         .then(Commands.literal("select")
                                 .executes(ctx -> giveNavTool(ctx.getSource(), manager, "select")))
                         .then(Commands.literal("split")
-                                .executes(ctx -> giveNavTool(ctx.getSource(), manager, "split"))))
+                                .executes(ctx -> giveNavTool(ctx.getSource(), manager, "split")))
+                        .then(Commands.literal("query")
+                                .executes(ctx -> giveNavTool(ctx.getSource(), manager, "query"))))
                 .then(Commands.literal("analyze")
                         .executes(ctx -> analyzeNav(ctx.getSource(), manager, bridgeSupplier.get(), null, false))
                         .then(Commands.argument("arena", StringArgumentType.word())
@@ -697,7 +699,13 @@ public final class BotCommand {
         if (player == null) {
             return 0;
         }
-        if ("select".equals(mode)) {
+        if ("query".equals(mode)) {
+            if (!player.getInventory().add(manager.navEditors().createQueryTool())) {
+                source.sendFailure(Component.literal("[CSBot] 背包已满，请留出一个空位。"));
+                return 0;
+            }
+            source.sendSuccess(() -> Component.literal("[CSBot] 已发放 QueryTool，主手持重锤瞄准区域，右键打印详情。"), false);
+        } else if ("select".equals(mode)) {
             player.getInventory().add(manager.navEditors().createNavTool());
             source.sendSuccess(() -> Component.literal(
                     "[CSBot] 已发放 Nav 选择工具（金剑：右键选区 / Shift+右键切换多选 / 左键清空）。"), false);
@@ -706,10 +714,17 @@ public final class BotCommand {
             source.sendSuccess(() -> Component.literal(
                     "[CSBot] 已发放 Nav 拆分工具（金斧：左键轴向拆分 / 右键两点框选拆分 / Shift+右键清空）。"), false);
         } else {
+            int free = 0;
+            for (var stack : player.getInventory().items) if (stack.isEmpty()) free++;
+            if (free < 3) {
+                source.sendFailure(Component.literal("[CSBot] 工具组需要 3 个空位，单独领取重锤请用 /csbot nav tool query"));
+                return 0;
+            }
             player.getInventory().add(manager.navEditors().createNavTool());
             player.getInventory().add(manager.navEditors().createSplitTool());
+            player.getInventory().add(manager.navEditors().createQueryTool());
             source.sendSuccess(() -> Component.literal(
-                    "[CSBot] 已发放 Nav 编辑工具组：金剑（选择工具）+ 金斧（拆分工具）。"), false);
+                    "[CSBot] 已发放金剑（选择）、金斧（拆分）、重锤（查询）。"), false);
         }
         return 1;
     }

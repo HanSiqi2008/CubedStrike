@@ -99,6 +99,10 @@ public final class BotRuntimeBridge {
             event.setCancellationResult(InteractionResult.CONSUME);
             event.setCanceled(true);
             manager.navEditors().onPlayerRightClickSplitTool(player, bridge);
+        } else if (manager.navEditors().isQueryTool(event.getItemStack())) {
+            event.setCancellationResult(InteractionResult.CONSUME);
+            event.setCanceled(true);
+            manager.navEditors().onQuery(player, bridge);
         }
     }
 
@@ -118,6 +122,10 @@ public final class BotRuntimeBridge {
             event.setCancellationResult(InteractionResult.CONSUME);
             event.setCanceled(true);
             manager.navEditors().onPlayerRightClickSplitTool(player, bridge);
+        } else if (manager.navEditors().isQueryTool(event.getItemStack())) {
+            event.setCancellationResult(InteractionResult.CONSUME);
+            event.setCanceled(true);
+            manager.navEditors().onQuery(player, bridge);
         }
     }
 
