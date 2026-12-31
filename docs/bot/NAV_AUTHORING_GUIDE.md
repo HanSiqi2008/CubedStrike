@@ -47,6 +47,19 @@
 
 ## 3. 标准制作流程
 
+### 已精修地图优先使用战术分析
+
+在竞技场世界已加载且没有对局时，先预览，再决定是否保存。
+
+```text
+/csbot nav analyze de_dust2 preview
+/csbot nav analyze de_dust2
+```
+
+预览只显示数量和耗时。保存会备份旧文件，保留当前内存中的区域、连接、手工标签和手动点位，重算自动战术点。编辑器中尚未保存的修改也会一并写入。旧标签 `SMOKE_POINT` 可作为 `SMOKE_SPOT` 使用。
+
+完整 `bake` 会重建区域和连接，只按位置尝试迁移手工标签、地名和手动点位。旧区域拆分、合并或高度改变时可能丢失标注，手工连接需要重新核对。命令报告的不可达区域数按双方出生点沿有向连接统计，包含可能需要手工补边的平台。
+
 ### 第一步：初始烘焙（Bake）
 进入目标竞技场维度后执行：
 ```text
@@ -168,6 +181,8 @@
 
 # 烘焙、局部特化烘焙、优化与持久化
 /csbot nav bake [arena]
+/csbot nav analyze [arena]
+/csbot nav analyze <arena> preview
 /csbot nav floodfill [maxCells]
 /csbot nav localbake HIGH_DROP [radius]  # 局部补充 0.55..16 格高空单向 DROP
 /csbot nav optimize                      # 合并相邻同属性小矩形
