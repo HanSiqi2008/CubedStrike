@@ -37,6 +37,14 @@ public final class BotRuntimeBridge {
             return;
         }
         manager = new BotManager(configDir);
+        CubedStrikeBotMod.querySwing = player -> {
+            if (!manager.navEditors().isQueryTool(player.getMainHandItem())) return;
+            var bridge = PlatformSpecializedRegistry.botHostBridge().orElse(null);
+            if (bridge != null && hasNavToolPermission(player, bridge)) {
+                manager.navEditors().attackQuery(player, bridge);
+            }
+        };
+        NeoForge.EVENT_BUS.addListener(BotRuntimeBridge::onAttackEntity);
         NeoForge.EVENT_BUS.addListener(BotRuntimeBridge::onRegisterCommands);
         NeoForge.EVENT_BUS.addListener(BotRuntimeBridge::onServerTick);
         NeoForge.EVENT_BUS.addListener(BotRuntimeBridge::onServerStopping);
@@ -143,6 +151,17 @@ public final class BotRuntimeBridge {
         } else if (manager.navEditors().isSplitTool(event.getItemStack())) {
             event.setCanceled(true);
             manager.navEditors().onPlayerLeftClickSplitTool(player, bridge);
+        } else if (manager.navEditors().isQueryTool(event.getItemStack())) {
+            // The swing handles selection for both blocks and air.
+            event.setCanceled(true);
+        }
+    }
+
+    private static void onAttackEntity(net.neoforged.neoforge.event.entity.player.AttackEntityEvent event) {
+        if (manager != null && event.getEntity() instanceof ServerPlayer player
+                && manager.navEditors().isQueryTool(player.getMainHandItem())
+                && hasNavToolPermission(player, PlatformSpecializedRegistry.botHostBridge().orElse(null))) {
+            event.setCanceled(true);
         }
     }
 

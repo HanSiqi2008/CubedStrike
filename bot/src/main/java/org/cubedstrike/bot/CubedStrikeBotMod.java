@@ -32,6 +32,8 @@ public final class CubedStrikeBotMod {
     private static final Logger LOGGER = LoggerFactory.getLogger(CubedStrikeBotMod.class);
 
     private final AtomicBoolean initialized = new AtomicBoolean(false);
+    // Remain inert when the optional host API is not installed.
+    public static java.util.function.Consumer<net.minecraft.server.level.ServerPlayer> querySwing = player -> {};
 
     public CubedStrikeBotMod(final IEventBus modEventBus) {
         modEventBus.addListener(this::onCommonSetup);

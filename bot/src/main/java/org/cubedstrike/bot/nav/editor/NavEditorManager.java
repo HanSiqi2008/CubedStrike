@@ -82,7 +82,7 @@ public final class NavEditorManager {
         tag.putBoolean(QUERY_TOOL_TAG, true);
         stack.set(DataComponents.CUSTOM_DATA, CustomData.of(tag));
         stack.set(DataComponents.UNBREAKABLE, new Unbreakable(true));
-        stack.set(DataComponents.CUSTOM_NAME, Component.literal("§bNav QueryTool §7(右键打印区域详情)"));
+        stack.set(DataComponents.CUSTOM_NAME, Component.literal("§bNav QueryTool §7(左键巡点 / 右键打印区域详情)"));
         return stack;
     }
 
@@ -90,6 +90,42 @@ public final class NavEditorManager {
         Vec3 eye = player.getEyePosition();
         Vec3 dir = player.getLookAngle();
         return AreaQuery.cast(mesh, eye.x, eye.y, eye.z, dir.x, dir.y, dir.z);
+    }
+
+    public void attackQuery(ServerPlayer player, BotHostBridge bridge) {
+        var session = session(player.getUUID());
+        if (player.tickCount - session.lastRightClickTick() < 2
+                || player.tickCount - session.lastLeftClickTick() < 2) return;
+        session.setLastLeftClickTick(player.tickCount);
+        var mesh = resolveArenaAtPlayer(player, bridge).flatMap(navMeshes::get).orElse(null);
+        if (mesh == null) {
+            session.querySelection = null;
+            player.displayClientMessage(Component.literal("§e当前世界没有导航网格"), true);
+            return;
+        }
+        // Capture the requested area before teleport changes the camera.
+        var hit = query(player, mesh);
+        var previous = session.querySelection;
+        if (previous != null && !previous.valid(mesh)) previous = null;
+        if (previous != null) {
+            var p = previous.point();
+            player.teleportTo(player.serverLevel(), p.x(), p.y(), p.z(), p.yaw(), p.pitch());
+            if (player.distanceToSqr(p.x(), p.y(), p.z()) > 0.01) {
+                player.sendSystemMessage(Component.literal("§c传送未完成，保留当前点位"));
+                return;
+            }
+            player.resetFallDistance();
+            player.sendSystemMessage(Component.literal("§b已传送 " + previous.label() + "\n"
+                    + new AreaQuery(previous.area(), 0).panels(mesh).get(previous.index()+1)));
+        }
+        // After teleport the player may be looking horizontally, missing every nav plane.
+        var target = hit != null ? hit.area() : previous == null ? null : previous.area();
+        session.querySelection = target == null ? null : PointCursor.select(mesh, target, previous);
+        session.queryRevision = -1;
+        String message = target == null ? "§e请瞄准 32 格内的区域"
+                : session.querySelection == null ? "§eArea #" + target.id() + " 没有战术点"
+                : "§a下次左键传送至 " + session.querySelection.label();
+        player.displayClientMessage(Component.literal(message), true);
     }
 
     public void onQuery(ServerPlayer player, BotHostBridge bridge) {
@@ -505,7 +541,10 @@ public final class NavEditorManager {
             final boolean holdingSplitTool = this.isSplitTool(viewer.getMainHandItem());
             final boolean holdingQuery = isQueryTool(viewer.getMainHandItem())
                     && bridge.hasPermission(viewer.getUUID(), org.cubedstrike.bot.command.BotCommand.PERM_MANAGEMENT);
-            if (!holdingQuery && !session.queryIds.isEmpty()) NavPacketRenderer.clearQuery(viewer, session);
+            if (!holdingQuery) {
+                session.querySelection = null;
+                if (!session.queryIds.isEmpty()) NavPacketRenderer.clearQuery(viewer, session);
+            }
             if (!session.showEnabled() && !session.debugEnabled() && !session.memoryEnabled()
                     && !holdingQuery && !holdingSplitTool && session.splitPreviewIds().isEmpty()) {
                 continue;

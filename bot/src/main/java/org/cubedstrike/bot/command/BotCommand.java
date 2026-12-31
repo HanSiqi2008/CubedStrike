@@ -704,7 +704,7 @@ public final class BotCommand {
                 source.sendFailure(Component.literal("[CSBot] 背包已满，请留出一个空位。"));
                 return 0;
             }
-            source.sendSuccess(() -> Component.literal("[CSBot] 已发放 QueryTool，主手持重锤瞄准区域，右键打印详情。"), false);
+            source.sendSuccess(() -> Component.literal("[CSBot] 已发放 QueryTool，左键选点并巡检，右键打印区域详情。"), false);
         } else if ("select".equals(mode)) {
             player.getInventory().add(manager.navEditors().createNavTool());
             source.sendSuccess(() -> Component.literal(

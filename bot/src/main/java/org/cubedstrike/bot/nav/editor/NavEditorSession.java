@@ -37,6 +37,7 @@ public final class NavEditorSession {
     private final List<Integer> splitPreviewIds = new ArrayList<>();
     final List<Integer> queryIds = new ArrayList<>(1);
     int queryArea = -1;
+    PointCursor querySelection;
     long queryRevision = -1;
     List<String> queryPanels = List.of();
     net.minecraft.world.phys.Vec3 queryPosition;

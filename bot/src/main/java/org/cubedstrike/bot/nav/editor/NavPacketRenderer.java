@@ -183,6 +183,13 @@ public final class NavPacketRenderer {
             session.queryArea = hit.area().id();
             session.queryRevision = session.editRevision();
             session.queryPanels = hit.panels(mesh);
+            var cursor = session.querySelection;
+            if (cursor != null && cursor.valid(mesh) && cursor.area() == hit.area()) {
+                int card = cursor.index() + 1;
+                var marked = new ArrayList<>(session.queryPanels);
+                marked.set(card, "§a▶ " + marked.get(card));
+                session.queryPanels = marked;
+            }
         }
         final double distance = 4.0;
         Vec3 forward = viewer.getLookAngle();
