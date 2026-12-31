@@ -35,7 +35,7 @@ public final class NavMeshCodec {
         }
         Files.createDirectories(backupDirectory);
         final String stamp = LocalDateTime.now().format(BACKUP_TS);
-        final Path backupFile = backupDirectory.resolve(arenaName + "-" + stamp + ".nav.json");
+        final Path backupFile = Files.createTempFile(backupDirectory, arenaName + "-" + stamp + "-", ".nav.json");
         Files.copy(existingFile, backupFile, StandardCopyOption.REPLACE_EXISTING);
         return Optional.of(backupFile);
     }
@@ -45,6 +45,7 @@ public final class NavMeshCodec {
         final SerializedMesh dto = new SerializedMesh();
         dto.version = NavMesh.FORMAT_VERSION;
         dto.arena = mesh.arenaName();
+        dto.points = mesh.points();
         dto.areas = new ArrayList<>(mesh.areaCount());
         for (final NavArea area : mesh.areas()) {
             final SerializedArea a = new SerializedArea();
@@ -66,7 +67,17 @@ public final class NavMeshCodec {
             }
             dto.areas.add(a);
         }
-        Files.writeString(file, GSON.toJson(dto), StandardCharsets.UTF_8);
+        final Path tmp = Files.createTempFile(file.getParent(), "nav-", ".tmp");
+        try {
+            Files.writeString(tmp, GSON.toJson(dto), StandardCharsets.UTF_8);
+            try {
+                Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (java.nio.file.AtomicMoveNotSupportedException unsupported) {
+                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(tmp);
+        }
     }
 
     public static NavMesh load(final Path file) throws IOException {
@@ -98,13 +109,16 @@ public final class NavMeshCodec {
             }
             areas.add(area);
         }
-        return new NavMesh(dto.arena == null ? "" : dto.arena, areas);
+        final NavMesh mesh = new NavMesh(dto.arena == null ? "" : dto.arena, areas);
+        if (dto.points != null) mesh.replacePoints(dto.points);
+        return mesh;
     }
 
     private static final class SerializedMesh {
         int version;
         String arena;
         List<SerializedArea> areas;
+        List<TacticalPoint> points;
     }
 
     private static final class SerializedArea {

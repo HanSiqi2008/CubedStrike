@@ -13,7 +13,45 @@ import java.util.Optional;
  * Baked and editable navigation mesh for a single CubedStrike arena.
  */
 public final class NavMesh {
-    public static final int FORMAT_VERSION = 1;
+    public static final int FORMAT_VERSION = 2;
+    private List<TacticalPoint> points = List.of();
+
+    public List<TacticalPoint> points() {
+        return points;
+    }
+
+    public void replacePoints(List<TacticalPoint> values) {
+        points = values.stream().filter(p -> p != null && p.fits(area(p.areaId()))).toList();
+        clusterCache = null;
+    }
+
+    /** Reattach authored annotations by position, never by a recycled area id. */
+    public void inheritAnnotations(NavMesh old) {
+        final var geometry = java.util.Set.of("STAIR", "CROUCH", "DOOR", "BOMB_SITE", "CT_SPAWN", "T_SPAWN");
+        for (NavArea source : old.areas()) {
+            NavArea dest = findNearestArea(source.centerX(), source.y(), source.centerZ());
+            if (dest == null || !dest.contains(source.centerX(), source.y(), source.centerZ())
+                    || Math.abs(dest.y() - source.y()) > 0.35) {
+                continue;
+            }
+            for (String flag : source.flags()) {
+                if (!geometry.contains(flag)) {
+                    dest.flags().add(flag);
+                }
+            }
+            if (dest.placeName().isEmpty() && !source.placeName().matches("SITE_[A-Z]")) {
+                dest.setPlaceName(source.placeName());
+            }
+        }
+        final List<TacticalPoint> manual = new ArrayList<>();
+        for (TacticalPoint p : old.points()) {
+            if (p.generated()) continue;
+            NavArea dest = findNearestArea(p.x(), p.y(), p.z());
+            if (p.fits(dest)) manual.add(p.on(dest));
+        }
+        invalidateIndexes();
+        replacePoints(manual);
+    }
 
     private static final int GRID_SHIFT = 3; // 8x8 block buckets for spatial hash index
 
