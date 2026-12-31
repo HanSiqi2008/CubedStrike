@@ -28,12 +28,14 @@ class TacticalAnalyzerTest {
         var messages = new java.util.ArrayList<String>();
         var points = TacticalAnalyzer.analyze(mesh, walls, messages::add);
         assertEquals(5, messages.size());
-        for (String type : List.of("CHOKE_POINT","ENCOUNTER","RAT_SPOT","HOLD_A","SMOKE_SPOT","HE_SPOT")) {
+        for (String type : List.of("CHOKE_POINT","ENCOUNTER","COVER","HOLD_A","SMOKE_SPOT","HE_SPOT")) {
             assertTrue(points.stream().anyMatch(p -> p.type().equals(type) && p.areaId()==2), type);
         }
         mesh.replacePoints(points);
-        var cluster = mesh.findFlagClusters("RAT_SPOT").getFirst();
-        assertEquals("RAT_SPOT", mesh.anchor(cluster.colorId()).type());
+        assertTrue(points.stream().noneMatch(p -> p.type().equals("RAT_SPOT")),
+                "An exposed straight corridor is not a blind corner");
+        var cluster = mesh.findFlagClusters("HOLD_A").getFirst();
+        assertEquals("HOLD_A", mesh.anchor(cluster.colorId()).type());
         assertTrue(mesh.choke(mesh.area(2)));
         assertFalse(mesh.area(2).flags().contains("RAT_SPOT"));
         assertEquals(points,TacticalAnalyzer.analyze(mesh,walls));

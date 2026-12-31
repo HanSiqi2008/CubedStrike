@@ -148,10 +148,12 @@ public final class TacticalAnalyzer {
                 NavArea far = views.getLast();
                 double range = Math.hypot(x-far.centerX(), z-far.centerZ());
                 double cover = (blocked + low * 0.65) / 8.0;
-                var watch = views.stream().limit(16).map(NavArea::id).toList();
+                var lanes = views.stream().filter(b -> routes.traffic.containsKey(b.id())).toList();
+                var watch = views.stream().sorted(Comparator.comparingInt((NavArea b) ->
+                        routes.traffic.getOrDefault(b.id(),0)).reversed()).limit(16).map(NavArea::id).toList();
                 boolean crouch = a.flags().contains("CROUCH");
                 var spot = new Sample(a, x, z, eye, side, cover, range, watch, escape, crouch);
-                NavArea approach = views.stream().filter(b -> t.containsKey(b.id()) && distance(a,b) >= 3)
+                NavArea approach = lanes.stream().filter(b -> t.containsKey(b.id()) && distance(a,b) >= 3)
                         .min(Comparator.comparingDouble(b -> t.get(b.id()))).orElse(far);
                 if (gate != null && x == gate.x() && z == gate.z()) {
                     spot.add(candidates, "CHOKE_POINT", approach, gate.score());
@@ -165,11 +167,21 @@ public final class TacticalAnalyzer {
                             - t.getOrDefault(a.id(), Double.POSITIVE_INFINITY)) <= 9)
                         spot.add(candidates, "MID_CONTROL", approach, 0.6 + cover);
                 }
-                if (cover >= 0.22) spot.add(candidates, "COVER", approach, cover);
-                if (range >= 22 && cover > 0 && escape >= 0)
-                    spot.add(candidates, "SNIPER_SPOT", far, range/80 + cover);
-                if (blocked >= 3 && escape >= 0 && distance(a, views.getFirst()) < 12)
-                    spot.add(candidates, "RAT_SPOT", views.getFirst(), cover + 0.1);
+                if (lanes.isEmpty()) continue;
+                if (cover >= 0.35) spot.add(candidates, "COVER", approach, cover);
+                NavArea farLane = lanes.getLast();
+                double laneRange = Math.hypot(x - farLane.centerX(), z - farLane.centerZ());
+                if (laneRange >= 22 && cover >= 0.22 && escape >= 0)
+                    spot.add(candidates, "SNIPER_SPOT", farLane, laneRange/80 + cover);
+                if (blocked >= 3 && escape >= 0) {
+                    for (NavArea entry : lanes) {
+                        double d = Math.hypot(x-entry.centerX(), z-entry.centerZ());
+                        if (d >= 2 && d <= 12 && encounters.newlyExposed(x,eye,z,entry)) {
+                            spot.add(candidates, "RAT_SPOT", entry, cover + 0.1);
+                            break;
+                        }
+                    }
+                }
                 if (ct.containsKey(a.id()) && cover > 0 && escape >= 0) {
                     var site = sites.stream().filter(s -> s.placeName().matches("SITE_[A-Z]") && distance(a,s) < 18
                             && Math.abs(a.y()-s.y()) < 5).min(Comparator.comparingDouble(s -> distance(a,s)));
@@ -236,7 +248,8 @@ public final class TacticalAnalyzer {
         for (var old : result) {
             if (Math.abs(p.y()-old.y()) >= 2.5) continue;
             double d = Math.hypot(p.x()-old.x(),p.z()-old.z());
-            if (p.type().equals(old.type()) && d < 7) return;
+            double separation = station ? 10 : 7;
+            if (p.type().equals(old.type()) && (d < separation || old.areaId() == p.areaId())) return;
             if (station && station(old.type()) && d < 3 && ++local >= 2) return;
         }
         result.add(p);
@@ -253,8 +266,11 @@ public final class TacticalAnalyzer {
             double dx = target.centerX()-x, dz = target.centerZ()-z;
             float yaw = (float)Math.toDegrees(Math.atan2(-dx, dz));
             float pitch = (float)-Math.toDegrees(Math.atan2(target.y()+1.35-eye, Math.hypot(dx,dz)));
+            var directed = new ArrayList<>(watch);
+            directed.remove(Integer.valueOf(target.id()));
+            directed.addFirst(target.id());
             list.add(new TacticalPoint(type, a.id(), x, a.y(), z, yaw, pitch, crouch,
-                    type.startsWith("HOLD_") ? "CT" : side, Math.min(1, score), cover, range, watch, escape, true));
+                    type.startsWith("HOLD_") ? "CT" : side, Math.min(1, score), cover, range, directed, escape, true));
         }
     }
 }

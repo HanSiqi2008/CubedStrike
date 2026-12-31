@@ -1867,6 +1867,8 @@ public final class BotBrain {
                         sniperW, 16.0d, 28.0d * 28.0d, moveYaw, yaws, weights);
                 this.collectVisibleFlagYawCandidates(level, eye, navMesh, "CHOKE_POINT",
                         0.75d, 16.0d, 22.0d * 22.0d, moveYaw, yaws, weights);
+                this.collectVisibleFlagYawCandidates(level, eye, navMesh, "ENCOUNTER",
+                        1.1d, 16.0d, 28.0d * 28.0d, moveYaw, yaws, weights);
             }
             // Add uncleared nearby angle/corner from shared team visibility memory.
             final Float unclearYaw = this.findUnclearAngleYaw(arena, navMesh, moveYaw);

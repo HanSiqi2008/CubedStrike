@@ -9,9 +9,25 @@ final class EncounterAnalysis {
     private final SegmentCollision solid;
     private final Map<Long,Boolean> visibility = new HashMap<>();
     final Map<Integer,NavArea> contact = new HashMap<>();
+    private final Map<Integer, Set<NavArea>> approaches = new HashMap<>();
+
+    // Use the actual hiding position, since a corner can be hidden when its area center is visible.
+    boolean newlyExposed(double x, double y, double z, NavArea lane) {
+        for (var previous : approaches.getOrDefault(lane.id(), Set.of())) {
+            if (solid.isBlocked(x,y,z,previous.centerX(),eye(previous),previous.centerZ())) return true;
+        }
+        return false;
+    }
 
     EncounterAnalysis(RouteAnalysis routes, SegmentCollision solid) {
         this.solid = solid;
+        for (var lane : routes.lanes) {
+            for (int i = 1; i < lane.path().size(); i++) {
+                var step = lane.path().get(i);
+                approaches.computeIfAbsent(step.area().id(), k -> new LinkedHashSet<>())
+                        .add(lane.path().get(i-1).area());
+            }
+        }
         for (var t : routes.lanes) {
             if (!t.team().equals("T")) continue;
             for (var ct : routes.lanes) {
