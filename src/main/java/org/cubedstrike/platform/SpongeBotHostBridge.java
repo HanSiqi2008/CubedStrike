@@ -55,6 +55,7 @@ public final class SpongeBotHostBridge implements BotHostBridge {
     private final CubedStrikeConfigStore configs;
     private final GameManager games;
     private final InventoryService inventories;
+    private final java.util.Map<String, UUID> droppedC4Ids = new java.util.HashMap<>();
 
     public SpongeBotHostBridge(
             final CubedStrikeConfigStore configs,
@@ -100,6 +101,9 @@ public final class SpongeBotHostBridge implements BotHostBridge {
 
         final C4BotSnapshot c4Snapshot;
         final C4State planted = arena.c4();
+        if (planted != null || arena.c4Carrier() != null || arena.phase() != GamePhase.LIVE) {
+            this.droppedC4Ids.remove(config.map().dimension());
+        }
         if (planted != null) {
             c4Snapshot = C4BotSnapshot.planted(
                     new BotPosition(
@@ -452,14 +456,21 @@ public final class SpongeBotHostBridge implements BotHostBridge {
             if (worldOpt.isEmpty()) {
                 return null;
             }
-            for (final Entity entity : worldOpt.get().entities()) {
-                if (!(entity instanceof Item itemEntity)) {
-                    continue;
+            final UUID cached = this.droppedC4Ids.get(dimensionKey);
+            if (cached != null) {
+                final Entity entity = worldOpt.get().entity(cached).orElse(null);
+                if (entity instanceof Item item && item.get(Keys.ITEM_STACK_SNAPSHOT)
+                        .filter(this.inventories::isC4).isPresent()) {
+                    final Vector3d pos = item.position();
+                    return new BotPosition(pos.x(), pos.y(), pos.z());
                 }
-                final Optional<org.spongepowered.api.item.inventory.ItemStackSnapshot> stackOpt =
-                        itemEntity.get(Keys.ITEM_STACK_SNAPSHOT);
-                if (stackOpt.isPresent() && this.inventories.isC4(stackOpt.get())) {
-                    final Vector3d pos = itemEntity.position();
+                this.droppedC4Ids.remove(dimensionKey);
+            }
+            for (final Entity entity : worldOpt.get().entities()) {
+                if (entity instanceof Item item && item.get(Keys.ITEM_STACK_SNAPSHOT)
+                        .filter(this.inventories::isC4).isPresent()) {
+                    this.droppedC4Ids.put(dimensionKey, item.uniqueId());
+                    final Vector3d pos = item.position();
                     return new BotPosition(pos.x(), pos.y(), pos.z());
                 }
             }

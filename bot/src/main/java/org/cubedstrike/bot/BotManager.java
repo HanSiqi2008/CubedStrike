@@ -64,6 +64,8 @@ public final class BotManager {
     private final TaczWeaponAdapter weapons;
     private final Map<UUID, ManagedBot> bots = new LinkedHashMap<>();
     private final Map<UUID, Integer> pendingDespawnTicks = new HashMap<>();
+    private final Map<String, HumanSignals> signals = new HashMap<>();
+    private final Map<UUID, Integer> lastAiError = new HashMap<>();
     private final AtomicInteger nameCounter = new AtomicInteger(0);
     private volatile boolean brainlinkEnabled;
 
@@ -221,7 +223,11 @@ public final class BotManager {
             final UUID botId
     ) {
         this.pendingDespawnTicks.remove(botId);
+        this.lastAiError.remove(botId);
         final ManagedBot entry = this.bots.remove(botId);
+        if (this.bots.isEmpty()) {
+            this.signals.clear();
+        }
         if (entry == null) {
             return false;
         }
@@ -318,17 +324,30 @@ public final class BotManager {
                         continue;
                     }
                 }
-                final ArenaBotSnapshot snapshot = snapshotCache.computeIfAbsent(
-                        activeArena.get(),
-                        name -> bridge.arenaSnapshot(name).orElse(null));
-                final NavMesh navMesh = this.navMeshes.get(activeArena.get()).orElse(null);
                 try {
+                    final ArenaBotSnapshot snapshot = snapshotCache.computeIfAbsent(activeArena.get(), name -> {
+                        final ArenaBotSnapshot arena = bridge.arenaSnapshot(name).orElse(null);
+                        if (arena != null && "LIVE".equals(arena.phase())) {
+                            this.signals.computeIfAbsent(name, ignored -> new HumanSignals())
+                                    .scan(server, arena);
+                        } else {
+                            this.signals.remove(name);
+                        }
+                        return arena;
+                    });
+                    final NavMesh navMesh = this.navMeshes.get(activeArena.get()).orElse(null);
                     entry.brain().tick(bridge, snapshot, navMesh);
                 } catch (final Throwable t) {
-                    LOGGER.warn("Bot '{}' AI tick error: {}", bot.getGameProfile().getName(), t.getMessage());
+                    final int now = server.getTickCount();
+                    final Integer last = this.lastAiError.get(bot.getUUID());
+                    if (last == null || now - last >= 100) {
+                        this.lastAiError.put(bot.getUUID(), now);
+                        LOGGER.warn("Bot '{}' AI tick error", bot.getGameProfile().getName(), t);
+                    }
                 }
             }
 
+            this.signals.keySet().retainAll(snapshotCache.keySet());
             if (!reboundBots.isEmpty()) {
                 this.bots.putAll(reboundBots);
             }

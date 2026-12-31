@@ -479,8 +479,6 @@ public final class BotBrain {
         // Local auditory perception (gunshots, close footsteps, reloads, local plant/defuse, grenades).
         this.scanAuditoryCues(arena, self);
 
-        // Implicit human-teammate synergy: detect human combat/death signals for trade-kills & support.
-        this.perception.scanHumanTeammateCombatSignals(this.bot, arena, self, this.tickCounter);
 
         // Pre-perception interrupts: active grenade throw & BrainLink debug overrides.
         if (this.tryTickActiveThrow(arena, self) || this.tryTickBrainlinkOverrides(arena, navMesh, input)) {
