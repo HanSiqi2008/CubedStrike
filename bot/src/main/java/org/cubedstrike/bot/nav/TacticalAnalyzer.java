@@ -14,7 +14,7 @@ public final class TacticalAnalyzer {
         return Math.hypot(a.centerX() - b.centerX(), a.centerZ() - b.centerZ());
     }
 
-    private static boolean usable(NavArea a) {
+    static boolean usable(NavArea a) {
         return a != null && !a.flags().contains("AVOID");
     }
 
@@ -34,9 +34,7 @@ public final class TacticalAnalyzer {
             for (NavConnection edge : a.connections()) {
                 NavArea b = mesh.area(edge.targetAreaId());
                 if (!usable(b)) continue;
-                double cost = Math.hypot(a.centerX() - edge.portalX(), a.centerZ() - edge.portalZ())
-                        + Math.hypot(b.centerX() - edge.portalX(), b.centerZ() - edge.portalZ());
-                double next = v.distance + Math.max(1, cost) * edge.type().costMultiplier();
+                double next = v.distance + RouteAnalysis.edgeCost(a, b, edge);
                 if (next < result.getOrDefault(b.id(), Double.POSITIVE_INFINITY)) {
                     result.put(b.id(), next);
                     queue.add(new Visit(b.id(), next));
