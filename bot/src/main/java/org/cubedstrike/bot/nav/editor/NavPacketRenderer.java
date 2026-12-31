@@ -1336,16 +1336,18 @@ public final class NavPacketRenderer {
         );
 
         // NE corner: keep the tactical count independent of the SE id and NW flags.
-        final String countText = pointCount + "x";
-        final float countScale = Math.max(0.45f, Math.min(1.8f, minDim * 0.28f));
-        final double countHalfW = 0.10d + countText.length() * 0.075d * countScale;
-        upsertShowText(
-                viewer, level,
-                area.maxX() + 1.0d - countHalfW, area.y() + 0.06d, area.minZ() + 0.10d + 0.25d * countScale,
-                Component.literal(countText).withStyle(ChatFormatting.LIGHT_PURPLE, ChatFormatting.BOLD),
-                "fixed", "right", flatUp, countScale, seeThrough,
-                textPool, cursors
-        );
+        if (pointCount > 0) {
+            final String countText = pointCount + "x";
+            final float countScale = Math.max(0.45f, Math.min(1.8f, minDim * 0.28f));
+            final double countHalfW = 0.10d + countText.length() * 0.075d * countScale;
+            upsertShowText(
+                    viewer, level,
+                    area.maxX() + 1.0d - countHalfW, area.y() + 0.06d, area.minZ() + 0.10d + 0.25d * countScale,
+                    Component.literal(countText).withStyle(ChatFormatting.LIGHT_PURPLE, ChatFormatting.BOLD),
+                    "fixed", "right", flatUp, countScale, seeThrough,
+                    textPool, cursors
+            );
+        }
 
         // NW corner: offset anchor southward by exact line-stack height so the top line sits flush
         // inside the north edge (minZ + 0.10) without drifting south or spilling north.
