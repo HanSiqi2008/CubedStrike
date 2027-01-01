@@ -497,20 +497,19 @@ public final class BotBrain {
         this.scanAuditoryCues(arena, self);
 
 
+        // Movement may be committed, but sighting memory and team callouts still run.
+        final BotPlayerSnapshot visibleEnemy = this.scanVisualAndTrackEnemy(
+                arena, self, activeSmokes, nowMs, flashed);
+
         // A committed crossing owns movement until landing. Tactical replans, stealth,
         // combat strafing and obstacle jumps cannot cancel it halfway across the lip.
         if (this.ledge.committed() && this.continueCrossing(navMesh, input)) {
             return;
         }
 
-        // Pre-perception interrupts: active grenade throw & BrainLink debug overrides.
-        if (this.tryTickActiveThrow(arena, self) || this.tryTickBrainlinkOverrides(arena, navMesh, input)) {
+        if (this.tryTickActiveThrow(arena, self, visibleEnemy != null) || this.tryTickBrainlinkOverrides(arena, navMesh, input)) {
             return;
         }
-
-        // Visual enemy perception & target tracking.
-        final BotPlayerSnapshot visibleEnemy = this.scanVisualAndTrackEnemy(
-                arena, self, activeSmokes, nowMs, flashed);
 
         final boolean mustStickDefuse = "CT".equals(self.team())
                 && arena.c4().state() == C4BotSnapshot.State.PLANTED
@@ -528,13 +527,13 @@ public final class BotBrain {
         }
     }
 
-    private boolean tryTickActiveThrow(final ArenaBotSnapshot arena, final BotPlayerSnapshot self) {
+    private boolean tryTickActiveThrow(final ArenaBotSnapshot arena, final BotPlayerSnapshot self, boolean enemyVisible) {
         if (!this.utility.hasActiveThrow()) {
             return false;
         }
         return this.utility.tickActiveThrow(
                 this.bot, this.aim, this.weapons, this.difficulty, this.random,
-                this.tickCounter, arena, self, this::equipBestWeapon);
+                this.tickCounter, arena, self, enemyVisible, this::equipBestWeapon);
     }
 
     private boolean tryTickBrainlinkOverrides(

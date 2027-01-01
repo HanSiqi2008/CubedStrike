@@ -8,6 +8,13 @@ import org.cubedstrike.bot.nav.FunnelSmoother.SmoothWaypoint;
 final class ThrowSafety {
     private ThrowSafety() {}
 
+    static boolean shouldAbort(int elapsed, int releaseTick, boolean using, int usedTicks,
+                               boolean enemyVisible, boolean manual) {
+        if (elapsed >= Math.max(40, releaseTick + 20)) return true;
+        if (!using && elapsed >= 5) return true;
+        return enemyVisible && !manual && usedTicks < 17;
+    }
+
     static boolean safe(String item, BotPosition from, BotPosition impact, List<SmoothWaypoint> path,
                         int index, BotPosition goal) {
         boolean fire = item.contains("molotov");

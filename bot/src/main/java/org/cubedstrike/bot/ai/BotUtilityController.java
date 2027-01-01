@@ -402,6 +402,7 @@ public final class BotUtilityController {
             final int tickCounter,
             final ArenaBotSnapshot arena,
             final BotPlayerSnapshot self,
+            final boolean enemyVisible,
             final Runnable equipBestWeapon
     ) {
         if (this.activeThrowSlot < 0 || this.throwTargetPos == null) {
@@ -414,6 +415,13 @@ public final class BotUtilityController {
             this.finishThrow(bot, weapons, difficulty, tickCounter, equipBestWeapon);
             return false;
         }
+        if (ThrowSafety.shouldAbort(++this.throwHoldTicks, this.throwReleaseUsingTicks,
+                bot.isUsingItem(), bot.getTicksUsingItem(), enemyVisible, throwIntent.startsWith("BRAINLINK:"))) {
+            this.cancelActiveThrow(bot);
+            this.throwCooldownTicks = 40;
+            equipBestWeapon.run();
+            return false;
+        }
         bot.selectHotbarSlot(this.activeThrowSlot);
         final BotInputState input = bot.input();
         input.resetMovement();
@@ -424,7 +432,6 @@ public final class BotUtilityController {
         input.yaw = aim.yaw();
         input.pitch = aim.pitch();
 
-        this.throwHoldTicks++;
         if (this.throwHoldTicks == 1 || !bot.isUsingItem()) {
             bot.useMainHandItem();
             return true;
@@ -485,10 +492,6 @@ public final class BotUtilityController {
             this.cancelActiveThrow(bot);
             this.throwCooldownTicks = 40;
             equipBestWeapon.run();
-            return false;
-        }
-        if (this.throwHoldTicks >= Math.max(40, this.throwReleaseUsingTicks + 20)) {
-            this.cancelActiveThrow(bot);
             return false;
         }
         return true;
