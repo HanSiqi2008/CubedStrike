@@ -63,6 +63,12 @@ public final class TeamBlackboard {
         ATTACK_PLANS.put(arena.arenaName(), new AttackPlan(arena.roundNumber(), site));
     }
 
+    private static final Map<String, Defense.Roster> DEFENDERS = new ConcurrentHashMap<>();
+
+    static Defense.Roster defenders(String arena) {
+        return DEFENDERS.computeIfAbsent(arena, key -> new Defense.Roster());
+    }
+
     private TeamBlackboard() {
     }
 
@@ -76,6 +82,7 @@ public final class TeamBlackboard {
         }
         final String key = teamKey(arenaName, team);
         if ("T".equals(team)) ATTACK_PLANS.remove(arenaName);
+        if ("CT".equals(team)) DEFENDERS.remove(arenaName);
         TEAM_INTEL.remove(key);
         TEAM_CLEARED_AREAS.remove(key);
         TEAM_SPOT_THROWN_TICK.remove(key);

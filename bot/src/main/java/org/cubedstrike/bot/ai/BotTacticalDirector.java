@@ -110,6 +110,9 @@ public final class BotTacticalDirector {
     private int patrolHoldUntilTick;
     private int guardShiftTick;
     private int supportUntilTick;
+    private BotPosition rotationSite;
+
+    BotPosition rotationSite() { return rotationSite; }
     private BotPosition tradeTargetPos;
     private int tradeSwingUntilTick;
     private long lastHandledTradeCallMs;
@@ -202,6 +205,7 @@ public final class BotTacticalDirector {
     public void releaseReservedSpot(final CsBotPlayer bot) {
         patrolHoldUntilTick = 0;
         supportUntilTick = 0;
+        rotationSite = null;
         hadContactAtCurrentSpot = false;
         if (this.reservedSpotKey != null) {
             TeamBlackboard.releaseSpot(this.reservedSpotKey, bot.getUUID());
@@ -732,15 +736,24 @@ public final class BotTacticalDirector {
         boolean arrived = roundAssignedGoal != null && self.position().distanceSquared(roundAssignedGoal) < 6.25;
         boolean reassign = holdingCampSpot && !ct && liveTicks > 360 && ticksSinceContact >= 80;
         if (arrived) {
+            rotationSite = null;
             if (patrolHoldUntilTick == 0) {
                 patrolHoldUntilTick = tickCounter + (anchored ? 55 :
                         (int) Math.round((150 + random.nextInt(170)) * personality.holdTimeMultiplier()));
             }
             if (tickCounter >= patrolHoldUntilTick && ticksSinceContact >= 40) {
-                if (ct && liveTicks > 240 && ticksSinceContact >= 100 && tickCounter % 20 == 0) {
-                    BotPosition gap = Defense.uncoveredSite(self, arena.players(), arena.c4PlantZones());
-                    if (gap != null) {
+                if (ct && liveTicks > 240 && ticksSinceContact >= 100 && supportUntilTick == 0
+                        && arena.c4().state() != C4BotSnapshot.State.PLANTED
+                        && !self.uuid().equals(TeamBlackboard.activeDefuser(arena.arenaName()))) {
+                    var roster = TeamBlackboard.defenders(arena.arenaName());
+                    long now = bot.serverLevel().getGameTime();
+                    roster.update(self.uuid(), now, true, null);
+                    BotPosition gap = tickCounter % 20 == 0
+                            ? roster.uncoveredSite(self, arena.players(), arena.c4PlantZones(), navMesh, now) : null;
+                    if (gap != null && !failed.excludes(gap)) {
                         releaseReservedSpot(bot);
+                        rotationSite = gap;
+                        roster.update(self.uuid(), now, false, gap);
                         roundAssignedGoal = jitterTarget(gap, 5, navMesh, random);
                         return roundAssignedGoal;
                     }

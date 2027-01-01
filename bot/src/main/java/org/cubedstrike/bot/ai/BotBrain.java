@@ -479,6 +479,10 @@ public final class BotBrain {
         this.liveTicks++;
         this.trail.record(this.bot.getX(), this.bot.getY(), this.bot.getZ(), this.tickCounter);
         this.tactics.beginTick(navMesh, this.tickCounter);
+        if ("CT".equals(self.team())) {
+            TeamBlackboard.defenders(arena.arenaName()).update(self.uuid(), this.bot.serverLevel().getGameTime(),
+                    false, this.tactics.rotationSite());
+        }
         this.utility.decrementCooldown();
         this.refreshFireHazards();
         final long nowMs = System.currentTimeMillis();
