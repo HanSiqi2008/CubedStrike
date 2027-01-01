@@ -478,6 +478,7 @@ public final class BotBrain {
         this.bot.setFrozen(false);
         this.liveTicks++;
         this.trail.record(this.bot.getX(), this.bot.getY(), this.bot.getZ(), this.tickCounter);
+        this.tactics.beginTick(navMesh, this.tickCounter);
         this.utility.decrementCooldown();
         this.refreshFireHazards();
         final long nowMs = System.currentTimeMillis();
@@ -901,6 +902,10 @@ public final class BotBrain {
             return false;
         }
         if (phase == LedgeTraversal.Phase.FAILED) {
+            if (this.currentGoal != null && ++this.consecutiveGoalStucks >= 3) {
+                this.tactics.rejectGoal(this.bot, this.currentGoal);
+                this.consecutiveGoalStucks = 0;
+            }
             this.localAreaPenalties.merge(area.id(), 110.0d, Double::sum);
             this.currentPath = List.of();
             this.pathIndex = 0;
@@ -964,6 +969,15 @@ public final class BotBrain {
             }
         }
 
+        if (this.tactics.unavailable(goal)) {
+            input.resetMovement();
+            if (goal.equals(this.tactics.roundAssignedGoal())) {
+                this.tactics.releaseReservedSpot(this.bot);
+                this.tactics.clearRoundAssignedGoal();
+            }
+            this.aimAtOpenWatchAngle(arena, navMesh);
+            return;
+        }
         final boolean goalChanged = this.currentGoal == null
                 || this.currentGoal.distanceSquared(goal) > 4.0d;
         if (goalChanged) {
@@ -985,7 +999,7 @@ public final class BotBrain {
             // instead of looping forever against an obstructed spot.
             if (this.consecutiveGoalStucks >= 3) {
                 this.consecutiveGoalStucks = 0;
-                this.tactics.clearTradeAndGoalOnStuck(this.bot);
+                this.tactics.rejectGoal(this.bot, goal);
                 this.combat.setLastKnownEnemyPos(null);
             }
             return;
@@ -1029,8 +1043,8 @@ public final class BotBrain {
             this.pathReplanCooldown = this.conservativeNavTicks > 0 ? 120 : 80;
             if (this.currentPath.isEmpty()) {
                 // Unreachable goal in NavMesh: never walk blindly into an intervening wall.
-                this.tactics.releaseReservedSpot(this.bot);
-                this.tactics.clearRoundAssignedGoal();
+                this.tactics.rejectGoal(this.bot, goal);
+                this.currentGoal = null;
                 input.resetMovement();
                 return;
             }

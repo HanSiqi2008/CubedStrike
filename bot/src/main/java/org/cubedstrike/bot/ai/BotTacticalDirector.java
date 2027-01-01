@@ -41,6 +41,43 @@ public final class BotTacticalDirector {
         void clearCurrentPath();
     }
 
+    private final FailedGoals failed = new FailedGoals();
+
+    void beginTick(NavMesh mesh, int tick) {
+        failed.advance(mesh, tick);
+    }
+
+    boolean unavailable(BotPosition goal) {
+        return failed.excludes(goal);
+    }
+
+    void rejectGoal(CsBotPlayer bot, BotPosition goal) {
+        failed.reject(goal);
+        if (failed.excludes(roundPlantSite)) {
+            roundPlantSite = null;
+            plantAttemptTicks = plantJitterTicks = 0;
+        }
+        if (failed.excludes(retakeStagingPos)) {
+            retakeStagingPos = null;
+            retakeStagingDone = true;
+        }
+        if (failed.excludes(c4EscapePos)) c4EscapePos = null;
+        if (failed.excludes(roundGuardPos)) {
+            roundGuardPos = null;
+            guardShiftTick = 0;
+            releaseReservedSpot(bot);
+        }
+        if (failed.excludes(roundAssignedGoal)) {
+            if (reservedSpotKey != null) visitedSpotKeys.add(reservedSpotKey);
+            releaseReservedSpot(bot);
+            roundAssignedGoal = null;
+        }
+        if (failed.excludes(tradeTargetPos)) {
+            tradeTargetPos = null;
+            tradeSwingUntilTick = 0;
+        }
+    }
+
     private BotPosition roundAssignedGoal;
     private BotPosition roundPlantSite;
     private int plantAttemptTicks;
@@ -119,12 +156,6 @@ public final class BotTacticalDirector {
         }
     }
 
-    public void clearTradeAndGoalOnStuck(final CsBotPlayer bot) {
-        this.releaseReservedSpot(bot);
-        this.roundAssignedGoal = null;
-        this.tradeTargetPos = null;
-        this.tradeSwingUntilTick = 0;
-    }
 
     public void resetForDebug(final CsBotPlayer bot) {
         this.releaseReservedSpot(bot);
@@ -136,6 +167,7 @@ public final class BotTacticalDirector {
     public void resetForNewRound(final CsBotPlayer bot, final Random random) {
         this.releaseReservedSpot(bot);
         this.visitedSpotKeys.clear();
+        failed.clear();
         this.lastContactTick = -1000;
         this.hadContactAtCurrentSpot = false;
         this.lastRotatedIntelMs = 0L;
@@ -263,7 +295,7 @@ public final class BotTacticalDirector {
                 && c4.state() == C4BotSnapshot.State.DROPPED
                 && c4.position() != null) {
             final BotPosition dropped = c4.position();
-            if (isClosestTeammateTo(bot, arena, self, dropped, 1)) {
+            if (!failed.excludes(dropped) && isClosestTeammateTo(bot, arena, self, dropped, 1)) {
                 hooks.setState(BotBrain.State.NAVIGATE);
                 hooks.navigateToward(dropped, navMesh, false, arena);
                 return true;
@@ -280,6 +312,10 @@ public final class BotTacticalDirector {
                 this.roundPlantSite = this.pickPlantTarget(arena, navMesh, random);
             }
             final BotPosition site = this.roundPlantSite;
+            if (site == null || failed.excludes(site)) {
+                this.roundPlantSite = null;
+                return false;
+            }
             final boolean c4ReadyToPlant = bot.getInventory().getItem(7).is(Items.GOLDEN_APPLE);
             final double distToTargetSq = BotPerception.horizontalDistSq(
                     bot.getX(), bot.getZ(), site.x(), site.z());
@@ -543,7 +579,7 @@ public final class BotTacticalDirector {
         final boolean holdingCampSpot = this.reservedSpotKey != null
                 && (this.reservedSpotKey.contains("|SNIPER_SPOT|")
                 || this.reservedSpotKey.contains("|RAT_SPOT|"));
-        if (lastKnownEnemyPos != null) {
+        if (lastKnownEnemyPos != null && !failed.excludes(lastKnownEnemyPos)) {
             if (holdingCampSpot && this.roundAssignedGoal != null
                     && BotPerception.horizontalDistSq(bot.getX(), bot.getZ(),
                     this.roundAssignedGoal.x(), this.roundAssignedGoal.z()) < 4.0d) {
@@ -1142,6 +1178,7 @@ public final class BotTacticalDirector {
                 continue;
             }
             var choice = SpotChoice.of(navMesh, cluster);
+            if (failed.excludes(choice.position())) continue;
             if (exclusivePerTeam && TeamBlackboard.isSpotTakenByLivingTeammate(arena, self,
                     choice.locationKey(arena.arenaName(), self.team()))) continue;
             double score = choice.score(self, arena.players(), biasNear, threat) + random.nextDouble()*0.35;
@@ -1342,7 +1379,7 @@ public final class BotTacticalDirector {
         return base;
     }
 
-    private static BotPosition pickGuardPositionAround(
+    private BotPosition pickGuardPositionAround(
             final BotPosition center,
             final NavMesh navMesh,
             final Random random
@@ -1355,7 +1392,8 @@ public final class BotTacticalDirector {
                 }
                 final double d2 = BotPerception.horizontalDistSq(area.centerX(), area.centerZ(), center.x(), center.z());
                 if (d2 >= 12.0d && d2 <= 64.0d) {
-                    ring.add(new BotPosition(area.centerX(), area.y(), area.centerZ()));
+                    var candidate = new BotPosition(area.centerX(), area.y(), area.centerZ());
+                    if (!failed.excludes(candidate) && !area.flags().contains("AVOID")) ring.add(candidate);
                 }
             }
             if (!ring.isEmpty()) {
