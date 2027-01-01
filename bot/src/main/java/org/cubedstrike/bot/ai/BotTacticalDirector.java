@@ -16,9 +16,7 @@ import org.cubedstrike.bot.weapon.WeaponAdapter;
 
 import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
@@ -80,6 +78,8 @@ public final class BotTacticalDirector {
 
     private BotPosition roundAssignedGoal;
     private BotPosition roundPlantSite;
+    private int nextPlantSearch;
+    private int assignedAttackSite = -1;
     private int plantAttemptTicks;
     private int plantJitterTicks;
     private double plantJitterDx;
@@ -181,6 +181,8 @@ public final class BotTacticalDirector {
         this.followingBuddyId = null;
         this.roundAssignedGoal = null;
         this.roundPlantSite = null;
+        nextPlantSearch = 0;
+        assignedAttackSite = -1;
         this.plantAttemptTicks = 0;
         this.plantJitterTicks = 0;
         this.roundGuardPos = null;
@@ -309,7 +311,9 @@ public final class BotTacticalDirector {
                 && bot.getUUID().equals(c4.carrierId())
                 && !arena.c4PlantZones().isEmpty()) {
             if (this.roundPlantSite == null) {
-                this.roundPlantSite = this.pickPlantTarget(arena, navMesh, random);
+                if (tickCounter < nextPlantSearch) return false;
+                this.roundPlantSite = this.pickPlantTarget(arena, navMesh, self.position());
+                if (roundPlantSite == null) nextPlantSearch = tickCounter + 20;
             }
             final BotPosition site = this.roundPlantSite;
             if (site == null || failed.excludes(site)) {
@@ -357,11 +361,8 @@ public final class BotTacticalDirector {
                 return true;
             }
             this.plantAttemptTicks = 0;
-            final BotPosition navGoal = (!c4ReadyToPlant && distToTargetSq <= 2.5d * 2.5d)
-                    ? nearestPoint(arena.c4PlantZones(), bot.getX(), bot.getY(), bot.getZ())
-                    : site;
             hooks.setState(BotBrain.State.NAVIGATE);
-            hooks.navigateToward(navGoal, navMesh, false, arena);
+            hooks.navigateToward(site, navMesh, false, arena);
             return true;
         }
 
@@ -627,6 +628,15 @@ public final class BotTacticalDirector {
                         : pickGuardPositionAround(arena.c4().position(), navMesh, random);
             }
             return this.roundGuardPos;
+        }
+
+        if ("T".equals(self.team()) && !arena.c4PlantZones().isEmpty()) {
+            int site = TeamBlackboard.attackPlan(arena, SESSION_TACTIC_SALT).site();
+            if (assignedAttackSite >= 0 && assignedAttackSite != site) {
+                releaseReservedSpot(bot);
+                roundAssignedGoal = null;
+            }
+            assignedAttackSite = site;
         }
 
         // Implicit human-carrier synergy: when a living human T carries C4, non-lurker T bots
@@ -1029,6 +1039,15 @@ public final class BotTacticalDirector {
         final int slot = slotInfo[0];
         final int teamSize = Math.max(1, slotInfo[1]);
         final int siteCount = sites.size();
+        int primarySiteIdx = "T".equals(self.team())
+                ? TeamBlackboard.attackPlan(arena, SESSION_TACTIC_SALT).site() : 0;
+        UUID carrier = arena.c4().carrierId();
+        if ("T".equals(self.team()) && carrier != null && !BotPerception.isHumanPlayer(bot.serverLevel(), carrier)
+                && AttackPlan.escort(self.uuid(), carrier, arena.players().stream()
+                .filter(p -> p.alive() && p.connected() && !p.spectator() && "T".equals(p.team()))
+                .map(BotPlayerSnapshot::uuid).toList())) {
+            return jitterTarget(sites.get(primarySiteIdx), 5, navMesh, random);
+        }
 
         if (navMesh != null) {
             int aliveTotal = 0;
@@ -1040,9 +1059,8 @@ public final class BotTacticalDirector {
             final boolean isCt = "CT".equals(self.team());
             final boolean lateOrClutch = liveTicks >= 560 || aliveTotal <= 4;
             if (!lateOrClutch && (isCt || liveTicks < 360)) {
-                int attackSite = Math.floorMod((int) ((SESSION_TACTIC_SALT >>> 8) + arena.roundNumber()), siteCount);
                 BotPosition sector = isCt ? sites.get((slot + arena.roundNumber()) % siteCount)
-                        : personality == BotPersonality.LURKER ? null : sites.get(attackSite);
+                        : personality == BotPersonality.LURKER ? null : sites.get(primarySiteIdx);
                 final double sniperChance = liveTicks < 320
                         ? 0.80d : (isCt ? 0.40d : 0.15d);
                 final double ratChance = liveTicks < 320
@@ -1097,8 +1115,6 @@ public final class BotTacticalDirector {
         final int teamCall = Math.floorMod(
                 (int) (SESSION_TACTIC_SALT ^ (arena.roundNumber() * 31L) ^ arena.arenaName().hashCode()),
                 4);
-        final int primarySiteIdx = Math.floorMod(
-                (int) ((SESSION_TACTIC_SALT >>> 8) + arena.roundNumber()), siteCount);
         final int altSiteIdx = (primarySiteIdx + 1) % siteCount;
 
         if (teamCall == 2 && liveTicks < 360) {
@@ -1231,43 +1247,18 @@ public final class BotTacticalDirector {
         this.reservedSpotKey = key;
     }
 
-    private BotPosition pickPlantTarget(
-            final ArenaBotSnapshot arena,
-            final NavMesh navMesh,
-            final Random random
-    ) {
-        if (navMesh != null) {
-            final Map<String, List<NavArea>> bySite = new LinkedHashMap<>();
-            for (final NavArea area : navMesh.areas()) {
-                if (!area.flags().contains("BOMB_SITE")) {
-                    continue;
-                }
-                final String key = area.placeName().isEmpty() ? "SITE" : area.placeName();
-                bySite.computeIfAbsent(key, ignored -> new ArrayList<>()).add(area);
-            }
-            if (!bySite.isEmpty()) {
-                final List<String> siteNames = new ArrayList<>(bySite.keySet());
-                final List<NavArea> siteAreas =
-                        bySite.get(siteNames.get(random.nextInt(siteNames.size())));
-                final double safeRadius = Math.max(0.5d, arena.c4PlantRadius() - 0.8d);
-                final double safeRadiusSq = safeRadius * safeRadius;
-                for (int attempt = 0; attempt < 8; attempt++) {
-                    final NavArea chosen = siteAreas.get(random.nextInt(siteAreas.size()));
-                    final double x = chosen.minX() + 0.4d
-                            + random.nextDouble() * Math.max(0.2d, (chosen.maxX() - chosen.minX()) + 0.2d);
-                    final double z = chosen.minZ() + 0.4d
-                            + random.nextDouble() * Math.max(0.2d, (chosen.maxZ() - chosen.minZ()) + 0.2d);
-                    for (final BotPosition zone : arena.c4PlantZones()) {
-                        if (BotPerception.horizontalDistSq(x, z, zone.x(), zone.z()) <= safeRadiusSq) {
-                            return new BotPosition(x, chosen.y(), z);
-                        }
-                    }
-                }
+    private BotPosition pickPlantTarget(ArenaBotSnapshot arena, NavMesh mesh, BotPosition from) {
+        var sites = arena.c4PlantZones();
+        int first = TeamBlackboard.attackPlan(arena, SESSION_TACTIC_SALT).site();
+        for (int offset = 0; offset < sites.size(); offset++) {
+            int index = (first + offset) % sites.size();
+            var point = AttackPlan.plantPosition(mesh, from, sites.get(index), arena.c4PlantRadius(), failed);
+            if (point != null) {
+                TeamBlackboard.announceSite(arena, index);
+                return point;
             }
         }
-        final BotPosition baseSite = arena.c4PlantZones()
-                .get(random.nextInt(arena.c4PlantZones().size()));
-        return jitterTarget(baseSite, Math.max(0.5d, arena.c4PlantRadius() - 1.2d), navMesh, random);
+        return null;
     }
 
     private static double estimateDefuseSeconds(final CsBotPlayer bot) {

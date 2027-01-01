@@ -50,6 +50,19 @@ public final class TeamBlackboard {
     private static final ConcurrentHashMap<String, Long> TEAM_INTEL_THROWN_MS =
             new ConcurrentHashMap<>();
 
+    private static final Map<String, AttackPlan> ATTACK_PLANS = new ConcurrentHashMap<>();
+
+    static AttackPlan attackPlan(ArenaBotSnapshot arena, long salt) {
+        int count = arena.c4PlantZones().size();
+        return ATTACK_PLANS.compute(arena.arenaName(), (key, old) ->
+                old != null && old.round() == arena.roundNumber() && old.site() < count
+                        ? old : AttackPlan.initial(salt, arena.roundNumber(), count));
+    }
+
+    static void announceSite(ArenaBotSnapshot arena, int site) {
+        ATTACK_PLANS.put(arena.arenaName(), new AttackPlan(arena.roundNumber(), site));
+    }
+
     private TeamBlackboard() {
     }
 
@@ -62,6 +75,7 @@ public final class TeamBlackboard {
             return;
         }
         final String key = teamKey(arenaName, team);
+        if ("T".equals(team)) ATTACK_PLANS.remove(arenaName);
         TEAM_INTEL.remove(key);
         TEAM_CLEARED_AREAS.remove(key);
         TEAM_SPOT_THROWN_TICK.remove(key);
