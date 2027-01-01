@@ -501,9 +501,10 @@ public final class BotBrain {
         }
         this.scanAuditoryCues(arena, self);
 
-
         // Movement may be committed, but sighting memory and team callouts still run.
-        final BotPlayerSnapshot visibleEnemy = this.scanVisualAndTrackEnemy(
+        boolean manualMovement = this.brainlinkStopWar || this.brainlinkHoldAtDestination
+                || !this.brainlinkWaypoints.isEmpty();
+        final BotPlayerSnapshot visibleEnemy = manualMovement ? null : this.scanVisualAndTrackEnemy(
                 arena, self, activeSmokes, nowMs, flashed);
 
         // A committed crossing owns movement until landing. Tactical replans, stealth,
@@ -1118,6 +1119,10 @@ public final class BotBrain {
                     ladderRemaining = remaining;
                     ladderProgressTick = this.tickCounter;
                 } else if (this.tickCounter - ladderProgressTick > 45) {
+                    if (++this.consecutiveGoalStucks >= 3) {
+                        this.tactics.rejectGoal(this.bot, goal);
+                        this.consecutiveGoalStucks = 0;
+                    }
                     this.localAreaPenalties.merge(ladderTarget, 150.0d, Double::sum);
                     this.currentPath = List.of();
                     ladderTarget = -1;
@@ -1165,6 +1170,15 @@ public final class BotBrain {
         final double dz = waypointZ - this.bot.getZ();
         final double horizDistSq = dx * dx + dz * dz;
         final boolean crossing = linkType == NavLinkType.JUMP || linkType == NavLinkType.DROP;
+        if (linkType == NavLinkType.WALK && this.bot.onGround()
+                && horizDistSq < 0.16 && Math.abs(this.bot.getY() - waypointY) > 1.2) {
+            // No horizontal input is produced directly below a stale floor, so stuckTicks cannot help.
+            this.tactics.rejectGoal(this.bot, goal);
+            this.currentPath = List.of();
+            this.currentGoal = null;
+            input.resetMovement();
+            return;
+        }
         if (!crossing && linkType != NavLinkType.LADDER && isFinalStep && horizDistSq < 0.45d && Math.abs(this.bot.getY() - waypointY) <= 1.2d) {
             input.resetMovement();
             // Auto-crouch when holding a hand-authored RAT_SPOT (off-angle camp spot).

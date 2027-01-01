@@ -615,6 +615,7 @@ public final class BotTacticalDirector {
                     guardShiftTick = 0;
                 }
             }
+            if (failed.excludes(roundGuardPos)) roundGuardPos = null;
             if (this.roundGuardPos == null) {
                 releaseReservedSpot(bot);
                 BotPosition postPlant = null;
@@ -631,7 +632,7 @@ public final class BotTacticalDirector {
                         ? postPlant
                         : pickGuardPositionAround(arena.c4().position(), navMesh, random);
             }
-            return this.roundGuardPos;
+            return failed.excludes(roundGuardPos) ? null : roundGuardPos;
         }
 
         if ("T".equals(self.team()) && !arena.c4PlantZones().isEmpty()) {
@@ -771,10 +772,30 @@ public final class BotTacticalDirector {
         if (this.roundAssignedGoal == null) {
             this.roundAssignedGoal = this.pickRoleGoal(bot, personality, random, liveTicks, arena, self, navMesh);
         }
+        if (failed.excludes(roundAssignedGoal)) {
+            releaseReservedSpot(bot);
+            roundAssignedGoal = null;
+            if (navMesh != null) {
+                var here = navMesh.findNearestArea(bot.getX(), bot.getY(), bot.getZ());
+                if (here != null) {
+                    for (var edge : here.connections()) {
+                        var area = navMesh.area(edge.targetAreaId());
+                        if (area == null || area.flags().contains("AVOID")
+                                || edge.type() != org.cubedstrike.bot.nav.NavLinkType.WALK) continue;
+                        var fallback = new BotPosition(area.centerX(), area.y(), area.centerZ());
+                        if (!failed.excludes(fallback)) {
+                            roundAssignedGoal = fallback;
+                            supportUntilTick = tickCounter + 40;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         if (this.roundAssignedGoal != null && !arrived && !this.isHoldingStaticCampSpot(bot, navMesh)) {
             final BotPosition buddyPos = this.pickBuddyFollowPosition(
                     bot, difficulty, personality, arena, self, this.roundAssignedGoal, navMesh);
-            if (buddyPos != null) {
+            if (buddyPos != null && !failed.excludes(buddyPos)) {
                 return buddyPos;
             }
         }
@@ -867,6 +888,10 @@ public final class BotTacticalDirector {
             final BotPlayerSnapshot self,
             final BrainHooks hooks
     ) {
+        if (failed.excludes(tradeTargetPos)) {
+            tradeTargetPos = null;
+            tradeSwingUntilTick = 0;
+        }
         if (this.tradeTargetPos != null && tickCounter <= this.tradeSwingUntilTick) {
             final double d2 = BotPerception.horizontalDistSq(
                     bot.getX(), bot.getZ(),
@@ -1310,7 +1335,7 @@ public final class BotTacticalDirector {
         return best;
     }
 
-    private static BotPosition pickC4EscapePosition(
+    private BotPosition pickC4EscapePosition(
             final CsBotPlayer bot,
             final BotPosition c4Pos,
             final NavMesh navMesh
@@ -1329,6 +1354,7 @@ public final class BotTacticalDirector {
             }
             final double c4DistSq = BotPerception.horizontalDistSq(
                     area.centerX(), area.centerZ(), c4Pos.x(), c4Pos.z());
+            if (failed.excludes(new BotPosition(area.centerX(), area.y(), area.centerZ()))) continue;
             if (c4DistSq > farthestC4DistSq) {
                 farthestC4DistSq = c4DistSq;
                 farthestAny = new BotPosition(area.centerX(), area.y(), area.centerZ());
